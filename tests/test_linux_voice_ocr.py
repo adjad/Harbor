@@ -5,6 +5,7 @@ import asyncio
 import io
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -39,14 +40,32 @@ def tesseract(monkeypatch):
     """Stands in for the program: keeps what it was given and prints `tsv`."""
     seen = {"tsv": TSV, "code": 0}
 
-    def run(argv, *, input, **_options):  # noqa: A002 - subprocess's own name
-        head, pixels = input.split(b"\n", 1)
+    def run(argv, pixels, _env):
+        head, pixels = pixels.split(b"\n", 1)
         kind, width, height, _top = head.split()
         assert kind == b"P5" and len(pixels) == int(width) * int(height)
         seen.update(argv=argv, size=(int(width), int(height)))
-        return types.SimpleNamespace(returncode=seen["code"], stdout=seen["tsv"].encode())
-    monkeypatch.setattr(subprocess, "run", run)
+        if seen["code"]:
+            raise ValueError("That picture couldn't be read.")
+        return seen["tsv"].encode()
+    monkeypatch.setattr(attachment_child, "_tesseract", run)
     return seen
+
+
+@pytest.mark.parametrize("program, answer", [
+    ("import sys; sys.stdout.write(sys.stdin.read()[::-1])", b"cba"),
+    ("import time; time.sleep(60)", None),                                   # stuck
+    ("import sys\nwhile True: sys.stdout.write('x' * 65536)", None),        # endless
+    ("import sys; sys.exit(1)", None)])
+def test_tesseract_is_bounded_in_time_and_in_what_it_says(monkeypatch, program, answer):
+    monkeypatch.setattr(attachment_child, "_OCR_TIMEOUT_S", 1.0)
+    began = time.monotonic()
+    try:
+        said = attachment_child._tesseract([sys.executable, "-I", "-c", program], b"abc", {"PATH": "/usr/bin:/bin"})
+    except ValueError as error:
+        said = None
+        assert "couldn't be read" in str(error)
+    assert said == answer and time.monotonic() - began < 5
 
 
 def test_the_child_keeps_lines_and_drops_stains(home, tesseract):

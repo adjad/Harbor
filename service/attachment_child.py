@@ -45,6 +45,7 @@ import io
 import json
 import math
 import os
+import signal
 import re
 import subprocess
 import sys
@@ -1305,6 +1306,50 @@ _OCR_LANGUAGES = re.compile(r"[a-z_]{3,8}(\+[a-z_]{3,8}){0,3}")
 _OCR_MAX_SIDE, _OCR_MAX_PIXELS = 8192, 40_000_000
 _OCR_ENLARGE_BELOW = 1600           # Tesseract wants letters about 30 pixels tall
 _OCR_MIN_WORD_CONFIDENCE = 30       # below this it is usually a stain read as a letter
+_OCR_TIMEOUT_S = 60.0               # the parent also stops the whole child at its own deadline
+_OCR_MAX_ANSWER = 8 * 1024 * 1024   # a page of words as TSV is far less
+
+
+def _tesseract(argv: list[str], pixels: bytes, env: dict) -> bytes:
+    """What Tesseract printed, with `pixels` on its input. ValueError past _OCR_TIMEOUT_S or _OCR_MAX_ANSWER."""
+    import subprocess
+    import threading
+    unreadable = ValueError("That picture couldn't be read.")
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=env, start_new_session=True)
+    except OSError:
+        raise unreadable from None
+
+    def stop() -> None:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def feed() -> None:
+        try:
+            child.stdin.write(pixels)
+            child.stdin.close()
+        except OSError:
+            pass
+    late = threading.Timer(_OCR_TIMEOUT_S, stop)
+    late.start()
+    threading.Thread(target=feed, daemon=True).start()
+    out = bytearray()
+    try:
+        while chunk := child.stdout.read1(1 << 16):
+            out += chunk
+            if len(out) > _OCR_MAX_ANSWER:
+                raise unreadable
+        if child.wait() != 0 or not late.is_alive():
+            raise unreadable
+    finally:
+        late.cancel()
+        stop()
+        child.wait()
+        child.stdout.close()
+    return bytes(out)
 
 
 def ocr(languages: str, data: bytes, folder: str) -> dict:
@@ -1313,7 +1358,6 @@ def ocr(languages: str, data: bytes, folder: str) -> dict:
     from service import hostplatform
     if not hostplatform.IS_LINUX or not _OCR_LANGUAGES.fullmatch(languages) or not os.path.isdir(folder):
         raise ValueError("Unknown job.")
-    import subprocess
     from PIL import Image
     from service.linux.voice import readers
     program = readers._program("tesseract")
@@ -1332,20 +1376,12 @@ def ocr(languages: str, data: bytes, folder: str) -> dict:
         picture = picture.resize((picture.width * 2, picture.height * 2), Image.LANCZOS)
     # Bare pixels, so none of Tesseract's own picture decoders sees the file.
     pixels = b"P5 %d %d 255\n" % picture.size + picture.tobytes()
-    try:
-        done = subprocess.run(
-            [program, "stdin", "stdout", "--tessdata-dir", folder, "-l", languages, "--psm", "3", "--dpi", "300",
-             "-c", "tessedit_create_tsv=1"],
-            input=pixels, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={**readers._ENV, "OMP_THREAD_LIMIT": "1"})
-    except OSError:
-        raise unreadable from None
-    if done.returncode != 0:
-        raise unreadable
+    answer = _tesseract([program, "stdin", "stdout", "--tessdata-dir", folder, "-l", languages, "--psm", "3",
+                         "--dpi", "300", "-c", "tessedit_create_tsv=1"], pixels, {**readers._ENV, "OMP_THREAD_LIMIT": "1"})
     lines: list[str] = []
     sure: list[tuple[float, int]] = []
     block = line = None
-    for row in done.stdout.decode("utf-8", "replace").splitlines():
+    for row in answer.decode("utf-8", "replace").splitlines():
         cells = row.split("\t", 11)
         if len(cells) < 12 or cells[0] != "5" or not cells[11].strip():
             continue

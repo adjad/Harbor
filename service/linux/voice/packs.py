@@ -30,6 +30,7 @@ _CHUNK = 1 << 18
 _SPARE_BYTES = 512 * 1024 * 1024          # left free after a download
 _TRIES = 4
 _TIMEOUT = httpx.Timeout(30.0, connect=15.0)
+_HOPS = 6                       # Hugging Face and GitHub send a file on from one or two places
 _HEADERS = {"User-Agent": "Harbor"}
 NO_ROOM = "There isn't enough free space for this download."
 NO_NETWORK = "The download stopped. Check your connection and try again."
@@ -90,7 +91,8 @@ class Download:
 
     @staticmethod
     def _plain_client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=True, headers=_HEADERS)
+        # Redirects are followed by _pull, which looks at each one before it is asked.
+        return httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, headers=_HEADERS)
 
     @property
     def pack(self) -> Pack:
@@ -186,22 +188,32 @@ class Download:
             part.unlink()
             have = 0
         headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={have}-"} if have else {})
-        async with client.stream("GET", file.url, headers=headers) as reply:
-            reply.raise_for_status()
-            if reply.url.scheme != "https":
+        url = httpx.URL(file.url)
+        for _hop in range(_HOPS):
+            if url.scheme != "https":
                 raise httpx.UnsupportedProtocol("not https")
-            if have and reply.status_code != 206:       # the server sends it from the start
-                have = 0
-            descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if have else os.O_TRUNC), 0o600)
-            with open(descriptor, "wb") as out:
-                async for chunk in reply.aiter_bytes(_CHUNK):
-                    have += len(chunk)
-                    if have > file.size:                # never more than the pinned size on disk
-                        out.close()
-                        part.unlink(missing_ok=True)
-                        raise DownloadError(WRONG_FILE)
-                    await asyncio.to_thread(out.write, chunk)
-                    self._got = before + have
+            async with client.stream("GET", url, headers=headers) as reply:
+                if reply.is_redirect and "location" in reply.headers:
+                    url = reply.url.join(reply.headers["location"])
+                    continue
+                await self._save(reply, file, part, have, before)
+                return
+        raise httpx.TooManyRedirects("too many redirects")
+
+    async def _save(self, reply: httpx.Response, file: File, part: Path, have: int, before: int) -> None:
+        reply.raise_for_status()
+        if have and reply.status_code != 206:       # the server sends it from the start
+            have = 0
+        descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if have else os.O_TRUNC), 0o600)
+        with open(descriptor, "wb") as out:
+            async for chunk in reply.aiter_bytes(_CHUNK):
+                have += len(chunk)
+                if have > file.size:                # never more than the pinned size on disk
+                    out.close()
+                    part.unlink(missing_ok=True)
+                    raise DownloadError(WRONG_FILE)
+                await asyncio.to_thread(out.write, chunk)
+                self._got = before + have
 
 
 def _digest(path: Path) -> str:

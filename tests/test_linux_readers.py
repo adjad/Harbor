@@ -473,7 +473,8 @@ def test_audio_command_line_is_fixed_and_names_the_format(tmp_path, programs, wo
     (args,) = calls(tmp_path, "ffmpeg")
     assert args[:4] == ["-nostdin", "-hide_banner", "-loglevel", "error"]
     assert args[4:10] == ["-protocol_whitelist", "file,pipe", "-f", "wav", "-i", f"file:{source}"]
-    assert args[10:] == ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "-y", target]
+    assert args[10:] == ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav",
+                         "-fs", str(10**6 + 65536), "-y", target]
 
 
 def test_audio_playlist_inside_an_upload_never_reaches_ffmpeg(tmp_path, programs, work):
@@ -508,6 +509,18 @@ def test_audio_size_ceiling_stops_ffmpeg_and_keeps_what_was_written(tmp_path, pr
     target = readers.audio_to_wav(put_wav(work), work, max_bytes=300_000, timeout=30)
     assert time.monotonic() - started < 10
     assert 300_000 < os.path.getsize(target) < 3_000_000
+
+
+def test_ffmpeg_is_told_its_own_ceiling_so_a_fast_writer_cannot_outrun_the_watch(tmp_path, programs, work):
+    """A stand-in that keeps to -fs as ffmpeg does, and writes far faster than the watch looks."""
+    obey = """
+        limit = int(ARGS[ARGS.index('-fs') + 1])
+        with open(ARGS[-1], 'wb') as out:
+            out.write(b'\\0' * limit)
+    """
+    programs["ffmpeg"] = (make_program(tmp_path, "ffmpeg", obey),)
+    target = readers.audio_to_wav(put_wav(work), work, max_bytes=300_000, timeout=30)
+    assert 300_000 < os.path.getsize(target) <= 300_000 + readers._PAST_CEILING
 
 
 @pytest.mark.parametrize("stderr, sentence", [

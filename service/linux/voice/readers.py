@@ -188,6 +188,9 @@ def _failure(ran: _Ran, unreadable: str) -> ValueError:
 
 # --- recordings -------------------------------------------------------------------
 
+_PAST_CEILING = 65536
+
+
 def audio_to_wav(source: str, workdir: str, *, max_bytes: int, timeout: float) -> str:
     """The path of `<workdir>/output.wav`: `source` as 16 kHz mono 16-bit PCM.
 
@@ -205,7 +208,10 @@ def audio_to_wav(source: str, workdir: str, *, max_bytes: int, timeout: float) -
     except OSError:
         pass
     argv = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", *_input_args(fmt, source),
-            "-vn", "-ac", "1", "-ar", str(AUDIO_RATE), "-c:a", "pcm_s16le", "-f", "wav", "-y", target]
+            "-vn", "-ac", "1", "-ar", str(AUDIO_RATE), "-c:a", "pcm_s16le", "-f", "wav",
+            # ffmpeg's own ceiling, a little past ours: the watch below may be late, and a file over
+            # max_bytes still says that it was cut.
+            "-fs", str(max_bytes + _PAST_CEILING), "-y", target]
     ran = _run(argv, workdir, timeout=timeout, watch=target, max_bytes=max_bytes)
     if ran.timed_out:
         raise ValueError(AUDIO_UNREADABLE)
