@@ -39,12 +39,22 @@ def can_write(kind: str) -> bool:
     return _has_app()
 
 
+NO_CALENDAR_TO_CHANGE = ("No calendar that Harbor can change is connected, so nothing was added. Connect one, or "
+                         "allow calendar changes, in Settings.")
+NOT_READY = "Harbor can do that on this computer, but not right now, so nothing was done."
+
+
 def cannot_write_reason(kind: str) -> str:
-    """Why `can_write` said no, as a sentence for the person."""
+    """Why `can_write` said no, as a sentence for the person. On Linux: nothing that carries `kind`
+    out, or one that is there but said it can't work now (executors.ready). Of the kinds Harbor
+    writes by itself, only calendar changes say that, when no calendar it can change is connected
+    (service/linux/features/calendar.can_change)."""
     if not hostplatform.IS_LINUX:
         return "The Harbor app isn't connected"
     from service.linux import executors
-    return executors.NOTHING_SET_UP
+    if not executors.available(kind):
+        return executors.NOTHING_SET_UP
+    return NO_CALENDAR_TO_CHANGE if kind.endswith("_calendar_event") else NOT_READY
 
 
 def between_cycles(seconds: float) -> float:

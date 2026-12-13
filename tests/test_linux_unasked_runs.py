@@ -36,6 +36,7 @@ def store(monkeypatch, tmp_path):
     # The new store is a first launch; its permission grace has tests of its own, and reads
     # sync states other tests leave behind (test_linux_calendar's calendar, for one).
     monkeypatch.setattr(scheduler, "_awaiting_first_permission", lambda _now: False)
+    _power(monkeypatch, on_ac=True)
     monkeypatch.setattr(idle, "_foreground_turns", 0)
     monkeypatch.setattr("service.attention.detectors.local_timezone", lambda: ZONE)
     monkeypatch.setattr(quiet_hold, "_quiet_now", lambda: False)
@@ -50,6 +51,17 @@ def store(monkeypatch, tmp_path):
 def linux(request, monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", request.param == "linux")
     return request.param == "linux"
+
+
+def _power(monkeypatch, *, on_ac=True, saver=False, fails=False):
+    """What the computer says about its power (service/linux/signals.power)."""
+    from service.linux import signals
+
+    def power():
+        if fails:
+            raise OSError("no power supply information")
+        return on_ac, (None if on_ac else 64), saver
+    monkeypatch.setattr(signals, "power", power)
 
 
 def _open_a_card(store, times=1):
@@ -86,6 +98,12 @@ def _summary(start=scheduler._start_daily_brief):
             await task
         return task is not None
     return asyncio.run(go())
+
+
+def _rebuild(monkeypatch):
+    """The first day's rebuild, due now."""
+    monkeypatch.setattr(scheduler, "_pending_recompose", lambda now: (date(2026, 10, 17), "evening", "rebuilt"))
+    return _summary(scheduler._start_day_one_recompose)
 
 
 def _saved(store, kind):
@@ -148,3 +166,36 @@ def test_evenings_nobody_saw_do_not_pile_up(store, monkeypatch):
     _check_in()
     _clock(monkeypatch, date(2026, 10, 17) + timedelta(days=3))
     assert _open_a_card(store) == [] and store.pending_events() == []
+
+
+@pytest.mark.parametrize("on_ac, saver", [(False, False), (True, True)], ids=["battery", "power-saver"])
+def test_with_no_window_the_summary_waits_while_saving_power(store, monkeypatch, on_ac, saver):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _power(monkeypatch, on_ac=on_ac, saver=saver)
+    assert not _summary() and not _rebuild(monkeypatch)
+    assert store.pending_events() == [] and scheduler._brief_attempts == {}      # not an attempt: still due
+    _check_in()
+    assert len(_saved(store, "checkin")) == 1                                   # it only stores a card
+    _power(monkeypatch, on_ac=True)
+    assert _summary() and len(_saved(store, "daily_brief")) == 1
+
+
+def test_with_a_window_open_the_summary_runs_on_battery(store, monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _power(monkeypatch, on_ac=False, saver=True)
+    monkeypatch.setattr(hub, "_subs", {object()})
+    assert _summary()
+
+
+def test_power_that_cannot_be_read_counts_as_plugged_in(store, monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _power(monkeypatch, fails=True)
+    assert _summary()
+
+
+def test_a_mac_never_reads_the_power_for_the_summary(store, monkeypatch):
+    from service.linux import signals
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(hub, "_subs", {object()})
+    monkeypatch.setattr(signals, "power", lambda: (_ for _ in ()).throw(AssertionError("asked on a Mac")))
+    assert _summary()

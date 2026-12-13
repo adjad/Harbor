@@ -22,8 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
 from harbor_shell import launcher  # noqa: E402
 
 
-@pytest.mark.parametrize("plan", ["light", "as_is"])
-def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatch, plan):
+def _service(monkeypatch, *, summary=False):
+    """The service on Linux with no window open and only the scheduler's loop doing anything.
+    With `summary`, the Daily Summary starts as it would on its own; else the proactive cycle."""
     run = scheduler.run                                     # the real loop; _quiet_start puts a still one there
     main = _quiet_start(monkeypatch, bundled=False)
     from service.assistant import attention_runner, day_plan_email, mail_gists
@@ -39,7 +40,8 @@ def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatc
     monkeypatch.setattr(scheduler, "TICK_S", 0.01)
     for module in (attention_runner, day_plan_email, mail_gists, runner, attachment_index):
         monkeypatch.setattr(module, "schedule_tick", lambda: None)
-    for name in ("_start_behavior_tick", "_start_daily_brief", "_start_day_one_recompose", "_start_scheduled_sends"):
+    for name in ("_start_behavior_tick", "_start_day_one_recompose", "_start_scheduled_sends",
+                 *(() if summary else ("_start_daily_brief",))):
         monkeypatch.setattr(scheduler, name, lambda: None)
     monkeypatch.setattr(scheduler, "due_reminders", lambda _store: [])
     monkeypatch.setattr(text_me, "recover", lambda: None)
@@ -50,7 +52,6 @@ def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatc
     monkeypatch.setattr(scheduler, "_poll_codex", quiet)
     monkeypatch.setattr(scheduler, "_checkin_tick", quiet)
 
-    monkeypatch.setattr(brief_pace, "automatic_plan", lambda now, state: plan)
     monkeypatch.setattr(brief_pace, "may_start", lambda kind: True)
     monkeypatch.setattr(brief_pace, "build_gap_passed", lambda last: True)
     monkeypatch.setattr(cycle, "_remote_background_paused", lambda: False)
@@ -64,6 +65,13 @@ def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatc
     for name, value in (("_task", None), ("_rerun", None), ("_next_tick_at", 0.0), ("IDLE_GAP_S", 0.0),
                         ("ACTING_GAP_S", 0.0)):
         monkeypatch.setattr(cycle, name, value)
+    return main
+
+
+@pytest.mark.parametrize("plan", ["light", "as_is"])
+def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatch, plan):
+    main = _service(monkeypatch)
+    monkeypatch.setattr(brief_pace, "automatic_plan", lambda now, state: plan)
     began, cut = [], []
 
     async def work(**_kw):
@@ -87,6 +95,42 @@ def test_the_cycles_run_with_no_window_and_stop_when_the_service_does(monkeypatc
         assert cut == [True] and not cycle.running()
         await asyncio.sleep(0.2)                            # twenty of the scheduler's ticks
         assert len(began) == 3
+        left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        assert not left, left
+    asyncio.run(asyncio.wait_for(go(), 60))
+
+
+def test_a_daily_summary_reading_its_sources_stops_when_the_service_does(monkeypatch):
+    """The real run (_start_daily_brief, _run_daily_brief, run_scheduled_brief), held while it reads its
+    sources: the service's stop cancels it, not the loop's end afterwards (harbor_reset.running_children)."""
+    from datetime import date
+    from service.assistant import brief
+    main = _service(monkeypatch, summary=True)
+    monkeypatch.setattr(cycle, "run_cycle", lambda **_kw: asyncio.sleep(0, {"status": "done"}))
+    for name, value in (("_brief_task", None), ("_brief_attempts", {}), ("_held_for_chat", lambda: False),
+                        ("_awaiting_first_permission", lambda _now: False),
+                        ("_pending_slot", lambda _now: (date(2026, 10, 17), "evening"))):
+        monkeypatch.setattr(scheduler, name, value)
+    reading, cut = [], []
+
+    async def sources(_part):
+        reading.append(True)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cut.append(True)
+            raise
+    monkeypatch.setattr(brief, "_sections", sources)
+
+    async def go():
+        async with main.lifespan(None):
+            for _ in range(1000):
+                if reading:
+                    break
+                await asyncio.sleep(0.01)
+            run = scheduler._brief_task
+            assert reading == [True] and run is not None and not run.done()
+        assert cut == [True] and run.done()
         left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         assert not left, left
     asyncio.run(asyncio.wait_for(go(), 60))

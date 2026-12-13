@@ -354,6 +354,21 @@ def _may_run_unasked() -> bool:
     return hostplatform.IS_LINUX or hub.has_subscribers
 
 
+def _saving_power() -> bool:
+    """On Linux with no window open, the Daily Summary waits while the computer runs on its
+    battery or has power-saver on: nobody is there to read it yet, and it is still due, so it
+    runs once the computer is plugged in or a window opens. A reading that fails counts as
+    plugged in (service/linux/signals.power). Never on a Mac, where the app is the gate."""
+    if not hostplatform.IS_LINUX or hub.has_subscribers:
+        return False
+    try:
+        from service.linux import signals
+        on_ac, _percent, power_saver = signals.power()
+    except Exception:  # noqa: BLE001 — no reading counts as plugged in
+        return False
+    return bool(power_saver) or not on_ac
+
+
 async def _checkin_tick(now: float | None = None) -> None:
     from service.assistant import checkin
     from service.attention.detectors import local_timezone
@@ -795,6 +810,8 @@ def _start_daily_brief() -> asyncio.Task | None:
     slot = _pending_slot(datetime.now())
     if slot is None:
         return None
+    if _saving_power():
+        return None   # not an attempt: the run is still due once plugged in or a window opens
     if _awaiting_first_permission(time.time()):
         return None   # not an attempt: the run is still due once the grace ends
     if _held_for_chat():
@@ -874,7 +891,7 @@ def _start_day_one_recompose() -> asyncio.Task | None:
     if idle.foreground_busy() or not _may_run_unasked():
         return None
     pending = _pending_recompose(datetime.now())
-    if pending is None or _held_for_chat():
+    if pending is None or _held_for_chat() or _saving_power():
         return None
     _brief_task = asyncio.get_running_loop().create_task(_run_daily_brief(*pending))
     return _brief_task

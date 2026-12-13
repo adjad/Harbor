@@ -127,6 +127,21 @@ def test_one_that_is_registered_but_not_ready_offers_nothing(linux, monkeypatch,
     assert host.can_write("create_calendar_event")
 
 
+def test_one_that_is_there_but_not_ready_says_why(linux, monkeypatch):
+    """Not "nothing is set up": something is, and what it lacks is said."""
+    from service.linux import executors
+    made = _executors(monkeypatch, "create_calendar_event", "create_reminder")
+    monkeypatch.setattr(executors, "ready", lambda on, kind=None: False)
+    plan = {"fingerprint": "f2", "title": "Dentist", "day": "2026-12-14", "timezone": "UTC",
+            "start_ts": time.time() + 86400, "duration_min": 30}
+    result = asyncio.run(autoadd.create_event(plan))
+    assert result == {"ok": False, "status": "blocked", "error": host.NO_CALENDAR_TO_CHANGE} and made == []
+    assert host.cannot_write_reason("create_reminder") == host.NOT_READY
+    assert host.cannot_write_reason("send_email") == executors.NOTHING_SET_UP     # not registered here
+    for sentence in (host.NO_CALENDAR_TO_CHANGE, host.NOT_READY):
+        assert not any(word in sentence for word in ("Mac", "notch", "System Settings", "app isn't"))
+
+
 def test_automatic_cycles_come_a_third_as_often_on_battery(linux, monkeypatch):
     power = [True]
     _signals(monkeypatch, power=lambda: (power[0], 50, False))
