@@ -287,6 +287,22 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
 - The person types the passphrase into Harbor, which sends it to `POST /linux/secrets/file` (first
   time) or `POST /linux/secrets/unlock`. It is never stored. The service holds the box's key in memory
   until it stops or is told to lock.
+- The person can change the passphrase: `POST /linux/secrets/passphrase` with `old` and `new`. Only
+  the card may call it (`harbor_reset.caller_is_shell`), and the old passphrase is needed even while
+  the file is open, so a window left open can't lock the person out. Every item is kept, under a new
+  random box key and a new salt, so neither the old passphrase nor a box key learned before opens the
+  new file. The file is replaced in one atomic write under its lock and read back before the answer
+  says so; a write that fails leaves the old file and passphrase as they were. Anything that fails
+  after the file was replaced (the folder's sync, the read-back) says to unlock with the new
+  passphrase, never that nothing changed. Another process that had the file open must unlock it
+  again. The card is to ask for the current passphrase and the new one twice, and to say that a
+  forgotten passphrase can't be recovered.
+- A new passphrase doesn't protect a copy of the file taken before the change: a backup, a
+  snapshot, or the old file's blocks, which are not overwritten. That copy still opens with the old
+  passphrase.
+- After a wrong passphrase, at unlocking or changing it, the service waits before it answers:
+  0.5 s, then twice as long each time, up to 4 s, until a right one. The wait holds no lock. It
+  slows guessing through the routes; a copy of the file is guarded only by scrypt.
 - While the file exists it is the only store. Harbor never falls back to a plain file, and
   `GET /linux/secrets` says which store is in use.
 - An empty file, `keyring-used`, marks that Harbor has saved something in a keyring here. If that

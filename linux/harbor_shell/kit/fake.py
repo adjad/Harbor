@@ -142,7 +142,7 @@ class FakeShell:
         self.gnome = {"offered": False, "installed": False, "enabled": False, "needs_logout": False}
         self.starts_at_login = False
         self.problem = ""
-        self.restarts, self.downloads = 0, 0
+        self.restarts, self.downloads, self.vault_answers = 0, 0, []
         self.state = {"state": "ready", "detail": ""}
         self.picture = {"ok": False, "reason": "There is no screen here."}
 
@@ -177,9 +177,11 @@ class FakeShell:
             self.starts_at_login = on
         return self.problem
 
-    def restart_service(self, done, download=False):
+    def restart_service(self, done, download=False, vault=None, question=None):
         self.restarts += 1
         self.downloads += download
+        if vault is not None:
+            self.vault_answers.append((vault, (question or {}).get("pending")))
         done(self.problem)
 
     def look(self, region, done):
