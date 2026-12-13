@@ -26,8 +26,8 @@ picks both, and every choice has a next step down.
 |---|---|
 | Separate card, 6 GB or more | Gemma 4 E4B on the card |
 | Separate card, 2 to 4 GB | Gemma 4 E2B, on the card or shared with the processor |
-| Built-in graphics or processor, 16 GB of memory | E2B; E4B if measured fast enough |
-| 8 GB of memory | E2B |
+| Built-in graphics or processor, about 20 GB of memory or more | E2B; E4B once measured fast enough |
+| Built-in graphics or processor, 8 to 16 GB of memory | E2B |
 | Less, and no suitable card | None. Harbor offers a cloud provider. |
 
 NVIDIA cards work through Vulkan. An engine made for them (825 MB) is offered only with an NVIDIA
@@ -50,6 +50,20 @@ HARBOR_ROOT=/path/to/harbor linux/engine/measure.sh --models all --json report.j
 
 It tests every device with the real models, prints speeds, memory use and tool calls, and says what
 Harbor would choose. It changes no setting and reports no names or paths.
+
+### To send the result back
+
+On a computer where Harbor is installed and has downloaded its model, quit Harbor, then run this one
+command. It downloads nothing and sends nothing, tests the models Harbor already has on every
+graphics device and the processor, and ends with a block to copy and paste back:
+
+```sh
+cd "$(dirname "$(readlink -f "$(command -v harbor)")")/../lib/harbor/backend" && PYTHONPATH=../site-packages ../python/bin/python3 -B -m service.engine.linux.report --paste
+```
+
+It takes a few minutes. It refuses to start while Harbor's own engine is running. The block holds
+the processor, memory, graphics devices and driver, the speeds and what Harbor would choose; the
+home folder is shown as `~`.
 
 ### What the models really take
 
