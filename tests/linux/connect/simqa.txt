@@ -1,2 +1,4 @@
 # MCP servers: the mcp.json rules and the doctor row.
 tests/test_linux_mcp_config.py
+# Browser history on Linux: invented history files under tmp_path, with HOME pointed there.
+tests/test_linux_browser_history.py

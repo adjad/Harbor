@@ -19,12 +19,18 @@ from __future__ import annotations
 import json
 import time
 
+from service import hostplatform
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
 from service.tools import cache_store
 from service.tools.registry import register
 from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_period, resolve_span
 
-_BROWSERS = ("safari", "chrome")
+# The Linux build reads the browsers service/browser/history_reader.py lists; the Mac app reads
+# Safari and Chrome. Chosen once, when this module loads.
+if hostplatform.IS_LINUX:
+    from service.browser.history_reader import BROWSER_IDS as _BROWSERS
+else:
+    _BROWSERS = ("safari", "chrome")
 _publication_authority = Authority("native-browser-history")
 _publication_expires_monotonic = {b: 0.0 for b in _BROWSERS}
 _issued_snapshot = None
@@ -53,6 +59,12 @@ _privacy_current = False
 # stale in a misleading way, so this is generous rather than tight like
 # Notes' once-a-day TTL.
 _TTL_SECONDS = 3 * 3600
+
+
+def _required_names() -> str:
+    if tuple(_BROWSERS) == ("safari", "chrome"):
+        return "safari and chrome"
+    return "every browser: " + ", ".join(_BROWSERS)
 
 
 def _publish_remaining() -> None:
@@ -141,7 +153,7 @@ def apply_browser_history_sync(body: dict) -> bool:
         str(body.get("browser") or ""): body}
     if enabled:
         if not isinstance(snapshots, dict) or (revision is not None and set(snapshots) != set(_BROWSERS)):
-            raise ValueError("enabled snapshot requires safari and chrome")
+            raise ValueError("enabled snapshot requires " + _required_names())
         for browser, snapshot in snapshots.items():
             if browser not in _BROWSERS or not isinstance(snapshot, dict):
                 raise ValueError("invalid browser snapshot")
@@ -257,6 +269,16 @@ async def search_browser_history_impl(query: str | None = None, count: int | Non
     state = browser_history_sync_state()
     if state == "syncing":
         return "Harbor is still checking and syncing your browser history. Try again in a moment."
+    if hostplatform.IS_LINUX:
+        from service.browser import history_reader
+        if state == "disabled" and history_reader.is_enabled():
+            return "Harbor is still checking and syncing your browser history. Try again in a moment."
+        if state == "disabled":
+            return "Browser history is turned off. Turn it on in Harbor's Settings, under Privacy."
+        if state == "unavailable":
+            names = ", ".join(history_reader.BROWSER_NAMES.values())
+            return ("Harbor could not find browser history it can read. It looks for these browsers "
+                    f"on this computer: {names}.")
     if state == "disabled":
         return "Browser History is turned off in Harbor Settings."
     if state == "unavailable":
@@ -317,8 +339,7 @@ async def search_browser_history_impl(query: str | None = None, count: int | Non
     return note + "\n".join(blocks)
 
 
-@register(
-    "search_browser_history",
+_DESCRIPTION = (
     "Look through the user's recent Safari/Chrome browsing history (site, "
     "page path, and page title only — never full URLs or search text). Use "
     "when the user asks about a site or page they recently visited or "
@@ -328,7 +349,22 @@ async def search_browser_history_impl(query: str | None = None, count: int | Non
     "time — 'what was I looking at today', 'sites from last week'. Omit both "
     "for a question with no time in it ('what have I been browsing?') to get "
     "the most recent visits. Only available if the user has turned on "
-    "Browser History in Settings.",
+    "Browser History in Settings.")
+_LINUX_DESCRIPTION = (
+    "Look through the user's recent browsing history in Chrome, Firefox and other browsers "
+    "on this computer (site, page path, and page title only — never full URLs or search "
+    "text). Use when the user asks about a site or page they recently visited or looked up. "
+    "Pass `query` to search host/path/title for a keyword. Pass `period` for a date RANGE "
+    "('this month', 'last week') or `day` for one specific day ('today', 'yesterday', "
+    "'YYYY-MM-DD') when the user NAMED a time — 'what was I looking at today', 'sites from "
+    "last week'. Omit both for a question with no time in it ('what have I been browsing?') "
+    "to get the most recent visits. Only available if the user has turned on Browser history "
+    "in Harbor's Settings.")
+
+
+@register(
+    "search_browser_history",
+    _LINUX_DESCRIPTION if hostplatform.IS_LINUX else _DESCRIPTION,
     {"type": "object",
      "properties": {
          "query": {"type": "string", "description": "keyword to search for in site, path, or title"},
