@@ -26,6 +26,7 @@ BOXES = (f"{OWNER}_old", f"{OWNER}_new", f"{OWNER}_new_again")
 ABOUT = "Your saved passwords are kept in a file that opens with your passphrase."
 NO_RECOVERY = "Harbor can't recover a passphrase you forget. If you forget it, you connect your accounts again."
 CHANGED = "Your passphrase is changed."
+SAME = "That is your current passphrase. Choose a new one."
 
 
 class PassphrasePart(KeyringPart):
@@ -38,6 +39,7 @@ class PassphrasePart(KeyringPart):
     def leave(self) -> None:
         super().leave()
         self._close()
+        self.changed()                              # the hidden boxes are emptied now, not at the next show
 
     def _empty(self) -> None:
         for box in BOXES:
@@ -75,6 +77,8 @@ class PassphrasePart(KeyringPart):
             self.problem = "Choose a new passphrase."
         elif new != again:
             self.problem = "The new passphrases don't match. Type the same one twice."
+        elif new == old:
+            self.problem = SAME
         else:
             return self._send_change({"old": old, "new": new})
         self.changed()
@@ -88,8 +92,8 @@ class PassphrasePart(KeyringPart):
 
         def failed(why: str) -> None:
             self.busy, self.problem = False, why
-            if self.refusal == 409:
-                self.look()                         # no file any more, or a change left it locked
+            if self.refusal in (409, 423):
+                self.look()                         # no file any more, or the file is locked now
         self.change("post", PATH, body, done, failed)
         self.changed()
 

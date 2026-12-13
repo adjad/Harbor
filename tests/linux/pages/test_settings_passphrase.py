@@ -11,7 +11,7 @@ import pytest
 
 from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in
 from harbor_shell.pages.settings import spec
-from harbor_shell.pages.settings.passphrase import BOXES, CHANGED, NO_RECOVERY, PATH, PassphrasePart
+from harbor_shell.pages.settings.passphrase import BOXES, CHANGED, NO_RECOVERY, PATH, SAME, PassphrasePart
 
 STATUS = "/linux/secrets"
 FILE = {"backend": "file", "state": "ready", "detail": "Passwords are kept in an encrypted file, opened with your passphrase."}
@@ -33,6 +33,10 @@ def part_for(status: Any = FILE, change: Any = FILE, **routes):
 
 def posts(ctx, path=PATH):
     return [body for method, p, body in ctx.sent if (method, p) == ("POST", path)]
+
+
+def reads(ctx):
+    return [p for method, p, _ in ctx.sent if (method, p) == ("GET", STATUS)]
 
 
 def fill(part, old=OLD, new=NEW, again=NEW):
@@ -123,6 +127,7 @@ def test_enter_in_the_last_box_changes_it_and_sends_no_text_of_its_own():
     ("", NEW, NEW, "Type your current passphrase."),
     (OLD, "", "", "Choose a new passphrase."),
     (OLD, NEW, NEW + "x", "The new passphrases don't match."),
+    (OLD, OLD, OLD, SAME),
 ])
 def test_what_is_missing_or_different_is_said_and_nothing_is_sent(old, new, again, words):
     ctx, part = part_for()
@@ -147,7 +152,7 @@ def test_a_wrong_passphrase_shows_a_working_state_then_the_service_sentence():
     gone(part, OLD, NEW)
     ctx.answer()
     assert WRONG in said(part) and _button(part, "secrets_change")       # still open
-    assert posts(ctx, STATUS) == []                 # nothing to read again after a wrong one
+    assert len(reads(ctx)) == 2                     # read again: the file is still open here
     gone(part, OLD, NEW)
     check_words(part)
 
@@ -253,3 +258,30 @@ def test_the_picture_shows_the_boxes_open_on_the_settings_page():
     after(type("Page", (), {"model": model}))
     text = said(model)
     assert "Saved passwords" in text and "Current passphrase" in text and NO_RECOVERY in text
+
+
+def test_a_wrong_passphrase_on_a_file_that_is_locked_now_shows_the_unlock_box():
+    statuses = [FILE]
+    ctx = FakeContext({f"GET {STATUS}": lambda _b: statuses[-1],
+                       f"POST {PATH}": lambda _b: (statuses.append(LOCKED), (423, {"detail": WRONG}))[1]})
+    part = PassphrasePart(ctx)
+    part.load()
+    press(part, "secrets_change_open")
+    fill(part)
+    press(part, "secrets_change")
+    assert len(reads(ctx)) == 2 and spec.find(part.view(), "secrets_unlock") is not None
+    assert WRONG in said(part) and "locked" in said(part) and not _button(part, "secrets_change")
+    gone(part, OLD, NEW)
+    check_words(part)
+
+
+def test_hiding_the_page_asks_for_a_redraw_so_the_boxes_empty_at_once():
+    ctx, part = part_for()
+    press(part, "secrets_change_open")
+    fill(part)
+    redraws = []
+    part.on_change(lambda: redraws.append(part.resets))
+    resets = part.resets
+    part.leave()
+    assert redraws and redraws[-1] > resets
+    gone(part, OLD, NEW)
