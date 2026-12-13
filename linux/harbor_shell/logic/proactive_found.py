@@ -219,7 +219,11 @@ class FoundModel:
                  open_url: Callable[[str], None] | None = None, *, over: Callable[[], bool]) -> None:
         """`over()` True: Harbor was reset and this page's context is ended (the page passes ctx.api.over).
         From then on nothing here asks the service, runs a timer's work or changes. No default: every caller
-        says, and an `over` that raises counts as over."""
+        says, and an `over` that raises counts as over.
+
+        Once over, a `done` given to refresh, load_held, accept or dismiss is not called either: it belongs
+        to the page that was thrown away, so it must only touch that page (resize it, clear its own "trying
+        again"), never hold anything else back until it runs."""
         self._over = over
         self._api, self._now, self._zone = api, now, zone
         self._later = lambda seconds, fn: later(seconds, lambda: None if self.over else fn())

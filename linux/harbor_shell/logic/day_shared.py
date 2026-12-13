@@ -94,8 +94,9 @@ class TodayStore:
                  open_calendar: Callable[[], None] | None = None, notice: Callable[[str], None] = lambda _text: None,
                  setting: Callable[[str, Any], Any] = lambda _key, default: default,
                  save_setting: Callable[[str, Any], None] = lambda _key, _value: None,
-                 keep: Callable[[], bool] = lambda: True) -> None:
-        """`keep()` false: Harbor was reset, and nothing from before is written into its home again."""
+                 keep: Callable[[], bool]) -> None:
+        """`keep()` anything but True: Harbor was reset, and nothing from before is written into its home
+        again (logic/reset_guard). No default: whoever builds the store says what ends it."""
         self.api, self.now, self.timezone, self.later = api, now, timezone, later
         self._idle = idle
         self._listeners: list[Callable[[], None]] = []

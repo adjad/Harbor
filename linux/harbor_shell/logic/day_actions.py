@@ -18,6 +18,7 @@ from typing import Any, Callable, ClassVar, Dict, FrozenSet, List, NamedTuple, O
 from urllib.parse import quote
 
 from .day_study import SchoolPage, StudyBlockLedger, StudyBriefCard, StudyBriefCardOpen, StudyBriefCardReview, SchoolSlidesText
+from .reset_guard import may_write
 
 Plan = TypeVar("Plan")
 
@@ -306,7 +307,7 @@ class IgnoredCaught:
         ids = [i for i in self._ids if i != id]
         ids.append(id)
         self._ids = ids[-IgnoredCaught.limit:]
-        if self.path is not None and self._keep is not None and _may_write(self._keep):
+        if self.path is not None and self._keep is not None and may_write(self._keep):
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(self._ids), encoding="utf-8")
@@ -394,11 +395,3 @@ class StudyBlockAdds:
         for observer in list(self.observers):
             observer(self.ledger)
         return result
-
-def _may_write(keep: Callable[[], bool]) -> bool:
-    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
-    can't be told apart, nothing is written (fail closed)."""
-    try:
-        return keep() is True
-    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
-        return False

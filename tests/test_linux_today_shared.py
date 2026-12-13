@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
 
 from harbor_shell.kit.fake import FakeApi, FakeContext  # noqa: E402
@@ -27,6 +29,7 @@ class Timers(list):
 def make(day=None, **options):
     api = preview.FixtureApi(day or preview.plan(preview.proactive_state(), study=True))
     clock = [NOW]
+    options.setdefault("keep", lambda: True)
     store = TodayStore(api, lambda: clock[0], lambda: preview.ZONE, Timers(), **options)
     store.clock = clock
     return store, api
@@ -293,3 +296,33 @@ def test_after_a_reset_the_old_models_write_nothing_back(tmp_path):
     again.api.over = False
     new = live_module.Live(again, home=tmp_path, later=Timers()).store
     assert new.needs._store.load() == {} and new.ignored.load() == set()
+
+
+def test_a_store_has_to_be_told_what_ends_it(tmp_path):
+    """No default that writes: building the store without `keep` is refused."""
+    api = preview.FixtureApi(preview.plan(preview.proactive_state(), study=True))
+    with pytest.raises(TypeError):
+        TodayStore(api, lambda: NOW, lambda: preview.ZONE, Timers(), home=tmp_path)
+
+
+def test_a_context_whose_end_cant_be_read_writes_nothing(tmp_path):
+    """`ended(ctx)` reads ctx.api.over; one that raises counts as ended (logic/reset_guard)."""
+    ctx = FakeContext()
+    ctx.api.over = False
+    timers = Timers()
+    store = live_module.Live(ctx, home=tmp_path, later=timers).store
+
+    class Unreadable(type(ctx.api)):                # only this one api; shell's FakeApi is left alone
+        @property
+        def over(self):
+            raise RuntimeError("can't tell")
+
+    ctx.api.__class__ = Unreadable
+    store.needs._store.save({"later:mail:t-1": NOW + 3600})
+    store.ignored.add("plan-1")
+    store.today._plan_cache.save('{"day": "2026-03-04"}')
+    ran = []
+    store.later(60, lambda: ran.append("timer"))
+    for _seconds, fn in list(timers):
+        fn()
+    assert list(tmp_path.iterdir()) == [] and ran == [] and live_module.ended(ctx)

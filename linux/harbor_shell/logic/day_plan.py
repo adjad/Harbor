@@ -28,6 +28,7 @@ from .day_sources import HarborClock, SourceAccess, UncheckedMail
 from .day_study import (DecodeError, SchoolReview, SchoolSlides, StudyBlock, StudyDaySummary)
 from .day_types import DayCalendarState, DayNeedInput, DayTitle
 from .proactive_models import ProactiveState
+from .reset_guard import may_write
 
 
 # ---- reading JSON the way Swift's Decodable does ----------------------------------------------------
@@ -990,7 +991,7 @@ class DayPlanDiskCache:
         """Keeps `data` (a plan reply that decoded) in place of the last one. Never creates Harbor's
         home; a failed write keeps nothing and says why (`last_failure_reason`). Written to a private
         temporary file and renamed over the last one, so a reader sees one whole plan or the other."""
-        if not _may_write(self._keep):
+        if not may_write(self._keep):
             return self._failed("not kept: Harbor was reset")
         raw = data.encode("utf-8") if isinstance(data, str) else data
         if len(raw) > self.max_bytes:
@@ -1550,11 +1551,3 @@ def _finished(done: Optional[Callable[[Any], None]] = None, result: Any = None) 
     if done:
         done(result)
     return job
-
-def _may_write(keep: Callable[[], bool]) -> bool:
-    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
-    can't be told apart, nothing is written (fail closed)."""
-    try:
-        return keep() is True
-    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
-        return False

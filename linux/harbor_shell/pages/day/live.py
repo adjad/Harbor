@@ -129,5 +129,8 @@ def live(ctx: Any) -> Live:
 
 def ended(ctx: Any) -> bool:
     """Whether the card threw away the page `ctx` belongs to (card/context.py `end`): it sends and hears
-    nothing more."""
-    return getattr(ctx.api, "over", False) is True
+    nothing more. An `over` that can't be read counts as thrown away (fail closed)."""
+    try:
+        return getattr(ctx.api, "over", False) is not False
+    except Exception:  # noqa: BLE001
+        return True

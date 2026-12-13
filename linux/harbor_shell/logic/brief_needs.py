@@ -26,6 +26,7 @@ from datetime import date, timedelta
 from typing import Any, Callable, Protocol
 
 from .day_types import (NEEDS_YOU_ROUTE, DayCalendar, NeedsYouRow, NeedsYouRowAction, local_zone_name)
+from .reset_guard import may_write
 
 
 # ---- UserHours (what Later reads) --------------------------------------------------------------------
@@ -257,7 +258,7 @@ class NeedsYouSnoozeStore:
                     and math.isfinite(v)}
 
         def save(snoozed: dict[str, float]) -> None:
-            if not _may_write(keep):
+            if not may_write(keep):
                 return
             try:
                 if not snoozed:
@@ -502,11 +503,3 @@ class NeedsYouActionsModel:
         if action is NeedsYouRowAction.CLEAR:
             return "Couldn't clear it. Try again."
         return "Harbor couldn't confirm it was marked done. Check your reminders."
-
-def _may_write(keep: Callable[[], bool]) -> bool:
-    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
-    can't be told apart, nothing is written (fail closed)."""
-    try:
-        return keep() is True
-    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
-        return False
