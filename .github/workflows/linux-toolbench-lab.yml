@@ -155,7 +155,7 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        head: ['2ee6d5421ae1e00fc3eeb2048e80d91a8f649743', '1a6e550aaab81fb2c7b86abcc2e0a5c5de5e8167']
+        head: ['1a6e550aaab81fb2c7b86abcc2e0a5c5de5e8167', '46956bde868f4f931ada329f1d8a4f18e0612b69']
         arm: [full, short]
         world: [complete]
     name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
