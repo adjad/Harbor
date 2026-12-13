@@ -184,7 +184,7 @@ async def save_tokens(platform: str, request: Request) -> dict[str, Any]:
 
     try:
         await asyncio.to_thread(credentials.save_all, tokens)
-    except secrets.SecretsError as error:
+    except (secrets.SecretsError, credentials.CannotReadSaved) as error:
         raise HTTPException(409, str(error)) from None
     return await connect(platform)
 

@@ -131,7 +131,8 @@ def test_a_locked_keyring_says_so_and_saves_nothing(linux, monkeypatch):
     connect_fake(monkeypatch)
     linux.locked = True
     reply = save({"slack-user": FAKE_SLACK_USER})
-    assert reply.status_code == 409 and reply.json()["detail"] == "Your keyring is locked."
+    assert reply.status_code == 409 and reply.json()["detail"].startswith("Your keyring is locked.")
+    assert not linux.saved
 
 
 def test_the_token_route_does_not_exist_on_a_mac(monkeypatch, harbors_window):
@@ -382,3 +383,27 @@ def test_a_token_that_was_not_there_before_is_removed_again(linux, monkeypatch):
     monkeypatch.setattr(sys.modules["service.linux.secrets"], "set", set_until_the_second)
     assert save({"slack-user": FAKE_SLACK_USER, "slack-app": FAKE_SLACK_APP}).status_code == 409
     assert ring.saved == {}
+
+
+
+@pytest.mark.parametrize("answer", [36, "raises", "not a token"])
+def test_a_saved_token_that_cannot_be_read_stops_the_save_before_any_write(linux, monkeypatch, answer):
+    connect_fake(monkeypatch)
+    ring = linux
+    ring.saved[credentials.SERVICE, "slack-app"] = FAKE_SLACK_APP
+    real = ring.security_command
+
+    def unreadable(args):
+        if args[0] == "find-generic-password" and "slack-app" in args:
+            if answer == "raises":
+                raise OSError("the keyring went away")
+            if answer == "not a token":
+                return subprocess.CompletedProcess(["security"], 0, b"two words\n", b"")
+            return subprocess.CompletedProcess(["security"], answer, b"", b"")
+        return real(args)
+    monkeypatch.setattr(sys.modules["service.linux.secrets"], "security_command", unreadable)
+    wrote = []
+    monkeypatch.setattr(sys.modules["service.linux.secrets"], "set", lambda *a, **k: wrote.append(a[1]))
+    reply = save({"slack-user": FAKE_SLACK_USER, "slack-app": FAKE_SLACK_APP})
+    assert reply.status_code == 409 and "changed nothing" in reply.text and "locked" not in reply.text
+    assert wrote == [] and ring.saved == {(credentials.SERVICE, "slack-app"): FAKE_SLACK_APP}

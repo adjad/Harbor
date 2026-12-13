@@ -128,14 +128,42 @@ def save(account: str, value: str) -> None:
     forget(account)
 
 
+_LOCKED = 51                 # security's exit status for a locked or missing store
+
+
+class CannotReadSaved(Exception):
+    """A saved token could not be read, so it could not be put back: nothing is written.
+    `str()` is for the person."""
+
+    def __init__(self, locked: bool = False):
+        super().__init__("Your keyring is locked. Unlock it, then try again. Nothing was changed." if locked else
+                         "Harbor couldn't read the tokens already saved, so it changed nothing. Try again.")
+
+
+def _saved_before(account: str) -> str | None:
+    """The token saved now, None when there is none. Raises CannotReadSaved when the store
+    answered with anything else: treating that as "none" would let a rollback delete it."""
+    forget(account)
+    try:
+        result = _security(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
+        if result.returncode == _NOT_FOUND:
+            return None
+        if result.returncode or result.stderr.strip():
+            raise CannotReadSaved(locked=result.returncode == _LOCKED)
+        value = clean(result.stdout.decode("ascii").rstrip("\n"))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError, ValueError):
+        raise CannotReadSaved() from None
+    if value is None:
+        raise CannotReadSaved()
+    return value
+
+
 def save_all(tokens: dict[str, str]) -> None:
-    """Linux only: save several tokens, all or none. If one can't be saved, the ones this call
-    already wrote are put back as they were (removed, or their old value saved again) before
-    the error comes out. BLOCKING."""
-    before = {}
-    for account in tokens:
-        forget(account)
-        before[account] = read_token(account)
+    """Linux only: save several tokens, all or none. Each one saved now is read first; if any
+    can't be read, CannotReadSaved comes out and nothing is written. If one can't be saved,
+    the ones this call already wrote are put back as they were (removed, or their old value
+    saved again) before the error comes out. BLOCKING."""
+    before = {account: _saved_before(account) for account in tokens}    # raises before any write
     done: list[str] = []
     try:
         for account, token in tokens.items():
