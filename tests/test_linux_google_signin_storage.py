@@ -897,15 +897,18 @@ def test_the_writers_refuse_a_secret_themselves(world):
 
 def test_the_event_loop_never_calls_the_store(world, monkeypatch):
     plain(world)
-    real = S._store
+    real, looked = S._store, threading.Event()
 
     def off_loop():
         assert not T.on_loop(), "the password store was called on the event loop"
+        # The read waits until the first answer has been taken, so that answer can't race it.
+        assert looked.wait(20), "the first answer was never taken"
         return real()
     monkeypatch.setattr(S, "_store", off_loop)
 
     async def go():
         first = tokens()
+        looked.set()
         await asyncio.to_thread(wait)
         return first, tokens()
     assert asyncio.run(go()) == ({}, {ME: (OLD, SECRET)})
