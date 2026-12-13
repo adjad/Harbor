@@ -421,6 +421,12 @@ SUMMARY = """Good morning — Saturday, October 17. ☀️
 Let me know if you'd like me to dig into any of these or draft a reply."""
 
 
+# Settings › Models as the service reports it (/inference/cloud): Harbor on this computer, or Everything on a cloud model.
+LOCAL_ONLY = {"enabled": False, "provider": "openrouter", "base_url": "https://openrouter.ai", "roles": [],
+              "everything": False, "restart_required": False}
+EVERYTHING = {**LOCAL_ONLY, "enabled": True, "roles": ["everything"], "everything": True}
+
+
 class FixtureApi(FakeApi):
     """Answers like the service on the invented day. `reply(...)` still overrides any path, which is
     matched without its query; the query is added to the recorded body."""
@@ -431,7 +437,7 @@ class FixtureApi(FakeApi):
         answers = {
             "/assistant/today": day, "/assistant/upcoming": UPCOMING, "/assistant/attention": CAUGHT,
             "/assistant/stale_reminders": {"asks": []}, "/assistant/proactive/act": ACTING, "/assistant/mail_memory": FOUND,
-            "/assistant/today/week": lambda body: week(body["start"])}
+            "/assistant/today/week": lambda body: week(body["start"]), "/inference/cloud": LOCAL_ONLY}
         for path, body in {**answers, **{"/" + k.strip("/"): v for k, v in others.items()}}.items():
             self.reply("GET", path, body)
         self.reply("POST", "/assistant/email_reply/draft", REPLY)
@@ -576,4 +582,5 @@ SCENES = {
     "blocked": _blocked, "blocked-tiles": lambda ctx: use(ctx, variant("blocked", proactive=False)) and None,
     "building": lambda ctx: use(ctx, variant("building")) and None,
     "empty": lambda ctx: use(ctx, variant("empty")) and None,
+    "cloud": lambda ctx: _ready(ctx) or ctx.api.reply("GET", "/inference/cloud", EVERYTHING),
 }

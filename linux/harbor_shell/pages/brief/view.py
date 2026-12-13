@@ -57,7 +57,9 @@ class BriefPage(Gtk.Box):
         self.tiles = Tiles(ctx, self.live)
         self.found = FoundSection(self.ready.presenter)
         self.foot = w.label("", "chip", tone="muted", wrap=False, align="right")
-        w.pack(self, w.hbox(self.date, w.spacer(), self.updated, self.refresh), self.status, self.body)
+        self.cloud = w.label("", "caption", tone="muted")          # present.cloud_note
+        self.cloud.set_visible(False)
+        w.pack(self, w.hbox(self.date, w.spacer(), self.updated, self.refresh), self.status, self.body, self.cloud)
 
         self.store.listen(self._changed)
         theme.on_change(self._changed)
@@ -86,6 +88,15 @@ class BriefPage(Gtk.Box):
         self.draw()
         self._tick()
         self._read_schedule()
+        self._read_cloud()
+
+    def _read_cloud(self) -> None:
+        """Whether a cloud model does everything, asked each time the page is shown: the footnote says so."""
+        def answer(status: int, data: Any) -> None:
+            note = present.cloud_note(data) if 200 <= status < 300 else None
+            self.cloud.set_text(note or "")
+            self.cloud.set_visible(note is not None)
+        self.ctx.api.get(present.CLOUD_PATH, None, answer)
 
     def _tick(self) -> None:
         """Times, "Later" and what is left of the day are read again on each minute."""

@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from ...logic import proactive_actions as pa
 from ...logic import proactive_models as pm
 from ...logic.brief_content import day_clock, long_date
 from ...logic.brief_summary import BriefLists, BriefMail, BriefPlate
+from ...logic.cloud_words import in_background
 from ...logic.day_plan import TodayPlan
 from ...logic.day_sources import LINUX_KINDS, SourceState
 from ...logic.day_study import due_short
@@ -443,3 +445,26 @@ def wrap_lines(width: int, gap: int, sizes: list[tuple[int, int]]) -> list[list[
             out.append([i])
             used = wide
     return out
+
+
+# ---- the cloud footnote
+
+CLOUD_PATH = "/inference/cloud"
+_PROVIDER_WORDS = {"openrouter": "OpenRouter", "gemini": "Gemini API"}     # as Settings › Models names them
+
+
+def cloud_note(settings: Any) -> str | None:
+    """The footnote under the Brief while a cloud model does everything, in Settings › Models' words
+    (cloud_words.in_background). `settings` is the service's answer to CLOUD_PATH. None while Harbor runs
+    on this computer: no cloud, cloud only for other kinds of work, Everything saved but waiting for a
+    restart, or an answer that can't be read. The Brief's mail summary goes to the cloud only then."""
+    if not isinstance(settings, dict) or settings.get("everything") is not True \
+            or settings.get("restart_required") is not False:
+        return None
+    name = _PROVIDER_WORDS.get(str(settings.get("provider") or ""))
+    if name is None:
+        try:
+            name = urlsplit(str(settings.get("base_url") or "")).hostname
+        except ValueError:
+            name = None
+    return in_background(name or "your cloud provider")

@@ -223,3 +223,19 @@ def test_buttons_go_on_to_a_new_line_only_without_room():
     assert present.wrap_lines(255, 8, sizes) == [[0, 1], [2]]
     assert present.wrap_lines(90, 8, sizes) == [[0], [1], [2]]      # one wider than the line still has its own
     assert present.wrap_lines(90, 8, []) == []
+
+
+# ---- the cloud footnote
+
+def test_the_cloud_footnote_shows_only_while_a_cloud_model_does_everything():
+    from harbor_shell.logic.cloud_words import in_background
+    on = preview.EVERYTHING
+    assert present.cloud_note(on) == in_background("OpenRouter")
+    assert present.cloud_note({**on, "provider": "gemini"}) == in_background("Gemini API")
+    assert present.cloud_note({**on, "provider": "openai-compatible", "base_url": "https://models.example.test"}) \
+        == in_background("models.example.test")
+    for quiet in (preview.LOCAL_ONLY,                                           # Harbor on this computer
+                  {**preview.LOCAL_ONLY, "enabled": True, "roles": ["reasoning", "coding"]},   # cloud for other work
+                  {**on, "restart_required": True},                             # saved, not running yet
+                  {**on, "everything": "yes"}, {"detail": "Not Found"}, None, []):
+        assert present.cloud_note(quiet) is None, quiet

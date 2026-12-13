@@ -10,6 +10,9 @@
   goes out from, before you can turn it on, and you can pause it there.
 - Replies Harbor drafted: read, edit, send or copy them in the Brief. Nothing is sent until you press Send.
 - Emails, sorted into Act now, This week and Whenever.
+- While a cloud model does everything, the foot of the Brief says what that provider gets while Harbor's window is
+  closed, in the same words as Settings › Models. With Harbor's own model, or a cloud model only for other kinds of
+  work, it says nothing. Not yet seen on a Linux display; checked with a stand-in service.
 - The Day: your week, today's events and tasks by the hour, what is still to fit, your reminders at their own times,
   and a short check-in in the evening.
 - **Make flash cards**, on school work in the Brief and the Day, starts Study on the slides that cover it. The Mac

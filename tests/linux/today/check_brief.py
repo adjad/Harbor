@@ -234,3 +234,9 @@ def test_the_rows_titles_line_up(brief):
     starts = {round(column.get_next_sibling().compute_bounds(page.page)[1].origin.x)
               for column in page.page.ready.tags.get_widgets() if column.get_mapped()}
     assert len(starts) == 1
+
+
+def test_the_cloud_footnote_is_there_only_with_everything_on_a_cloud_model(brief):
+    from harbor_shell.logic.cloud_words import in_background
+    assert in_background("OpenRouter") in brief("cloud").words()
+    assert in_background("OpenRouter") not in brief("ready").words()
