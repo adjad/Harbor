@@ -627,6 +627,9 @@ ADDITIONAL_FULL_TESTS = {
     # forget only when asked: the shared rule, the real loop and forget tool with a throwaway
     # memory store, and /agent turns with a disposable SQLite and a stubbed agent; invented values.
     "tests/test_forget_only_when_asked.py",
+    # what forget removes and when the call may run: a throwaway memory store, the real guard,
+    # and the real loop with a scripted model; invented values.
+    "tests/test_forget_matching.py",
     # Ask eval fixes: spoken periods, tool-call markup, tool wording and head start;
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
