@@ -8,6 +8,10 @@ from dataclasses import dataclass
 
 MAX_OUTPUT = 8 * 1024 * 1024
 
+# What Harbor's own X11 helpers get, and nothing more. No session bus: the desktop's keyring
+# has no per-program list, so anything holding the bus could ask it for every Harbor secret.
+HELPER_ENV_NAMES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "DISPLAY", "XAUTHORITY")
+
 
 @dataclass(frozen=True)
 class Result:
@@ -32,14 +36,23 @@ def which(program: str) -> str:
     return shutil.which(program) or ""
 
 
+def helper_env() -> dict[str, str]:
+    """A from-scratch environment for Harbor's own helper programs: HELPER_ENV_NAMES only."""
+    return {name: os.environ[name] for name in HELPER_ENV_NAMES if name in os.environ}
+
+
 def run(argv: list[str], *, stdin: str | bytes | None = None, timeout: float = 10.0,
-        env: dict | None = None) -> Result:
-    """Run one program. Never raises for a missing program, a failure or a timeout."""
+        env: dict | None = None, clean_env: dict | None = None) -> Result:
+    """Run one program. Never raises for a missing program, a failure or a timeout.
+    env is laid over the service's own environment; clean_env replaces it whole."""
     data = stdin.encode() if isinstance(stdin, str) else stdin
+    if clean_env is not None:
+        whole = dict(clean_env)
+    else:
+        whole = None if env is None else {**os.environ, **env}
     try:
         p = subprocess.run(argv, input=data, stdin=subprocess.DEVNULL if data is None else None,
-                           capture_output=True, timeout=timeout,
-                           env=None if env is None else {**os.environ, **env})
+                           capture_output=True, timeout=timeout, env=whole)
     except subprocess.TimeoutExpired:
         return Result(124, err=f"{os.path.basename(argv[0])} did not answer within {timeout:g} seconds")
     except (OSError, ValueError) as exc:     # missing, not executable, or a NUL in an argument

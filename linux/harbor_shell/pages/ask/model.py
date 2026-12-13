@@ -86,6 +86,18 @@ class VaultAsk:
     """When it came into sight, or None while it is not: see `_settled`."""
 
 
+@dataclass(eq=False)
+class VaultLock:
+    """The vault is locked and Harbor needs what `needs` says to open it: "passphrase" or "recovery".
+    `recovery` when the recovery key may be offered instead; `passphrase_too` when the password file's
+    passphrase must go with the key. What the person types stays in the box until Open is pressed and is
+    never kept here."""
+    needs: str
+    recovery: bool = False
+    passphrase_too: bool = False
+    drawn: float | None = None
+
+
 @dataclass
 class Confirm:
     session: str
@@ -157,6 +169,7 @@ class AskModel:
         self.download_gb: float | None = None       # the model is missing, and this is its size
         self.vault: VaultAsk | None = None          # a vault change waits for the person's yes
         self._vault_answering = False
+        self.lock: VaultLock | None = None           # the vault is locked: the unlock box shows
         self.service_detail = ""
         self.pending: Confirm | None = None
         self.draft: Draft | None = None
@@ -272,11 +285,15 @@ class AskModel:
             self.changed()
 
     def service_changed(self, state: str, detail: str = "", download_gb: float | None = None,
-                        vault_question: dict | None = None) -> None:
+                        vault_question: dict | None = None, vault_locked: dict | None = None) -> None:
         self.download_gb = download_gb
         # Each time Harbor asks, even the same question again after Not now or a failed answer, is a new
         # question: its buttons wait again, so a press meant for the last one never answers it.
         self.vault = VaultAsk(dict(vault_question)) if vault_question and state == "down" else None
+        # The same for a locked vault: a box that asks again, after a wrong passphrase, waits again.
+        needs = (vault_locked or {}).get("needs") if state == "down" else None
+        self.lock = (VaultLock(needs, bool(vault_locked.get("recovery")), bool(vault_locked.get("passphrase_too")))
+                     if needs in ("passphrase", "recovery") else None)
         was, self.service, self.service_detail = self.service, state, detail
         if state == "ready" and was != "ready":
             self.refresh()
@@ -325,6 +342,8 @@ class AskModel:
                             if self.service == "starting" else
                             "Harbor is waiting for your answer about the vault. I'll send this after."
                             if self.vault else
+                            "Harbor's vault is locked. I'll send this once it's open."
+                            if self.lock else
                             "Harbor has no model yet. I'll send this once you've downloaded it."
                             if self.download_gb else
                             "Harbor's service isn't running. I'll send this when it's back.")
@@ -647,11 +666,41 @@ class AskModel:
         self.ctx.shell.restart_service(done, vault="yes" if yes else "no", question=dict(of.question))
         self.changed()
 
-    def drawn(self, card: "Confirm | Draft | VaultAsk", *, in_sight: bool = True) -> None:
+    def unlock(self, typed: str, passphrase: str | None = None, *, of: VaultLock) -> bool:
+        """Only the unlock box's Open calls this, with what is typed in it: the passphrase, or the recovery
+        key and, when Harbor asks for it too, the password file's passphrase. Counted like a yes: once the box has been in sight for a
+        moment, for the box it was typed in, once until Harbor answers. True when it was sent, so the
+        box clears; nothing typed is kept here, and nothing is tried again by itself."""
+        if of is not self.lock or not self._settled(of) or self._vault_answering or not typed.strip():
+            return False
+        if of.needs == "recovery" and of.passphrase_too and not (passphrase or "").strip():
+            return False
+        unlock = (("passphrase", typed) if of.needs == "passphrase" else
+                  ("recovery", typed, passphrase if of.passphrase_too else None))
+        self._vault_answering = True
+
+        def done(problem: str) -> None:
+            self._vault_answering = False
+            if problem:
+                self.ctx.notice(problem, bad=True)
+            self.changed()
+
+        self.ctx.shell.restart_service(done, unlock=unlock)
+        self.changed()
+        return True
+
+    def use_recovery_key(self, *, of: VaultLock) -> None:
+        """"Use the recovery key instead": a new box, which waits again. The password file is locked, as
+        Harbor asked for its passphrase, so the passphrase goes with the key."""
+        if of is self.lock and of.needs == "passphrase" and of.recovery and not self._vault_answering:
+            self.lock = VaultLock("recovery", passphrase_too=True)
+            self.changed()
+
+    def drawn(self, card: "Confirm | Draft | VaultAsk | VaultLock", *, in_sight: bool = True) -> None:
         """The view says when this card came into sight, and when it left it or moved."""
         card.drawn = self._now() if in_sight else None
 
-    def _settled(self, card: "Confirm | Draft | VaultAsk") -> bool:
+    def _settled(self, card: "Confirm | Draft | VaultAsk | VaultLock") -> bool:
         """False while nobody has seen the card, or a press may still have been meant for what was
         there before it."""
         return card.drawn is not None and self._now() - card.drawn >= SETTLE_SECONDS

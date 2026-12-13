@@ -3125,11 +3125,14 @@ print('external venv readable; private home and writes denied')
 
     def test_pull_requests_split_preview_build_from_simulation_qa(self):
         workflow = (ROOT / ".github/workflows/harbor-build.yml").read_text()
-        pr_only = "    if: github.event_name == 'pull_request'\n"
+        # Pull requests only, and only when files other than Linux-only ones
+        # change (or the base is not linux/full): the scope job decides.
+        pr_only = "    if: github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true'\n"
         preview = self.workflow_job(workflow, "preview")
         qa = self.workflow_job(workflow, "simulation-qa")
         for job in (preview, qa):
             self.assertIn(pr_only, job)
+            self.assertIn("    needs: scope\n", job)
             self.assertIn("runs-on: macos-15", job)
             self.assertIn("persist-credentials: false", job)
             self.assertIn('test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"', job)
@@ -3211,7 +3214,18 @@ print('external venv readable; private home and writes denied')
         verify = self.workflow_job(workflow, "verify")
         self.assertEqual(workflow.count("name: Verified macOS artifact\n"), 1)
         self.assertIn("    name: Verified macOS artifact\n", verify)
-        self.assertIn("    needs: [preview, simulation-qa, push-build, full, engine-gpu]\n", verify)
+        self.assertIn("    needs: [scope, preview, simulation-qa, push-build, full, engine-gpu]\n", verify)
+        # A pull request needs the scope check on the exact head; only a proven
+        # Linux-only change into linux/full may skip the macOS gates.
+        for needle in ("SCOPE_RESULT: ${{ needs.scope.result }}", "SCOPE_SHA: ${{ needs.scope.outputs.sha }}",
+                       "MAC_NEEDED: ${{ needs.scope.outputs.mac }}",
+                       'if [ "$SCOPE_RESULT@$SCOPE_SHA" != "success@$CANDIDATE_SHA" ]; then',
+                       'if [ "$MAC_NEEDED" = "false" ]; then'):
+            self.assertIn(needle, verify)
+        scope = self.workflow_job(workflow, "scope")
+        self.assertIn("    if: github.event_name == 'pull_request'\n", scope)
+        self.assertIn("mac=true", scope)
+        self.assertIn('if [ "$BASE_REF" = "linux/full" ]', scope)
         self.assertIn("    if: ${{ !cancelled() }}\n", verify)
         self.assertIn("    permissions: {}\n", verify)
         self.assertNotIn("actions/checkout", verify)
@@ -3235,8 +3249,8 @@ print('external venv readable; private home and writes denied')
         engine_gpu = self.workflow_job(workflow, "engine-gpu")
         self.assertIn("build-support/engine_guard/*|build-support/engine*.json|build-support/engine*.py|"
                       "scripts/engine_kernel_cap_check.py)", engine_gpu)
-        # pull request (gates, engine GPU), push to a branch, tag or dispatch
-        self.assertEqual(verify.count("exit 1"), 4)
+        # pull request (scope, gates, engine GPU), push to a branch, tag or dispatch
+        self.assertEqual(verify.count("exit 1"), 5)
 
     def test_pull_request_regressions_run_only_modules_outside_simulation_qa(self):
         workflow = (ROOT / ".github/workflows/regression-gate.yml").read_text()

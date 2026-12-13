@@ -1,5 +1,5 @@
 """Settings › Privacy: accounts, what Harbor may do without asking, what it reads and learns,
-and deleting what it keeps.
+the passphrase of Harbor's own password file, and deleting what it keeps.
 
 IMPORTANT rules:
 - A setting that couldn't be read is never shown as off. It says so, and where the setting lets
@@ -17,6 +17,7 @@ from urllib.parse import quote
 from . import spec
 from .accounts import AccountsPart, Nest, button, confirm
 from .model import CHECKING, Part
+from .passphrase import PassphrasePart
 from .vault import VaultPart
 
 FULL_ACCESS = ("Harbor will run commands on this computer, change and move files, write drafts and tidy your mailbox "
@@ -61,6 +62,7 @@ class PrivacyPart(Nest, Part):
     def __init__(self, ctx: Any):
         super().__init__(ctx)
         self.accounts = self.adopt(AccountsPart(ctx))
+        self.secrets = self.adopt(PassphrasePart(ctx))
         self.vault = self.adopt(VaultPart(ctx))
         self._looks = 0
         self._stop_look: Any = None
@@ -270,11 +272,12 @@ class PrivacyPart(Nest, Part):
     # --- drawing
 
     def blocks(self) -> tuple:
-        vault = self.vault.blocks()
+        secrets, vault = self.secrets.blocks(), self.vault.blocks()
         return (spec.Group("Accounts", self.accounts.blocks()),
                 spec.Group("What Harbor may do", (spec.Card(self._may_rows(), key="may"), *self._rules())),
                 spec.Group("What Harbor reads", (spec.Card(self._read_rows(), key="reads"),)),
                 spec.Group("What Harbor learns", (spec.Card(self._learn_rows(), key="learns"),)),
+                *((spec.Group("Saved passwords", secrets),) if secrets else ()),
                 *((spec.Group("Encryption", vault),) if vault else ()),
                 spec.Group("Delete what Harbor keeps", (spec.Card(self._delete_rows(), key="delete"),)),
                 spec.Card((spec.Row("Privacy policy", "What Harbor keeps, and what can leave this computer.",
