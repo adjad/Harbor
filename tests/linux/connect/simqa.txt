@@ -1,4 +1,9 @@
 # MCP servers: the mcp.json rules and the doctor row.
 tests/test_linux_mcp_config.py
+# Texts on Linux: an invented phone in plain Python, no real bus and no real send.
+tests/test_linux_texts.py
+tests/test_linux_texts_setup.py
+# The same against a scripted KDE Connect on a private session bus; skipped where there is none.
+tests/linux/connect/test_texts_live.py
 # Browser history on Linux: invented history files under tmp_path, with HOME pointed there.
 tests/test_linux_browser_history.py

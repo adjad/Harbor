@@ -13,7 +13,10 @@ Eight jobs, picked by argv[1]:
 - `inspect`: what a file really is, without opening it as anything, and a plain risk verdict.
 - `structured`: an invite (.ics) or contact card (.vcf) read as plain data. Pure Python, never executed.
 - `ocr_images`: a picture, or the page pictures of a scanned PDF, re-encoded as JPEGs for text recognition.
-- `audio`: a recording converted by macOS's afconvert to 16 kHz mono WAV windows of at most 29.5 s.
+- `audio`: a recording converted by macOS's afconvert (ffmpeg on Linux) to 16 kHz mono WAV windows of at most 29.5 s.
+- `ocr` (Linux only): the words in one re-encoded JPEG, by Tesseract. argv[2] is the languages ("eng+deu") and
+  argv[3] the folder of their data, the one place outside the process it reads.
+- `video` (Linux only): a short clip as sampled frames and its sound, by service/linux/voice/readers.
 - `eml` / `eml_part`: an attached email read in memory (headers, body, file list), and one file from it by index.
 
 Rules:
@@ -42,6 +45,7 @@ import io
 import json
 import math
 import os
+import signal
 import re
 import subprocess
 import sys
@@ -518,6 +522,9 @@ def _jpeg_url(image, max_side: int = OVERVIEW_SIDE) -> str:
 
 def _through_sips(data: bytes, workdir: str):
     """A format Pillow can't read, converted by macOS. ValueError when it can't be."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        raise ValueError("Harbor can't read that kind of picture here. Save it as a JPEG or PNG and try again.")
     from PIL import Image
     if not workdir or not os.path.isdir(workdir):
         raise ValueError("Harbor can't read that kind of picture here.")
@@ -1083,6 +1090,7 @@ def structured(name: str, data: bytes) -> dict:
 
 _AFCONVERT = "/usr/bin/afconvert"
 _AFCONVERT_TIMEOUT_S = 30.0
+_VIDEO_TIMEOUT_S = 45.0
 _AFCONVERT_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
 AUDIO_RATE = 16000
 AUDIO_MAX_SECONDS = 600.0
@@ -1110,6 +1118,12 @@ def _convert_to_wav(data: bytes, workdir: str) -> tuple[Path, bool]:
     # afconvert picks its decoder from the content, not from a file name: the file is just "input".
     source, target = Path(workdir, "input"), Path(workdir, "output.wav")
     source.write_bytes(data)
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux.voice import readers
+        done = Path(readers.audio_to_wav(str(source), workdir, max_bytes=AUDIO_MAX_CONVERTED_BYTES,
+                                         timeout=_AFCONVERT_TIMEOUT_S))
+        return done, done.stat().st_size > AUDIO_MAX_CONVERTED_BYTES
     argv = [_AFCONVERT, "-f", "WAVE", "-d", f"LEI16@{AUDIO_RATE}", "-c", "1", str(source), str(target)]
     try:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1271,6 +1285,120 @@ def audio(name: str, data: bytes, workdir: str = "") -> dict:
             "dropped_tail": round(dropped, 4),
             "stopped_early": bool(cut or total_frames > keep or dropped >= AUDIO_MIN_SECONDS
                                   or seconds - heard - dropped > 0.5)}
+
+
+def video(data: bytes, workdir: str = "") -> dict:
+    """{frames, seconds, audio} for a short clip (Linux only: the Mac app samples clips itself)."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        raise ValueError("Unknown job.")
+    if not workdir or not os.path.isdir(workdir):
+        raise ValueError("Harbor can't read that kind of video here.")
+    from service.linux.voice import readers
+    source = Path(workdir, "input")
+    source.write_bytes(data)
+    return readers.video_sample(str(source), workdir, timeout=_VIDEO_TIMEOUT_S)
+
+
+# --- text in a picture (Linux; the Mac app does this with Apple Vision) -----------------
+
+_OCR_LANGUAGES = re.compile(r"[a-z_]{3,8}(\+[a-z_]{3,8}){0,3}")
+_OCR_MAX_SIDE, _OCR_MAX_PIXELS = 8192, 40_000_000
+_OCR_ENLARGE_BELOW = 1600           # Tesseract wants letters about 30 pixels tall
+_OCR_MIN_WORD_CONFIDENCE = 30       # below this it is usually a stain read as a letter
+_OCR_TIMEOUT_S = 60.0               # the parent also stops the whole child at its own deadline
+_OCR_MAX_ANSWER = 8 * 1024 * 1024   # a page of words as TSV is far less
+
+
+def _tesseract(argv: list[str], pixels: bytes, env: dict) -> bytes:
+    """What Tesseract printed, with `pixels` on its input. ValueError past _OCR_TIMEOUT_S or _OCR_MAX_ANSWER."""
+    import subprocess
+    import threading
+    unreadable = ValueError("That picture couldn't be read.")
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=env, start_new_session=True)
+    except OSError:
+        raise unreadable from None
+
+    def stop() -> None:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def feed() -> None:
+        try:
+            child.stdin.write(pixels)
+            child.stdin.close()
+        except OSError:
+            pass
+    late = threading.Timer(_OCR_TIMEOUT_S, stop)
+    late.start()
+    threading.Thread(target=feed, name="harbor-ocr-feed", daemon=True).start()
+    out = bytearray()
+    try:
+        while chunk := child.stdout.read1(1 << 16):
+            out += chunk
+            if len(out) > _OCR_MAX_ANSWER:
+                raise unreadable
+        if child.wait() != 0 or not late.is_alive():
+            raise unreadable
+    finally:
+        late.cancel()
+        stop()
+        child.wait()
+        child.stdout.close()
+    return bytes(out)
+
+
+def ocr(languages: str, data: bytes, folder: str) -> dict:
+    """{text, confidence 0..1} of a JPEG that `ocr_images` or `tiles` made, read by the
+    computer's own Tesseract with the language files in `folder`."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX or not _OCR_LANGUAGES.fullmatch(languages) or not os.path.isdir(folder):
+        raise ValueError("Unknown job.")
+    from PIL import Image
+    from service.linux.voice import readers
+    program = readers._program("tesseract")
+    if program is None:
+        raise ValueError(readers.NO_TESSERACT)
+    Image.MAX_IMAGE_PIXELS = _OCR_MAX_PIXELS
+    unreadable = ValueError("That picture couldn't be read.")
+    try:
+        picture = Image.open(io.BytesIO(data), formats=("JPEG",))
+        if max(picture.size) > _OCR_MAX_SIDE or picture.width * picture.height > _OCR_MAX_PIXELS:
+            raise unreadable
+        picture = picture.convert("L")
+    except (OSError, SyntaxError, Image.DecompressionBombError):
+        raise unreadable from None
+    if max(picture.size) < _OCR_ENLARGE_BELOW:
+        picture = picture.resize((picture.width * 2, picture.height * 2), Image.LANCZOS)
+    # Bare pixels, so none of Tesseract's own picture decoders sees the file.
+    pixels = b"P5 %d %d 255\n" % picture.size + picture.tobytes()
+    answer = _tesseract([program, "stdin", "stdout", "--tessdata-dir", folder, "-l", languages, "--psm", "3",
+                         "--dpi", "300", "-c", "tessedit_create_tsv=1"], pixels, {**readers._ENV, "OMP_THREAD_LIMIT": "1"})
+    lines: list[str] = []
+    sure: list[tuple[float, int]] = []
+    block = line = None
+    for row in answer.decode("utf-8", "replace").splitlines():
+        cells = row.split("\t", 11)
+        if len(cells) < 12 or cells[0] != "5" or not cells[11].strip():
+            continue
+        confidence = float(cells[10])
+        if confidence < _OCR_MIN_WORD_CONFIDENCE:
+            continue
+        if cells[2:5] != line:
+            if block is not None and cells[2:4] != block:
+                lines.append("")
+            lines.append(cells[11].strip())
+            block, line = cells[2:4], cells[2:5]
+        else:
+            lines[-1] += " " + cells[11].strip()
+        sure.append((confidence, len(cells[11].strip())))
+    letters = sum(count for _, count in sure)
+    return {"text": "\n".join(lines),
+            "confidence": round(sum(c * n for c, n in sure) / letters / 100, 3) if letters else 0.0}
 
 
 # --- attached emails ------------------------------------------------------------------
@@ -1628,7 +1756,7 @@ def main() -> None:
     try:
         if len(data) > MAX_INPUT_BYTES:
             raise ValueError("That file is too large for Harbor to read.")
-        if job in ("tiles", "ocr_images", "pdf_pages"):     # the jobs that decode pictures
+        if job in ("tiles", "ocr_images", "pdf_pages", "ocr"):     # the jobs that decode pictures
             _common_decoders_only()
         if job == "inspect":
             result = inspect(name, data)
@@ -1642,6 +1770,10 @@ def main() -> None:
             result = pdf_pages(data)
         elif job == "audio":
             result = audio(name, data, workdir)
+        elif job == "ocr":
+            result = ocr(name, data, workdir)
+        elif job == "video":
+            result = video(data, workdir)
         elif job == "eml":
             result = eml(name, data)
         elif job == "eml_part":

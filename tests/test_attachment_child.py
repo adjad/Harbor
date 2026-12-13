@@ -229,7 +229,7 @@ def test_the_picture_jobs_leave_pillow_only_the_common_decoders(monkeypatch):
     assert Image.open(io.BytesIO(encoded(Image.new("RGB", (8, 8), "red"), "PNG"))).format == "PNG"
     source = open(A.__file__, encoding="utf-8").read()
     main = source[source.index("def main() -> None:"):]
-    assert 'if job in ("tiles", "ocr_images", "pdf_pages"):' in main
+    assert 'if job in ("tiles", "ocr_images", "pdf_pages", "ocr"):' in main
     assert main.index("_common_decoders_only()") < main.index('if job == "inspect":')
 
 

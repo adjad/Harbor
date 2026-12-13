@@ -403,7 +403,11 @@ def _pptx(data: bytes, limit: int | None = None, markers: bool = False) -> tuple
 
 
 def _textutil(data: bytes, fmt: str) -> str:
-    """macOS's own converter, fed on stdin so nothing is written to disk."""
+    """macOS's own converter, fed on stdin so nothing is written to disk. On Linux, service/linux/voice/readers."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux.voice import readers
+        return readers.office_text(data, fmt)
     try:
         done = subprocess.run(["/usr/bin/textutil", "-stdin", "-stdout", "-format", fmt, "-convert", "txt",
                                "-encoding", "UTF-8"], input=data, capture_output=True,
