@@ -7,6 +7,7 @@ from ..client import EXIT_ANSWER, EXIT_CUT_OFF, EXIT_EMPTY, EXIT_ERROR, EXIT_STA
 
 # The same line as `harbor ask`'s: a command never answers for the person.
 VAULT_WAITS = "A change to the vault is waiting for your answer. Open Harbor's window to answer it."
+VAULT_LOCKED = "Harbor's vault is locked. Open Harbor's window to unlock it."
 
 
 def verdict(turn: Any) -> int:
@@ -35,6 +36,8 @@ class SelfTest:
             self.model = self._ask()
         elif event["state"] == "down" and event.get("vault_question"):
             self._finish(EXIT_START_FAILED, VAULT_WAITS)
+        elif event["state"] == "down" and (event.get("vault_locked") or {}).get("needs") in ("passphrase", "recovery"):
+            self._finish(EXIT_START_FAILED, VAULT_LOCKED)
         elif event["state"] == "down":
             self._finish(EXIT_CUT_OFF if self.model else EXIT_START_FAILED,
                          f"self-test failed: {event['detail']}" + (f"\n{log_tail}" if log_tail else ""))
