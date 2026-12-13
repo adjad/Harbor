@@ -642,6 +642,90 @@ def test_a_missing_model_waits_for_a_yes_and_one_yes_is_for_one_download(server)
     service.close()
 
 
+VAULT_ON = {"pending": "on", "title": "Turn on the vault?", "yes": "Turn on", "no": "Not now",
+            "text": "This moves your data into an encrypted vault and can take minutes. Harbor starts when it's done."}
+
+
+def test_a_vault_change_waits_for_the_cards_own_yes_and_one_answer_is_for_one_start(server):
+    loop, calls = Loop(), []
+
+    class Waiting(Exception):
+        vault_question = VAULT_ON
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        if not more:
+            raise Waiting("Turn on the vault?")
+        return FakeLauncher(server.server_port)
+
+    service = Service(start, loop.post)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    assert service.state() == {"state": "down", "detail": "Turn on the vault?", "vault_question": VAULT_ON}
+    answers = []
+    service.restart(answers.append)
+    loop.until(lambda: answers)
+    assert calls == [{}, {}], "starting again is no answer, and a launcher without the question is never sent one"
+    with pytest.raises(ValueError):
+        service.restart(answers.append, vault="maybe")
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    loop.until(lambda: len(answers) == 2)
+    assert answers[1] == "" and service.state() == {"state": "ready", "detail": ""}
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    assert calls == [{}, {}, {"vault": "yes", "vault_pending": "on"}, {}], "the yes went with one start only"
+    service.close()
+
+
+def test_an_answer_to_another_question_than_the_one_waiting_is_refused(server):
+    """Settings turned it off again between the card showing "Turn on" and the press."""
+    loop, calls = Loop(), []
+    off = {**VAULT_ON, "pending": "off", "title": "Turn off the vault?", "yes": "Turn off"}
+
+    class Waiting(Exception):
+        vault_question = off
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        raise Waiting("Turn off the vault?")
+
+    service = Service(start, loop.post)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    service.restart(answers.append, vault="yes")
+    loop.until(lambda: len(answers) == 2)
+    assert answers == ["The vault question changed. Look at it again before you answer."] * 2 and calls == [{}]
+    service.close()
+
+
+def test_a_vault_answer_without_a_question_starts_nothing(server):
+    loop, calls = Loop(), []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        raise RuntimeError("the engine exited")
+
+    service = Service(start, loop.post)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    answers = []
+    service.restart(answers.append, vault="no")
+    loop.until(lambda: answers)
+    assert answers == ["There is no vault question to answer."] and calls == [{}]
+    service.close()
+
+
+@pytest.mark.parametrize("question", [
+    {**VAULT_ON, "pending": "sideways"}, {**VAULT_ON, "extra": "x"}, {k: v for k, v in VAULT_ON.items() if k != "no"},
+    {**VAULT_ON, "yes": ""}, {**VAULT_ON, "title": 3}, "Turn on the vault?"])
+def test_a_vault_question_that_is_not_the_launchers_own_shape_gets_no_buttons(question):
+    from harbor_shell.card.backend import vault_question
+    assert vault_question(question) is None
+    assert vault_question(dict(VAULT_ON)) == VAULT_ON
+
+
 def test_quitting_stops_a_download_at_its_next_piece():
     loop, begun, ended = Loop(), threading.Event(), []
 
@@ -719,6 +803,11 @@ def test_the_self_test_never_passes_a_turn_that_failed(tried, said, code):
 def test_the_self_test_says_why_the_service_stopped_or_never_started(tried):
     tried.service({"state": "down", "detail": "Harbor could not start: the engine exited"}, "invented log line")
     assert tried.ends == [(4, "self-test failed: Harbor could not start: the engine exited\ninvented log line")]
+
+
+def test_the_self_test_never_answers_the_vault_and_says_where_to(tried):
+    tried.service({"state": "down", "detail": "Turn on the vault?", "vault_question": VAULT_ON})
+    assert tried.ends == [(4, "A change to the vault is waiting for your answer. Open Harbor's window to answer it.")]
 
 
 def test_the_self_test_ends_with_3_when_the_service_dies_mid_answer_or_time_is_up(tried):
