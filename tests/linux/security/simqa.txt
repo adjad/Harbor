@@ -1,0 +1,3 @@
+# Security's tests (tests/linux/README.md). Invented values, temporary folders, no network, no accounts.
+# create_tool on Linux: invented homes and folders, a scripted model and a stubbed draft; nothing is run.
+tests/test_linux_create_tool.py
