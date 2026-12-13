@@ -215,6 +215,17 @@ def _reset_marker() -> bool:
         return False
 
 
+VAULT_QUESTION = ("pending", "title", "text", "yes", "no")
+
+
+def vault_question(question: Any) -> dict | None:
+    """The launcher's question, with exactly its words, or None for anything else."""
+    if (isinstance(question, dict) and set(question) == set(VAULT_QUESTION) and question["pending"] in ("on", "off")
+            and all(isinstance(question[k], str) and question[k].strip() for k in VAULT_QUESTION)):
+        return dict(question)
+    return None
+
+
 class Service:
     """Starts Harbor's service, watches it, and starts it again when asked.
 
@@ -222,7 +233,13 @@ class Service:
     `stop()`. `say(line, part)` tells the person what is happening; `part` is how much of a download
     is done, 0 to 1. `agreed` is whether the person has said yes to downloading the model. Without
     that it raises an error with `download_gb` when the model is missing, and the state is then
-    "down" with that size in `download_gb`."""
+    "down" with that size in `download_gb`.
+
+    A vault change asked for in Settings waits for the person's yes at the next start: `start` then
+    raises an error with `vault_question` (docs/linux/vault.md), and the state is "down" with it. Only
+    Yes or Not now on the card answers, as
+    `start(say, agreed, vault="yes" | "no", vault_pending="on" | "off")`; every other start
+    passes nothing, so the question only comes back."""
 
     def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
                  reset_due: Callable[[], bool] | None = None):
@@ -234,6 +251,7 @@ class Service:
         self._closing = False
         self._again: Callable[[str], Any] | None = None
         self._agreed = False
+        self._vault: tuple[str, str] | None = None     # the answer, and the change it answers
         self._listening: Stream | None = None
         self.launcher: Any = None
         self.log_tail = ""
@@ -245,12 +263,25 @@ class Service:
     def begin(self) -> None:
         self.thread.start()
 
-    def restart(self, done: Callable[[str], Any], *, download: bool = False) -> None:
-        """`download` only when the person has just pressed a button that says so."""
+    def restart(self, done: Callable[[str], Any], *, download: bool = False, vault: str | None = None,
+                question: dict | None = None) -> None:
+        """`download` and `vault` only when the person has just pressed a button that says so: `vault` is
+        "yes" or "no" to `question`, the vault question as the card showed it, and goes with this one
+        start only. An answer to any other question than the one Harbor is waiting on is refused."""
+        if vault not in (None, "yes", "no"):
+            raise ValueError(f"vault is yes or no, not {vault!r}")
         if self._again is not None or self._state["state"] == "starting":
             done("Harbor is already starting.")
             return
+        waiting = self._state.get("vault_question")
+        if vault is not None and not waiting:
+            done("There is no vault question to answer.")
+            return
+        if vault is not None and question != waiting:
+            done("The vault question changed. Look at it again before you answer.")
+            return
         self._agreed = download
+        self._vault = (vault, waiting["pending"]) if vault is not None else None
         self._again = done
         self._wake.set()
 
@@ -292,6 +323,7 @@ class Service:
         """"" when the service is up, else why not."""
         self._tell("starting")
         agreed, self._agreed, last = self._agreed, False, [("", None)]
+        vault, self._vault = self._vault, None
 
         def say(line: str, part: float | None = None) -> None:
             if self._closing:
@@ -309,14 +341,19 @@ class Service:
                 return "Harbor is closing."
             begun = True
         try:
-            self.launcher = self._start(say, agreed)
+            # Only an answer is passed on, so a launcher that has no vault question keeps working.
+            # The launcher checks the change again against the one that is waiting when it acts.
+            self.launcher = (self._start(say, agreed, vault=vault[0], vault_pending=vault[1]) if vault
+                             else self._start(say, agreed))
         except Closing:
             return "Harbor is closing."
         except Exception as error:  # noqa: BLE001 - said on the card, not lost on a thread
             tail, size = getattr(error, "tail", None), getattr(error, "download_gb", None)
+            question = vault_question(getattr(error, "vault_question", None))
             self.log_tail = tail() if callable(tail) else ""
-            problem = str(error) if size else f"Harbor could not start: {error}"
-            self._tell("down", problem, **({"download_gb": size} if size else {}))
+            problem = str(error) if size or question else f"Harbor could not start: {error}"
+            self._tell("down", problem, **({"download_gb": size} if size else {}),
+                       **({"vault_question": question} if question else {}))
             return problem
         if self._closing:
             return ""
