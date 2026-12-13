@@ -10,9 +10,9 @@ from service.linux.bus import BusError
 from service.linux.desktop import proc
 
 # Brightness below 5 percent can leave the screen too dark to find the way back, so it must
-# always be confirmed with the person first. That safety rule is not merged yet: until it is,
-# such a request is refused here instead of being done unasked.
-LOW_BRIGHTNESS_ASKS = False
+# always be confirmed with the person first. service/safety/policy.py (linux_always_asks)
+# confirms it in every mode, from the same 5 percent. False refuses it here as well.
+LOW_BRIGHTNESS_ASKS = True
 LOW_BRIGHTNESS = 5
 
 BACKLIGHT = Path("/sys/class/backlight")      # module level so tests can point it elsewhere
