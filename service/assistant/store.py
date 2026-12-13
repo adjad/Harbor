@@ -2004,11 +2004,20 @@ class AssistantStore:
         """Sets ``calendar_read_only`` True on each EventKit row whose calendar this Mac
         can't change (allowsContentModifications false: a subscribed or read-only shared
         calendar), so Ask's "What should I prep for …" starter keeps to the person's own.
-        Google rows never get it: their stored False says only that Harbor can't move them
-        through EventKit, not whose calendar they are on. Unknown leaves a row unmarked."""
+        On a Mac, Google rows never get it: their stored False says only that Harbor can't
+        move them through EventKit, not whose calendar they are on. On Linux a Google row
+        gets it when its account could write at its newest read, since its stored False
+        then comes from the calendar itself. Unknown leaves a row unmarked."""
+        from service import hostplatform
         from service.google_calendar_source import PREFIX
+        if hostplatform.IS_LINUX:
+            from service.providers.calendar.google import says_read_only
+        else:
+            def says_read_only(_source_id: str) -> bool:
+                return False
         ids = [r["id"] for r in rows if r.get("source") == "calendar" and r.get("id")
-               and not str(r.get("source_id") or "").startswith(PREFIX)]
+               and (not str(r.get("source_id") or "").startswith(PREFIX)
+                    or says_read_only(str(r["source_id"])))]
         read_only: set[str] = set()
         with self._lock:
             for i in range(0, len(ids), 500):

@@ -118,11 +118,14 @@ def test_who_sends_new_mail(keyring):
 def test_google_accounts_send_only_with_the_permission(keyring):
     keyring.google.update({"a@gmail.test": {"scopes": []}, "b@gmail.test": {"scopes": [accounts.GMAIL_SEND_SCOPE]}})
     assert accounts.default_sender().address == "b@gmail.test"
-    accounts.update("b@gmail.test", name="Robin\r\nBcc: x", aliases=["RW@alias.test", ADDRESS])
+    accounts.update("b@gmail.test", name="Robin\r\nBcc: x")
+    accounts.set_aliases("b@gmail.test", ["RW@alias.test", ADDRESS])
     found = accounts.everyone()["b@gmail.test"]
     assert found.name == "Robin Bcc: x" and found.aliases == ("rw@alias.test", ADDRESS)
     with pytest.raises(MailError):
-        accounts.update("b@gmail.test", aliases=["not an address"])
+        accounts.set_aliases("b@gmail.test", ["not an address"])
+    with pytest.raises(TypeError):
+        accounts.update("b@gmail.test", aliases=["rw@alias.test"])        # only set_aliases changes them
 
 
 def test_an_old_failure_does_not_expire_a_new_sign_in(keyring):

@@ -130,6 +130,7 @@ flowchart LR
   plat -- spawn --> jail
   plat -- spawn --> wl
   bx -- 127.0.0.1 once paired,<br/>HMAC frames --> api
+  gw[Phone gateway<br/>Tailscale] -- own Unix socket once paired,<br/>SO_PEERCRED, gateway key --> api
   plat -- HTTPS --> cloud[(Gmail, Graph, CalDAV,<br/>IMAP, cloud models)]
   plat -- session and system D-Bus --> dbus[(Secret Service, logind, UPower,<br/>NetworkManager, KDE Connect, portals)]
 ```
@@ -178,9 +179,17 @@ on GNOME, a portal dialog, opening a link, reading another app's window through 
   carries the shell's pid, start time and boot id: today's parser rejects unknown fields, and its
   `pid` is the service's own. The shell also sets `HARBOR_CREDENTIAL_GENERATION` and
   `HARBOR_LAUNCH_NONCE`, as the Mac app does.
-- **`127.0.0.1:8765` is off by default**, behind a developer setting. The phone gateway reaches
-  the service there, so pairing a phone turns that listener on. It is a second socket in the same
-  process, with no owner check: less protected than on macOS until the gateway uses the Unix socket.
+- **`127.0.0.1:8765` is off by default**, behind a developer setting, and only that setting
+  opens it. It is a second socket in the same process, with no owner check.
+- **Phone gateway to service: a Unix socket of its own** (`service/linux/phone_socket.py`), open
+  only while a phone is paired. It is at `$XDG_RUNTIME_DIR/harbor-phone/phone.sock` when that
+  folder is private and the person's, otherwise under `$XDG_STATE_HOME/harbor/phone/`, in a 0700
+  folder. The socket is born 0600 under a spare name and renamed into place, and the service
+  refuses any peer whose `SO_PEERCRED` uid is not the person's. Only the real data folder's
+  service opens it. Over it the service takes only the gateway's routes, with the gateway link
+  key, and the peer never carries the card's mark. Before each request the gateway checks the
+  folders and the socket are the person's and closed to other accounts, and that the peer is the
+  person's own service, before it sends the key.
 - **Service to engine: a Unix socket** per model under `$XDG_RUNTIME_DIR/harbor/engine/`, named by
   a short hash of the model id to stay under the 108-byte path limit, plus `--api-key-file` with a
   0600 file, never the key on the command line. The engine is the service's own child, so the
@@ -425,7 +434,7 @@ then a plain file format. Harbor does not read another desktop app's private sto
 | **Contacts** | **Google People** and **Graph contacts**, **CardDAV**, `.vcf` import, and correspondents from mail | EDS address books; phone contacts from KDE Connect | KDE's address book directly |
 | **Keychain** | **Secret Service** (GNOME Keyring or oo7, KWallet, KeePassXC), when usable | An encrypted file unlocked by a passphrase | Per-app access rules |
 | **Safari** extension and history | One extension for **Chromium-family** browsers and **Firefox**, over loopback (section 3). Browser history is new Python code. | | GNOME Web; Study's course walk |
-| **iPhone app and phone gateway** | The gateway is Python bound to Tailscale, with a `systemd --user` unit and a QR code drawn in Python. Pairing turns on `127.0.0.1:8765` (section 3). | An Android or web client later | |
+| **iPhone app and phone gateway** | The gateway is Python bound to Tailscale, with a `systemd --user` unit and a QR code drawn in Python. Pairing opens the service's phone socket, not `127.0.0.1:8765` (section 3). | An Android or web client later | |
 
 Notes on the rows. **Messages:** Harbor needs the KDE Connect daemon itself (`kdeconnectd`), which
 runs on any desktop. GSConnect does not offer the same D-Bus interface and is not supported; a
@@ -659,7 +668,23 @@ Provider keys, Google and Microsoft refresh tokens, IMAP and CalDAV passwords an
 to the Secret Service through SecretStorage in the service: `jeepney` for D-Bus plus the compiled
 `cryptography` wheel, both new in the Linux lock. Facts stated to the person instead of hidden:
 
-- The Linux keyring has no per-app access rule: any program running as the person can ask it.
+- **Same-account trust.** The Linux keyring has nothing like the Mac Keychain's per-app access
+  list. Any program running unjailed as the person can ask the Secret Service for every Harbor
+  secret, and can read Harbor's password file once it is unlocked. Harbor does not try to hide
+  its keys from the person's own programs; it keeps them from code it runs for the model:
+  - Keys are read only inside the service (`config/provider_credentials.py` through
+    `linux/secrets.py`). No child gets one on its command line or in its environment, because
+    `credential_pipe.py` removes every key name.
+  - Model-run code (`run_shell`, skills, document readers) runs in harbor-jail, which has no
+    session bus and no keyring socket ("Sandboxing commands, skills and document readers" below).
+  - Harbor's own Python helpers get no session bus either, except two that need it: the portal
+    child (desktop dialogs) and the vault helper (the vault key is in the keyring, which it reads
+    through the Secret Service on the session bus, and its `--prompt` lets the desktop ask the
+    person to unlock a locked keyring, a prompt that also comes over the session bus).
+    `tests/linux/foundation/test_helper_environment.py` fails for any other helper that inherits
+    `DBUS_SESSION_BUS_ADDRESS`.
+  - Desktop programs the service runs on the person's behalf (`gsettings`, `gio launch`, `wpctl`,
+    apps opened by `open_app`) keep the session bus: they are the desktop, not Harbor's code.
 - A provider being present is not the same as usable. The keyring can be locked under autologin, a
   prompt can need a window that does not exist, and KeePassXC and KWallet serve the interface only
   when that option is on. Harbor checks first, waits or prompts, and never fails silently.
@@ -860,7 +885,7 @@ counts as hidden with a reason in v1, and the reason names what it waits for.
 | 1. Shared logic vectors | The Swift pure-logic checks (`DisplayGeometryChecks`, `NotchDayChecks` and the rest) export their cases as JSON. The Python ports must produce the same outputs. | macOS CI writes, Linux CI reads |
 | 2. Service suite on Linux | The existing Python tests on `ubuntu-24.04`, each classified once in a manifest as run, skip (Darwin-only, with reason) or port. New code may not add an unclassified test. | Every pull request |
 | 3. Fakes for the desktop | `python-dbusmock` for Secret Service, logind, UPower, NetworkManager, KDE Connect, the notification server and the portals. Dovecot and Radicale for accounts. A local fake OpenAI-style server for cloud mode. Hostile files for the readers and canaries for the sandbox. | Every pull request |
-| 4. Shell under real compositors, headless | The shell opens the card, takes focus, closes and reports geometry under sway headless and Xvfb with a window manager; weston headless, KWin's virtual backend and GNOME nested inside headless sway run nightly. **As built:** no job runs weston. GNOME Shell runs the extension's checks on every pull request (GNOME 46, and GNOME 50 in a container). KWin 5.27 drives the card with layer-shell on every pull request, in the shell workflow's `kwin` job, which may fail without failing the workflow until it has passed twice on linux/full; typed keys are not covered there, as KWin 5.27 gives a program like wtype no keyboard. The distro job also opens the packaged window on GNOME Shell and KWin. An AT-SPI client checks names and roles in the card. | Every pull request for sway and Xvfb; nightly for the rest |
+| 4. Shell under real compositors, headless | The shell opens the card, takes focus, closes and reports geometry under sway headless and Xvfb with a window manager; weston headless, KWin's virtual backend and GNOME nested inside headless sway run nightly. **As built:** no job runs weston. GNOME Shell runs the extension's checks on every pull request (GNOME 46, and GNOME 50 in a container). KWin 5.27 drives the card with layer-shell on every pull request, in the shell workflow's `kwin` job, which is required; typed keys are not covered there, as KWin 5.27 gives a program like wtype no keyboard. The distro job also opens the packaged window on GNOME Shell and KWin. An AT-SPI client checks names and roles in the card. | Every pull request for sway and Xvfb; nightly for the rest |
 | 5. Distro matrix | The built packages are installed in containers of each supported distro. `harbor doctor` exits with its "reduced desktop" code and names each missing piece; a cloud-mode Ask goes to the fake server. | Nightly and on release candidates |
 | 6. Engine | The CPU path runs with a tiny model (tool call, thinking off, embeddings). Vulkan runs on the software rasteriser only, which proves the plugin loads and nothing about GPUs. | Every pull request |
 | 7. Real hardware | A manual matrix before each release, with the open list in section 14 as its checklist. | Release candidates |

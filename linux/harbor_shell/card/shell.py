@@ -66,8 +66,8 @@ class Shell:
         return autostart.set_enabled(on)
 
     def restart_service(self, done: Callable[[str], Any], download: bool = False, vault: str | None = None,
-                        question: dict | None = None) -> None:
-        self._app.service.restart(done, download=download, vault=vault, question=question)
+                        question: dict | None = None, unlock: tuple | None = None) -> None:
+        self._app.service.restart(done, download=download, vault=vault, question=question, unlock=unlock)
 
     def apply_text_size(self) -> None:
         size = self._app.settings.get("textSize", 1.0)

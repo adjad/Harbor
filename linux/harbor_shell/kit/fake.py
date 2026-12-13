@@ -143,6 +143,7 @@ class FakeShell:
         self.starts_at_login = False
         self.problem = ""
         self.restarts, self.downloads, self.vault_answers = 0, 0, []
+        self.unlocks: list[tuple] = []      # invented test values only
         self.state = {"state": "ready", "detail": ""}
         self.picture = {"ok": False, "reason": "There is no screen here."}
 
@@ -177,11 +178,13 @@ class FakeShell:
             self.starts_at_login = on
         return self.problem
 
-    def restart_service(self, done, download=False, vault=None, question=None):
+    def restart_service(self, done, download=False, vault=None, question=None, unlock=None):
         self.restarts += 1
         self.downloads += download
         if vault is not None:
             self.vault_answers.append((vault, (question or {}).get("pending")))
+        if unlock is not None:
+            self.unlocks.append(unlock)
         done(self.problem)
 
     def look(self, region, done):

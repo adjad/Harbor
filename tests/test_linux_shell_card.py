@@ -524,8 +524,8 @@ def test_a_restart_asked_as_a_start_ends_is_a_new_start(server):
     service = Service(lambda _say, _agreed: made.append(FakeLauncher(server.server_port)) or made[-1], loop.post)
     once = service._once
 
-    def then_asked() -> str:
-        problem = once()
+    def then_asked(*job) -> str:
+        problem = once(*job)
         if len(made) == 1:
             service._state = {"state": "ready"}     # as the card has it once "ready" arrived
             service.restart(answers.append)
@@ -726,6 +726,289 @@ def test_a_vault_question_that_is_not_the_launchers_own_shape_gets_no_buttons(qu
     assert vault_question(dict(VAULT_ON)) == VAULT_ON
 
 
+PASSPHRASE = "invented-pass 7"
+RECOVERY = "ABCD-EFGH-invented"
+
+
+class Locked(Exception):
+    def __init__(self, words, needs="passphrase", recovery=False, tail="last line", passphrase_too=False):
+        super().__init__(words)
+        self.vault_locked = {"needs": needs, "recovery": recovery, "passphrase_too": passphrase_too}
+        self._tail = tail
+
+    def tail(self):
+        return self._tail
+
+
+def locked_service(server, start):
+    loop = Loop()
+    service = Service(start, loop.post)
+    heard = []
+    service.events.on("service", heard.append)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    return loop, service, heard
+
+
+def test_a_locked_vault_opens_with_what_was_typed_for_that_one_start_only(server):
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        if more.get("unlock") == ("passphrase", PASSPHRASE):
+            return FakeLauncher(server.server_port)
+        raise Locked("Enter your password file's passphrase to open Harbor's vault.", recovery=True)
+
+    loop, service, heard = locked_service(server, start)
+    assert service.state() == {"state": "down", "detail": "Enter your password file's passphrase to open Harbor's vault.",
+                               "vault_locked": {"needs": "passphrase", "recovery": True, "passphrase_too": False}}
+    answers = []
+    service.restart(answers.append)
+    loop.until(lambda: answers)
+    assert calls == [{}, {}], "Retry is no unlock"
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert answers[1] == "" and service.state() == {"state": "ready", "detail": ""}
+    assert service._unlock is None, "dropped as the start took it, not when the next restart came"
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    assert calls == [{}, {}, {"unlock": ("passphrase", PASSPHRASE)}, {}], "it went with one start, then was dropped"
+    assert PASSPHRASE not in repr(heard) + repr(answers) + repr(service.state()) + service.log_tail
+    service.close()
+
+
+def test_a_wrong_passphrase_asks_again_and_is_never_tried_again_or_said(server):
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        say(f"Opening the vault with {PASSPHRASE}" if more else "Starting")
+        # A launcher that wrongly repeats the passphrase: the card still never says or keeps it.
+        raise Locked(f"That passphrase didn't open the vault: {PASSPHRASE}" if more else "Enter the passphrase.",
+                     tail=f"helper said {PASSPHRASE}" if more else "")
+
+    loop, service, heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: answers)
+    time.sleep(0.2)
+    assert calls == [{}, {"unlock": ("passphrase", PASSPHRASE)}], "not tried again by itself"
+    assert service.state()["vault_locked"] == {"needs": "passphrase", "recovery": False, "passphrase_too": False}
+    said = repr(heard) + repr(answers) + repr(service.state()) + service.log_tail
+    assert PASSPHRASE not in said, said
+    service.close()
+
+
+def test_a_recovery_key_and_its_passphrase_are_never_said_either(server):
+    def start(say, agreed, **more):
+        if more:
+            say(f"Checking {RECOVERY} and {PASSPHRASE}", 0.5)
+        raise Locked(f"Wrong key {RECOVERY}" if more else "Enter the passphrase.")
+
+    loop, service, heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("recovery", RECOVERY, PASSPHRASE))
+    loop.until(lambda: answers)
+    said = repr(heard) + repr(answers) + repr(service.state()) + service.log_tail
+    assert RECOVERY not in said and PASSPHRASE not in said
+    service.close()
+
+
+@pytest.mark.parametrize("locked, unlock, answer", [
+    (None, ("passphrase", PASSPHRASE), "Harbor's vault isn't waiting to be unlocked."),
+    ("keyring", ("passphrase", PASSPHRASE), "Harbor's vault isn't waiting to be unlocked."),
+    ("recovery", ("recovery", RECOVERY, None), "")])
+def test_an_unlock_goes_only_to_a_vault_that_waits_for_one(server, locked, unlock, answer):
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        if more:
+            return FakeLauncher(server.server_port)
+        raise Locked("Locked.", needs=locked) if locked else RuntimeError("the engine exited")
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=unlock)
+    loop.until(lambda: answers)
+    assert answers == [answer] and calls == ([{}] if answer else [{}, {"unlock": unlock}])
+    service.close()
+
+
+class Exited:
+    def __init__(self, words, tail):
+        self.words, self._tail = words, tail
+
+    def __str__(self):
+        return self.words
+
+    def tail(self):
+        return self._tail
+
+
+@pytest.mark.parametrize("echo", [
+    PASSPHRASE, json.dumps(PASSPHRASE), repr(PASSPHRASE), PASSPHRASE.upper(), f'{{"passphrase": {json.dumps(PASSPHRASE)}}}'])
+def test_a_service_that_ends_echoing_the_passphrase_is_scrubbed_too(server, echo):
+    launched = []
+
+    def start(say, agreed, **more):
+        if more:
+            launched.append(FakeLauncher(server.server_port))
+            return launched[-1]
+        raise Locked("Enter the passphrase.")
+
+    loop, service, heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: answers == [""])
+    launched[0].dead = Exited(f"The service exited after {echo}", f"last line: {echo}")
+    service._wake.set()
+    loop.until(lambda: service.state()["state"] == "down")
+    said = repr(heard) + repr(service.state()) + service.log_tail
+    assert PASSPHRASE.casefold() not in said.casefold() and json.dumps(PASSPHRASE)[1:-1] not in said, said
+    assert service.state()["detail"] == "Harbor could not open the vault."
+    service.close()
+
+
+@pytest.mark.parametrize("echo", [
+    json.dumps(PASSPHRASE), repr(PASSPHRASE), PASSPHRASE.title(), RECOVERY.lower(), RECOVERY.replace("-", " "),
+    RECOVERY.replace("-", "")])
+def test_the_scrub_catches_an_escaped_quoted_or_differently_written_echo(echo):
+    from harbor_shell.card.backend import _without
+    assert _without(f"the helper said {echo}.", (RECOVERY, PASSPHRASE)) == "Harbor could not open the vault."
+    assert _without("Harbor could not start: the engine exited", (RECOVERY, PASSPHRASE)) == (
+        "Harbor could not start: the engine exited")
+
+
+def test_a_late_say_from_a_start_that_is_over_is_scrubbed(server):
+    late = []
+
+    def start(say, agreed, **more):
+        late.append(say)
+        raise Locked("Enter the passphrase.")
+
+    loop, service, heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: answers)
+    late[-1](f"Still working with {PASSPHRASE}")        # after the start returned
+    loop.until(lambda: heard and heard[-1]["state"] == "starting")
+    assert PASSPHRASE not in repr(heard)
+    service.close()
+
+
+@pytest.mark.parametrize("locked, unlock", [
+    ({"needs": "passphrase", "recovery": False, "passphrase_too": False}, ("recovery", RECOVERY, PASSPHRASE)),
+    ({"needs": "passphrase", "recovery": True, "passphrase_too": False}, ("recovery", RECOVERY, None)),
+    ({"needs": "recovery", "recovery": False, "passphrase_too": False}, ("passphrase", PASSPHRASE)),
+    ({"needs": "recovery", "recovery": False, "passphrase_too": True}, ("recovery", RECOVERY, None)),
+    ({"needs": "recovery", "recovery": False, "passphrase_too": False}, ("recovery", RECOVERY, PASSPHRASE))])
+def test_an_unlock_of_another_kind_than_the_lock_waits_for_starts_nothing(server, locked, unlock):
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        error = Locked("Locked.")
+        error.vault_locked = dict(locked)
+        raise error
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=unlock)
+    loop.until(lambda: answers)
+    assert answers == ["That isn't what Harbor's vault is waiting for. Look at it again."] and calls == [{}]
+    service.close()
+
+
+def test_the_recovery_key_offered_on_a_passphrase_lock_goes_with_the_passphrase(server):
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        if more:
+            return FakeLauncher(server.server_port)
+        raise Locked("Enter the passphrase.", recovery=True)
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("recovery", RECOVERY, PASSPHRASE))
+    loop.until(lambda: answers)
+    assert answers == [""] and calls == [{}, {"unlock": ("recovery", RECOVERY, PASSPHRASE)}]
+    service.close()
+
+
+def test_a_refusal_may_ask_again_from_inside_its_own_answer(server):
+    """`done` is called outside restart's lock, so it can call restart itself without hanging."""
+    loop, service, _heard = locked_service(server, lambda say, agreed, **more: (_ for _ in ()).throw(Locked("Locked.")))
+    answers = []
+
+    def again(problem):
+        answers.append(problem)
+        if len(answers) == 1:
+            service.restart(answers.append, unlock=("recovery", RECOVERY, None))
+
+    asker = threading.Thread(target=service.restart, args=(again,), kwargs={"unlock": ("recovery", RECOVERY, None)})
+    asker.start()
+    asker.join(5)
+    assert not asker.is_alive(), "restart hung on its own lock"
+    assert answers == ["That isn't what Harbor's vault is waiting for. Look at it again."] * 2
+    service.close()
+
+
+def test_what_was_typed_is_forgotten_once_nothing_of_that_start_can_be_said(server):
+    launched = []
+
+    def start(say, agreed, **more):
+        if more.get("unlock", ("",))[0] == "passphrase":
+            launched.append(FakeLauncher(server.server_port))
+            return launched[-1]
+        raise Locked("Enter the passphrase.", recovery=True)
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("recovery", RECOVERY, PASSPHRASE))
+    loop.until(lambda: answers)
+    loop.until(lambda: service._typed == ())          # a failed start keeps nothing
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert service._typed == (PASSPHRASE,), "kept while the service it started may still end"
+    launched[0].dead = Exited("The service exited", "")
+    service._wake.set()
+    loop.until(lambda: service.state()["state"] == "down")
+    loop.until(lambda: service._typed == ())
+    service._typed = ("left over",)
+    service.close()
+    assert service._typed == ()
+
+
+@pytest.mark.parametrize("unlock", [
+    ("passphrase",), ("passphrase", ""), ("passphrase", "  "), ("passphrase", PASSPHRASE, None), ("recovery", RECOVERY),
+    ("recovery", "", None), ("recovery", RECOVERY, ""), ("keyring", PASSPHRASE), ["passphrase", PASSPHRASE], PASSPHRASE])
+def test_an_unlock_of_any_other_shape_is_refused_before_anything_starts(server, unlock):
+    loop, service, _heard = locked_service(server, lambda say, agreed, **more: (_ for _ in ()).throw(Locked("Locked.")))
+    with pytest.raises(ValueError) as refused:
+        service.restart(lambda _p: None, unlock=unlock)
+    assert PASSPHRASE not in str(refused.value) and RECOVERY not in str(refused.value)
+    with pytest.raises(ValueError):
+        service.restart(lambda _p: None, vault="yes", question=dict(VAULT_ON), unlock=("passphrase", PASSPHRASE))
+    service.close()
+
+
+LOCK = {"needs": "recovery", "recovery": False, "passphrase_too": True}
+
+
+@pytest.mark.parametrize("locked", [
+    None, "passphrase", {**LOCK, "needs": "password"}, {**LOCK, "extra": 1}, {**LOCK, "recovery": "yes"},
+    {**LOCK, "passphrase_too": 1}, {"needs": "recovery", "recovery": False}, {"needs": "passphrase"},
+    {**LOCK, "needs": "passphrase"}, {**LOCK, "needs": "keyring"}])
+def test_a_lock_that_is_not_the_launchers_own_shape_gets_no_box(locked):
+    from harbor_shell.card.backend import vault_locked
+    assert vault_locked(locked) is None
+    assert vault_locked(dict(LOCK)) == LOCK
+    plain = {"needs": "passphrase", "recovery": True, "passphrase_too": False}
+    assert vault_locked(dict(plain)) == plain
+
+
 def test_quitting_stops_a_download_at_its_next_piece():
     loop, begun, ended = Loop(), threading.Event(), []
 
@@ -808,6 +1091,13 @@ def test_the_self_test_says_why_the_service_stopped_or_never_started(tried):
 def test_the_self_test_never_answers_the_vault_and_says_where_to(tried):
     tried.service({"state": "down", "detail": "Turn on the vault?", "vault_question": VAULT_ON})
     assert tried.ends == [(4, "A change to the vault is waiting for your answer. Open Harbor's window to answer it.")]
+
+
+@pytest.mark.parametrize("needs", ["passphrase", "recovery"])
+def test_the_self_test_never_unlocks_the_vault_and_says_where_to(tried, needs):
+    tried.service({"state": "down", "detail": "Enter the passphrase.",
+                   "vault_locked": {"needs": needs, "recovery": False, "passphrase_too": False}})
+    assert tried.ends == [(4, "Harbor's vault is locked. Open Harbor's window to unlock it.")]
 
 
 def test_the_self_test_ends_with_3_when_the_service_dies_mid_answer_or_time_is_up(tried):

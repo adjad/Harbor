@@ -453,6 +453,92 @@ def test_a_new_question_gets_new_buttons_that_wait_again(view):
     assert view.ctx.shell.vault_answers == [("yes", "off")]
 
 
+PASSPHRASE = "invented-pass 7"
+RECOVERY = "ABCD-EFGH-invented"
+
+
+def vault_locked(view, needs="passphrase", recovery=True, detail="Enter your password file's passphrase.",
+                 passphrase_too=False):
+    view.ctx.events.emit("service", state="down", detail=detail,
+                         vault_locked={"needs": needs, "recovery": recovery, "passphrase_too": passphrase_too})
+    shot.settle(150)
+
+
+def fields(view) -> list:
+    return [f for f in walk(view.lock_slot) if isinstance(f, Gtk.PasswordEntry)]
+
+
+def test_the_locked_vault_has_a_hidden_field_that_is_emptied_once_sent(view):
+    vault_locked(view)
+    field, = fields(view)
+    hidden, = [t for t in walk(field) if isinstance(t, Gtk.Text)]
+    assert not hidden.get_visibility() and appears(view, "Harbor's vault is locked")
+    assert not view.retry.get_visible(), "Retry would only meet the same lock"
+    field.set_text(PASSPHRASE)
+    press_at_once(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == [], "pressed before anybody could read it"
+    assert field.get_text() == PASSPHRASE, "kept, so the person can press again"
+    assert becomes_ready(view, buttons(view.lock_slot, "Open")[0], view.model.lock)
+    press(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == [("passphrase", PASSPHRASE)] and field.get_text() == ""
+
+
+def test_return_in_the_field_sends_it_only_once_it_counts(view):
+    vault_locked(view)
+    field, = fields(view)
+    field.set_text(PASSPHRASE)
+    field.emit("activate")
+    assert view.ctx.shell.unlocks == []
+    assert counts(view, view.model.lock)
+    field.emit("activate")
+    assert view.ctx.shell.unlocks == [("passphrase", PASSPHRASE)] and field.get_text() == ""
+
+
+def test_a_wrong_passphrase_gets_a_new_empty_box_that_waits_again(view):
+    vault_locked(view)
+    old, = fields(view)
+    assert counts(view, view.model.lock)
+    old.set_text(PASSPHRASE)
+    vault_locked(view, recovery=False, detail="That passphrase didn't open the vault.")
+    new, = fields(view)
+    assert new is not old and new.get_text() == "" and appears(view, "That passphrase didn't open the vault.")
+    new.set_text(PASSPHRASE)
+    press_at_once(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == []
+    assert not buttons(view.lock_slot, "Use the recovery key instead"), "Harbor didn't offer it this time"
+
+
+def test_a_recovery_key_box_has_a_passphrase_field_only_when_harbor_asks_for_it(view):
+    vault_locked(view, needs="recovery", recovery=False, detail="Enter your recovery key.")
+    key, = fields(view)
+    key.set_text(RECOVERY)
+    assert becomes_ready(view, buttons(view.lock_slot, "Open")[0], view.model.lock)
+    press(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == [("recovery", RECOVERY, None)] and key.get_text() == ""
+
+
+def test_the_recovery_key_box_takes_the_key_and_the_password_files_passphrase(view):
+    vault_locked(view)
+    assert counts(view, view.model.lock)
+    press(view.lock_slot, "Use the recovery key instead")
+    key, passphrase = fields(view)
+    key.set_text(RECOVERY)
+    passphrase.set_text(PASSPHRASE)
+    assert becomes_ready(view, buttons(view.lock_slot, "Open")[0], view.model.lock)
+    press(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == [("recovery", RECOVERY, PASSPHRASE)]
+    assert key.get_text() == "" and passphrase.get_text() == ""
+
+
+def test_nothing_typed_into_the_box_is_said_anywhere_on_the_card(view):
+    vault_locked(view)
+    field, = fields(view)
+    field.set_text(PASSPHRASE)
+    assert counts(view, view.model.lock)
+    press(view.lock_slot, "Open")
+    assert PASSPHRASE not in words(view) and PASSPHRASE not in str(view.ctx.notices)
+
+
 def test_every_button_has_a_name_for_a_screen_reader(view):
     ask(view, "hi", preview.ROUTED, {"type": "delta", "text": "ok"}, {"type": "done"})
     for button in (b for b in walk(view) if isinstance(b, Gtk.Button)):

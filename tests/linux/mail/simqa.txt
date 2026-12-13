@@ -26,3 +26,6 @@ tests/test_linux_mail_send_paths.py
 tests/test_linux_mail_can_run.py
 tests/test_linux_day_plan_retry.py
 tests/test_linux_mail_no_account.py
+tests/test_linux_mail_routes.py
+tests/test_linux_mail_alias_preview.py
+tests/test_linux_day_plan_identity.py

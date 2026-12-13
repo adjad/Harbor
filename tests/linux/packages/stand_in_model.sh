@@ -13,7 +13,7 @@ import json, os, pathlib
 os.umask(0o077)
 lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['models'][0]
 path = pathlib.Path.home() / '.moe/engine/models' / lock['file']
-path.parent.mkdir(parents=True, mode=0o700)
+path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
 path.touch(); os.truncate(path, lock['size'])
 i = path.stat()
 path.with_name(path.name + '.verified').write_text(json.dumps(

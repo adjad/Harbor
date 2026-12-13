@@ -301,8 +301,10 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
   snapshot, or the old file's blocks, which are not overwritten. That copy still opens with the old
   passphrase.
 - After a wrong passphrase, at unlocking or changing it, the service waits before it answers:
-  0.5 s, then twice as long each time, up to 4 s, until a right one. The wait holds no lock. It
-  slows guessing through the routes; a copy of the file is guarded only by scrypt.
+  0.5 s, then twice as long each time, up to 4 s, until a right one. The wait holds no lock, and
+  it is per caller rather than a limit on guessing: callers that ask at the same time each wait
+  their own turn, and only one change derives its keys at a time. The real control is that only
+  Harbor's own window may call the routes; a copy of the file is guarded only by scrypt.
 - While the file exists it is the only store. Harbor never falls back to a plain file, and
   `GET /linux/secrets` says which store is in use.
 - An empty file, `keyring-used`, marks that Harbor has saved something in a keyring here. If that

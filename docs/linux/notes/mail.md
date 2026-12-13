@@ -19,6 +19,9 @@ Draft. Only what is merged belongs in the final text; lines marked (not merged) 
 - Contacts come from Google, a CardDAV server, a folder of `.vcf` files, or the people you have written to. Harbor also
   keeps its own list. (not merged)
 - "Draft an email" opens a filled-in message in your own mail app, where you review and send it. It needs a desktop with the Email portal, and it can't be a reply in a thread.
+- The daily plan email can be turned on: it goes only to one of your connected accounts' own addresses, never to an
+  alias. An ordinary (IMAP) account counts only when it signs in with its email address as the user name; one that signs
+  in with a different user name can't receive it, because its address isn't proven. (not merged)
 - Not here yet: archiving or flagging Gmail messages, and Microsoft accounts (built, but hidden until Harbor has a Microsoft client id).
 
 ## Privacy
