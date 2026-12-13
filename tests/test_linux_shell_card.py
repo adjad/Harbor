@@ -731,9 +731,9 @@ RECOVERY = "ABCD-EFGH-invented"
 
 
 class Locked(Exception):
-    def __init__(self, words, needs="passphrase", recovery=False, tail="last line"):
+    def __init__(self, words, needs="passphrase", recovery=False, tail="last line", passphrase_too=False):
         super().__init__(words)
-        self.vault_locked = {"needs": needs, **({"recovery": True} if recovery else {})}
+        self.vault_locked = {"needs": needs, "recovery": recovery, "passphrase_too": passphrase_too}
         self._tail = tail
 
     def tail(self):
@@ -761,7 +761,7 @@ def test_a_locked_vault_opens_with_what_was_typed_for_that_one_start_only(server
 
     loop, service, heard = locked_service(server, start)
     assert service.state() == {"state": "down", "detail": "Enter your password file's passphrase to open Harbor's vault.",
-                               "vault_locked": {"needs": "passphrase", "recovery": True}}
+                               "vault_locked": {"needs": "passphrase", "recovery": True, "passphrase_too": False}}
     answers = []
     service.restart(answers.append)
     loop.until(lambda: answers)
@@ -793,7 +793,7 @@ def test_a_wrong_passphrase_asks_again_and_is_never_tried_again_or_said(server):
     loop.until(lambda: answers)
     time.sleep(0.2)
     assert calls == [{}, {"unlock": ("passphrase", PASSPHRASE)}], "not tried again by itself"
-    assert service.state()["vault_locked"] == {"needs": "passphrase"}
+    assert service.state()["vault_locked"] == {"needs": "passphrase", "recovery": False, "passphrase_too": False}
     said = repr(heard) + repr(answers) + repr(service.state()) + service.log_tail
     assert PASSPHRASE not in said, said
     service.close()
@@ -848,15 +848,19 @@ def test_an_unlock_of_any_other_shape_is_refused_before_anything_starts(server, 
     service.close()
 
 
+LOCK = {"needs": "recovery", "recovery": False, "passphrase_too": True}
+
+
 @pytest.mark.parametrize("locked", [
-    None, "passphrase", {"needs": "password"}, {"needs": "passphrase", "extra": 1}, {"needs": "passphrase", "recovery": "yes"},
-    {"recovery": True}])
+    None, "passphrase", {**LOCK, "needs": "password"}, {**LOCK, "extra": 1}, {**LOCK, "recovery": "yes"},
+    {**LOCK, "passphrase_too": 1}, {"needs": "recovery", "recovery": False}, {"needs": "passphrase"},
+    {**LOCK, "needs": "passphrase"}, {**LOCK, "needs": "keyring"}])
 def test_a_lock_that_is_not_the_launchers_own_shape_gets_no_box(locked):
     from harbor_shell.card.backend import vault_locked
     assert vault_locked(locked) is None
-    assert vault_locked({"needs": "recovery"}) == {"needs": "recovery"}
-    assert vault_locked({"needs": "passphrase", "recovery": True}) == {"needs": "passphrase", "recovery": True}
-    assert vault_locked({"needs": "keyring", "recovery": False}) == {"needs": "keyring"}
+    assert vault_locked(dict(LOCK)) == LOCK
+    plain = {"needs": "passphrase", "recovery": True, "passphrase_too": False}
+    assert vault_locked(dict(plain)) == plain
 
 
 def test_quitting_stops_a_download_at_its_next_piece():
@@ -945,7 +949,8 @@ def test_the_self_test_never_answers_the_vault_and_says_where_to(tried):
 
 @pytest.mark.parametrize("needs", ["passphrase", "recovery"])
 def test_the_self_test_never_unlocks_the_vault_and_says_where_to(tried, needs):
-    tried.service({"state": "down", "detail": "Enter the passphrase.", "vault_locked": {"needs": needs}})
+    tried.service({"state": "down", "detail": "Enter the passphrase.",
+                   "vault_locked": {"needs": needs, "recovery": False, "passphrase_too": False}})
     assert tried.ends == [(4, "Harbor's vault is locked. Open Harbor's window to unlock it.")]
 
 

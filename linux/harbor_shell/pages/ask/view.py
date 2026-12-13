@@ -391,18 +391,18 @@ class AskView(Gtk.Box):
         if lock is not None:
             recovery = lock.needs == "recovery"
             first = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
-            first.props.placeholder_text = "Recovery key" if recovery else "Passphrase"
+            first.props.placeholder_text = "Recovery key" if recovery else "Your password file's passphrase"
             w.spoken(first, first.props.placeholder_text)
             fields = [first]
-            if recovery:
+            if recovery and lock.passphrase_too:
                 second = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
-                second.props.placeholder_text = "Passphrase, if your password file has one"
+                second.props.placeholder_text = "Your password file's passphrase"
                 w.spoken(second, second.props.placeholder_text)
                 fields.append(second)
 
             def send() -> None:
                 typed = [field.get_text() for field in fields]
-                if self.model.unlock(typed[0], typed[1] if recovery else None, of=lock):
+                if self.model.unlock(typed[0], typed[1] if len(typed) > 1 else None, of=lock):
                     for field in fields:
                         field.set_text("")
 

@@ -89,10 +89,12 @@ class VaultAsk:
 @dataclass(eq=False)
 class VaultLock:
     """The vault is locked and Harbor needs what `needs` says to open it: "passphrase" or "recovery".
-    `recovery` when the recovery key may be offered instead. What the person types stays in the box until
-    Open is pressed and is never kept here."""
+    `recovery` when the recovery key may be offered instead; `passphrase_too` when the password file's
+    passphrase must go with the key. What the person types stays in the box until Open is pressed and is
+    never kept here."""
     needs: str
     recovery: bool = False
+    passphrase_too: bool = False
     drawn: float | None = None
 
 
@@ -290,8 +292,8 @@ class AskModel:
         self.vault = VaultAsk(dict(vault_question)) if vault_question and state == "down" else None
         # The same for a locked vault: a box that asks again, after a wrong passphrase, waits again.
         needs = (vault_locked or {}).get("needs") if state == "down" else None
-        self.lock = (VaultLock(needs, bool(vault_locked.get("recovery"))) if needs in ("passphrase", "recovery")
-                     else None)
+        self.lock = (VaultLock(needs, bool(vault_locked.get("recovery")), bool(vault_locked.get("passphrase_too")))
+                     if needs in ("passphrase", "recovery") else None)
         was, self.service, self.service_detail = self.service, state, detail
         if state == "ready" and was != "ready":
             self.refresh()
@@ -666,13 +668,15 @@ class AskModel:
 
     def unlock(self, typed: str, passphrase: str | None = None, *, of: VaultLock) -> bool:
         """Only the unlock box's Open calls this, with what is typed in it: the passphrase, or the recovery
-        key and the passphrase if one was typed. Counted like a yes: once the box has been in sight for a
+        key and, when Harbor asks for it too, the password file's passphrase. Counted like a yes: once the box has been in sight for a
         moment, for the box it was typed in, once until Harbor answers. True when it was sent, so the
         box clears; nothing typed is kept here, and nothing is tried again by itself."""
         if of is not self.lock or not self._settled(of) or self._vault_answering or not typed.strip():
             return False
+        if of.needs == "recovery" and of.passphrase_too and not (passphrase or "").strip():
+            return False
         unlock = (("passphrase", typed) if of.needs == "passphrase" else
-                  ("recovery", typed, passphrase if passphrase and passphrase.strip() else None))
+                  ("recovery", typed, passphrase if of.passphrase_too else None))
         self._vault_answering = True
 
         def done(problem: str) -> None:
@@ -686,9 +690,10 @@ class AskModel:
         return True
 
     def use_recovery_key(self, *, of: VaultLock) -> None:
-        """"Use the recovery key instead": a new box, which waits again."""
+        """"Use the recovery key instead": a new box, which waits again. The password file is locked, as
+        Harbor asked for its passphrase, so the passphrase goes with the key."""
         if of is self.lock and of.needs == "passphrase" and of.recovery and not self._vault_answering:
-            self.lock = VaultLock("recovery")
+            self.lock = VaultLock("recovery", passphrase_too=True)
             self.changed()
 
     def drawn(self, card: "Confirm | Draft | VaultAsk | VaultLock", *, in_sight: bool = True) -> None:

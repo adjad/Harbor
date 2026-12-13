@@ -230,11 +230,15 @@ LOCK_NEEDS = ("passphrase", "recovery", "keyring")
 
 
 def vault_locked(locked: Any) -> dict | None:
-    """What a locked vault needs, from the launcher's error, or None for anything else: {"needs":
-    "passphrase" | "recovery" | "keyring"}, with "recovery": True when the recovery key may be offered."""
-    if (isinstance(locked, dict) and locked.get("needs") in LOCK_NEEDS and set(locked) <= {"needs", "recovery"}
-            and isinstance(locked.get("recovery", False), bool)):
-        return {"needs": locked["needs"], **({"recovery": True} if locked.get("recovery") else {})}
+    """What a locked vault needs, from the launcher's error, or None for anything else: exactly
+    {"needs": "passphrase" | "recovery" | "keyring", "recovery": bool, "passphrase_too": bool}.
+    "recovery" when the recovery key may be offered; "passphrase_too", only with needs "recovery", when
+    the password file's passphrase must go with the key."""
+    if (isinstance(locked, dict) and set(locked) == {"needs", "recovery", "passphrase_too"}
+            and locked["needs"] in LOCK_NEEDS and type(locked["recovery"]) is bool
+            and type(locked["passphrase_too"]) is bool
+            and (locked["needs"] == "recovery" or not locked["passphrase_too"])):
+        return dict(locked)
     return None
 
 

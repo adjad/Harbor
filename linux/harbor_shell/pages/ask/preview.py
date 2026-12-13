@@ -147,7 +147,8 @@ def vault_question(ctx):
 def vault_locked(ctx):
     _ready(ctx)
     ctx.shell.state = {"state": "down", "detail": "Enter your password file's passphrase to open Harbor's vault.",
-                       "vault_locked": {"needs": "passphrase", "recovery": True}}
+                       "vault_locked": {"needs": "passphrase", "recovery": True,
+                                                                         "passphrase_too": False}}
 
 
 

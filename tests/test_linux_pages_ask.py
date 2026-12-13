@@ -298,7 +298,7 @@ def vault_locked(clock, recovery=True):
     ctx.show()
     model = AskModel(ctx, now=clock)
     model.service_changed("down", "Enter your password file's passphrase to open Harbor's vault.", None, None,
-                          {"needs": "passphrase", **({"recovery": True} if recovery else {})})
+                          {"needs": "passphrase", "recovery": recovery, "passphrase_too": False})
     return ctx, model
 
 
@@ -323,7 +323,8 @@ def test_a_box_asked_again_after_a_wrong_passphrase_waits_again_and_the_old_one_
     first = model.lock
     model.drawn(first)
     clock.t += 1
-    model.service_changed("down", "That passphrase didn't open the vault.", None, None, {"needs": "passphrase"})
+    model.service_changed("down", "That passphrase didn't open the vault.", None, None,
+                          {"needs": "passphrase", "recovery": False, "passphrase_too": False})
     again = model.lock
     assert again is not first and again.drawn is None and not again.recovery
     assert not model.unlock(PASSPHRASE, of=first) and not model.unlock(PASSPHRASE, of=again)
@@ -356,24 +357,27 @@ def test_the_recovery_key_is_offered_only_when_harbor_says_so_and_its_box_waits_
     clock.t += 1
     model.use_recovery_key(of=offered)
     key = model.lock
-    assert key is not offered and key.needs == "recovery" and key.drawn is None
+    assert key is not offered and key.needs == "recovery" and key.passphrase_too and key.drawn is None
     model.drawn(key)
     clock.t += 1
     assert not model.unlock(RECOVERY, of=offered), "the passphrase box is gone"
-    assert model.unlock(RECOVERY, "  ", of=key)
-    assert ctx.shell.unlocks == [("recovery", RECOVERY, None)]
+    assert not model.unlock(RECOVERY, "  ", of=key), "the password file's passphrase must go with it"
+    assert model.unlock(RECOVERY, PASSPHRASE, of=key)
+    assert ctx.shell.unlocks == [("recovery", RECOVERY, PASSPHRASE)]
 
 
-def test_the_recovery_key_goes_with_a_passphrase_when_one_was_typed():
+@pytest.mark.parametrize("too, sent", [(False, None), (True, PASSPHRASE)])
+def test_the_recovery_key_goes_with_the_passphrase_only_when_harbor_asks_for_it(too, sent):
     clock = Clock()
     ctx = FakeContext()
     ctx.show()
     model = AskModel(ctx, now=clock)
-    model.service_changed("down", "Enter your recovery key.", None, None, {"needs": "recovery"})
+    model.service_changed("down", "Enter your recovery key.", None, None,
+                          {"needs": "recovery", "recovery": False, "passphrase_too": too})
     model.drawn(model.lock)
     clock.t += 1
     assert model.unlock(RECOVERY, PASSPHRASE, of=model.lock)
-    assert ctx.shell.unlocks == [("recovery", RECOVERY, PASSPHRASE)]
+    assert ctx.shell.unlocks == [("recovery", RECOVERY, sent)]
 
 
 def test_while_the_vault_is_locked_a_question_waits_and_nothing_typed_is_kept():
@@ -392,7 +396,7 @@ def test_while_the_vault_is_locked_a_question_waits_and_nothing_typed_is_kept():
     assert PASSPHRASE not in repr(vars(model)) and PASSPHRASE not in repr(vars(model.lock or model))
 
 
-@pytest.mark.parametrize("locked", [None, {"needs": "keyring"}, {"needs": "anything"}])
+@pytest.mark.parametrize("locked", [None, {"needs": "keyring", "recovery": False, "passphrase_too": False}])
 def test_a_keyring_lock_or_anything_else_is_a_plain_retry(locked):
     ctx = FakeContext()
     ctx.show()

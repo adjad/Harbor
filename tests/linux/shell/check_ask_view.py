@@ -457,9 +457,10 @@ PASSPHRASE = "invented-pass 7"
 RECOVERY = "ABCD-EFGH-invented"
 
 
-def vault_locked(view, needs="passphrase", recovery=True, detail="Enter your password file's passphrase."):
+def vault_locked(view, needs="passphrase", recovery=True, detail="Enter your password file's passphrase.",
+                 passphrase_too=False):
     view.ctx.events.emit("service", state="down", detail=detail,
-                         vault_locked={"needs": needs, **({"recovery": True} if recovery else {})})
+                         vault_locked={"needs": needs, "recovery": recovery, "passphrase_too": passphrase_too})
     shot.settle(150)
 
 
@@ -507,7 +508,16 @@ def test_a_wrong_passphrase_gets_a_new_empty_box_that_waits_again(view):
     assert not buttons(view.lock_slot, "Use the recovery key instead"), "Harbor didn't offer it this time"
 
 
-def test_the_recovery_key_box_takes_the_key_and_a_passphrase_if_there_is_one(view):
+def test_a_recovery_key_box_has_a_passphrase_field_only_when_harbor_asks_for_it(view):
+    vault_locked(view, needs="recovery", recovery=False, detail="Enter your recovery key.")
+    key, = fields(view)
+    key.set_text(RECOVERY)
+    assert becomes_ready(view, buttons(view.lock_slot, "Open")[0], view.model.lock)
+    press(view.lock_slot, "Open")
+    assert view.ctx.shell.unlocks == [("recovery", RECOVERY, None)] and key.get_text() == ""
+
+
+def test_the_recovery_key_box_takes_the_key_and_the_password_files_passphrase(view):
     vault_locked(view)
     assert counts(view, view.model.lock)
     press(view.lock_slot, "Use the recovery key instead")

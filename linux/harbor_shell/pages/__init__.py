@@ -139,8 +139,9 @@ class Shell(Protocol):
         Harbor only waits for a yes to that download. "vault_question" comes with "down" when Harbor
         waits for the person's answer to a vault change: {"pending": "on" | "off", "title", "text",
         "yes", "no"}, the words to show and the two buttons' names. "vault_locked" comes with "down" when
-        the vault is locked: {"needs": "passphrase" | "recovery" | "keyring"}, with "recovery": True when
-        the recovery key may be offered instead; "keyring" is a plain Retry, as the desktop asks."""
+        the vault is locked: {"needs": "passphrase" | "recovery" | "keyring", "recovery": bool,
+        "passphrase_too": bool}. "recovery" when the recovery key may be offered instead; "passphrase_too"
+        when the password file's passphrase goes with the key; "keyring" is a plain Retry, as the desktop asks."""
 
     def surface(self) -> dict:
         """{"rung": "layer-shell" | "x11" | "gnome" | "window", "sentence": why, in plain words}"""
