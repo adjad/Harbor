@@ -36,3 +36,6 @@ cryptography==51.0.1
 # resolve on distributions that moved them to a separate package (Ubuntu 26.04's
 # tzdata-legacy). A Mac reads its own zone files.
 tzdata==2026.6
+# Linux only: one form for a phone number however it was written, to match people in texts
+# (service/providers/messages/numbers.py). Pure Python, Apache 2.0.
+phonenumbers==9.0.45

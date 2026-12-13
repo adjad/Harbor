@@ -25,6 +25,11 @@ _REMEMBER_S = 60.0
 _SETTLE_S = 6.0             # how long a "not locked" after an announced lock may be an old answer: signals.py keeps
                             # one for up to 5 s. Once "locked" was read, "not locked" is believed at once.
 
+UNSEEN = ("Harbor can't see this computer's lock screen, so it can't stop speaking or listening when the "
+          "screen locks. A lock screen that tells neither the system nor the desktop, such as swaylock on "
+          "its own, can't be seen.")
+unseen: bool | None = None  # whether the last reading found nothing that could tell; None before the first
+
 _locked_at: float | None = None
 since: float | None = None  # when the lock was first known: announced, or the start of the reading that first saw it
 _announced_at: float | None = None
@@ -44,6 +49,7 @@ async def locked() -> bool:
         since = since or asked
         return True
     now = time.monotonic()
+    _saw(said)
     if said:
         _announced_at = None
     elif _announced_at is not None and now - _announced_at < _SETTLE_S:
@@ -55,6 +61,28 @@ async def locked() -> bool:
     _locked_at = now if said else None
     since = (since or asked) if said else None
     return said
+
+
+def _saw(said: bool | None) -> None:
+    global unseen
+    if unseen is not (said is None):
+        unseen = said is None
+        try:                        # harbor doctor's answer; never a reason to misread the lock
+            from service.linux import capabilities
+            capabilities.changed("voice")
+        except Exception:  # noqa: BLE001
+            log.exception("voice: could not say that the lock reading changed")
+
+
+def look() -> bool:
+    """Reads the lock once now and says whether Harbor can't see it (`unseen`). It may wait
+    for the reading, so it is for a thread, never the event loop. A reading that fails is
+    no answer about whether the lock can be seen."""
+    try:
+        _saw(_read())
+    except Exception as error:  # noqa: BLE001 - whatever went wrong, the last answer stands
+        log.info("voice: could not ask about the lock (%s)", type(error).__name__)
+    return bool(unseen)
 
 
 async def until_locked() -> float:

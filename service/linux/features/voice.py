@@ -27,6 +27,20 @@ def doctor() -> list[tuple[str, str, str]]:
                      "Harbor uses the system voice. More natural voices can be downloaded in Settings."))
     else:
         rows.append(("read aloud", "missing", speaking.NO_VOICE))
+    from service.linux import sandbox
+    from service.linux.voice import engine
+    state = sandbox.known()[0]
+    if engine.running_bare or state == "missing":
+        rows.append(("speech sandbox", "limited", engine.UNSANDBOXED))
+    elif state == "checking":
+        rows.append(("speech sandbox", "limited", sandbox.NOT_YET))
+    else:
+        rows.append(("speech sandbox", "ok", "Harbor's speech models run in its sandbox, with no network."))
+    from service.linux.voice import lock
+    if lock.unseen:
+        rows.append(("lock screen", "limited", lock.UNSEEN))
+    elif lock.unseen is False:
+        rows.append(("lock screen", "ok", "Harbor sees when the screen locks, and then stops speaking and listening."))
     from service.linux.voice import ocr, readers
     if not ocr.installed():
         rows.append(("text in pictures", "missing", readers.NO_TESSERACT))

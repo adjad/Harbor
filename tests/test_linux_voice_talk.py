@@ -21,7 +21,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from service import hostplatform, voice
+from service import harbor_reset, hostplatform, voice
 from service.assistant.hub import hub
 from service.linux.voice import api, audio, capture, engine, hearing, listening, lock, models, prefs, sign, speaking, tool
 
@@ -84,6 +84,7 @@ class Microphone:
 def computer(tmp_path, monkeypatch):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", lambda _request: True)      # the card asks
     monkeypatch.setattr(models, "ears_ready", lambda: True)
     monkeypatch.setattr(models, "voices_ready", lambda: True)
     monkeypatch.setattr(capture, "Recorder", Microphone)
@@ -109,6 +110,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(lock, "_locked_at", None)
     monkeypatch.setattr(lock, "_announced_at", None)
     monkeypatch.setattr(lock, "since", None)
+    monkeypatch.setattr(lock, "unseen", None)
     monkeypatch.setattr(lock, "EVERY_S", 0.02)
     monkeypatch.setattr(speaking, "_changing", asyncio.Lock())
     return type("Computer", (), {"told": told, "played": played})
@@ -326,6 +328,18 @@ def test_an_announced_lock_is_acted_on_at_once(screen, monkeypatch):
         assert signals._lock_callbacks == before
     run(work())
 
+
+
+def test_settings_and_doctor_say_plainly_when_the_lock_screen_cant_be_seen(client, screen):
+    """Harbor still speaks and listens then, since the person sees the sign; so it says so."""
+    from service.linux.features import voice as feature
+    rows = lambda: {name: (state, text) for name, state, text in feature.doctor()}      # noqa: E731
+    assert client.get("/voice/voices").json()["lock"] == "" and rows()["lock screen"][0] == "ok"
+    screen.locked = None
+    assert client.get("/voice/voices").json()["lock"] == lock.UNSEEN
+    assert rows()["lock screen"] == ("limited", lock.UNSEEN)
+    screen.locked = True
+    assert client.get("/voice/voices").json()["lock"] == "" and rows()["lock screen"][0] == "ok"
 
 def test_a_lock_screen_that_says_nothing_counts_as_unlocked(screen, monkeypatch):
     async def work():
@@ -815,7 +829,7 @@ def test_the_state_and_the_choices(client):
     assert state["recording"] is None and state["speech"]["state"] == "ready"
     changed = client.post("/voice/settings", json={"voice": "kokoro-emma", "rate": 1.25}).json()
     assert (changed["using"], changed["rate"], changed["replies"]) == ("kokoro-emma", 1.25, "afterVoice")
-    assert client.get("/voice/voices").json() == changed
+    assert client.get("/voice/voices").json() == changed | {"lock": ""}
     assert client.post("/voice/settings", json={"voice": "nobody"}).status_code == 400
     assert client.post("/voice/settings", json={"rate": 9}).status_code == 422
 
@@ -833,6 +847,30 @@ def test_a_web_page_can_use_none_of_it(client, path):
     assert client.post(path, json={}, headers={"Origin": "https://example.invalid"}).status_code == 403
     assert client.post(path, content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
 
+
+
+CARD_ONLY = {"/voice/listen": {}, "/voice/speak": {"text": "Private words.", "force": True},
+             "/voice/settings": {"voice": "kokoro-emma"}, "/voice/sample": {"voice": "system"}}
+
+
+@pytest.mark.parametrize("check", ["unproven", "fails"])
+def test_only_the_card_may_open_the_microphone_make_sound_or_change_a_choice(client, computer, monkeypatch, check):
+    """The app key is not enough: the kernel must show the card itself asked. A check that
+    can't tell is a refusal."""
+    def proof(_request):
+        if check == "fails":
+            raise OSError("the socket table could not be read")
+        return False
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", proof)
+    opened = []
+    monkeypatch.setattr(capture, "Recorder", lambda *_, **__: opened.append(1))
+    before = prefs.load()
+    for path, body in CARD_ONLY.items():
+        refused = client.post(path, json=body)
+        assert refused.status_code == 403 and refused.json()["detail"] == api.NOT_THE_CARD, path
+    assert not opened and not computer.played.exists() and not sign.claimed and prefs.load() == before
+    assert client.post("/voice/speak/stop", json={}).status_code == 200        # making it quiet needs no proof
+    assert client.get("/voice/state").status_code == 200
 
 # Every route of this part that changes something.
 CHANGES = ["/voice/listen", "/voice/listen/stop", "/voice/sample",

@@ -19,7 +19,8 @@
   in the middle, Harbor goes quiet and throws away the question. Where the desktop doesn't announce the lock, that can
   take a second or two. If the desktop doesn't answer, Harbor treats the screen as locked. A lock screen that tells
   neither the system nor the desktop, such as swaylock on its own, can't be seen, and then Harbor acts as if the screen
-  were unlocked.
+  were unlocked: it still shows its sign whenever the microphone is open. Settings, beside the voice choices, and
+  `harbor doctor` say when Harbor can't see the lock screen.
 - **A meeting and the lock.** A meeting that is already being recorded goes on when the screen locks, because computers
   lock themselves during a meeting. A notification says that Harbor is still recording, without the meeting's name or
   any of its words, and the recording sign is sent again when the screen unlocks. The three-hour limit stays. Harbor
@@ -27,14 +28,18 @@
   the desktop doesn't take the notification. Whether it is shown on the lock screen itself is the desktop's choice.
 - **What is stored.** A meeting's transcript and notes, in a private file in Harbor's data folder (the newest 200
   meetings), and your voice choices.
-- **Where the sound goes.** With the speech model downloaded, it stays on this computer. Without it, and only if you
-  chose a cloud model for everything and that model takes sound, the sound goes to that provider. Harbor won't start a
-  meeting if this has changed since the page told you, and it stops a recording before any sound goes to a provider
-  you weren't told about at the start.
+- **Where the sound goes.** With the speech model downloaded, a spoken question or a meeting's sound stays on this
+  computer. Without it, if you chose a cloud model for everything and that model takes sound, the sound goes to that
+  cloud model, which hears it and writes it down. Otherwise Harbor asks you to download the speech model. Harbor won't
+  start a meeting if this has changed since the page told you, and it stops a recording before any sound goes to a
+  provider you weren't told about at the start.
 - **Where a meeting's words go.** The notes are written by the model that answers you. If you chose a cloud model for
   everything, the transcript goes to that provider even when the sound stays on this computer.
 - **Downloads.** Speech models and voices come from Hugging Face, and Tesseract's language data from GitHub, only when
   you press Download. Those sites see your internet address, as with any download. Each file is checked before use.
+- **The speech models** run in a process of their own, in Harbor's sandbox: it reads only Python, Harbor's program and
+  the model's own files, writes nothing and has no network. Where the sandbox doesn't work on a computer, they run
+  without it, and `harbor doctor` says so.
 - **Scans and photos** are read on this computer.
 
 ## For the owner
