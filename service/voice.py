@@ -233,6 +233,25 @@ def _resolve():
     return _c(), target.model
 
 
+def writer():
+    """(client, model) that writes a meeting's notes: the Ask model, which on a Mac also heard
+    it. On Linux another model did, so this is the Ask model without needing it to hear. The
+    same privacy rule holds: a cloud model only in cloud-everything mode."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return _resolve()
+    from service.config.endpoints import role_target
+    from service.inference.remote_policy import remote_only_profile, remote_parity
+    from service.tools.imessage_tools import _c
+    profile = remote_only_profile()
+    if profile is not None and remote_parity():
+        return _c(), profile.model_id
+    target = role_target("agent")
+    if profile is not None or not (target.endpoint.managed and target.endpoint.name == "local"):
+        raise VoiceUnavailable("Writing the notes needs a chat model on this computer. The transcript is saved.")
+    return _c(), target.model
+
+
 def _is_cloud(client) -> bool:
     return getattr(client, "managed", True) is not True
 

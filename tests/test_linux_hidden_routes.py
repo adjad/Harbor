@@ -844,6 +844,13 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     },
     # voice and meetings
     "voice": {
+        "POST /meetings/record":
+            "Only Harbor's window has this launch's app key, the kernel must show the card itself "
+            "asked, and recording starts only while its sign can be shown, the screen is unlocked "
+            "and the audio goes where the person was told.",
+        "POST /meetings/record/stop":
+            "Only Harbor's window has this launch's app key, and it can only end a recording and "
+            "write its notes.",
         "POST /voice/listen":
             "Only Harbor's window has this launch's app key, the kernel must show the card itself "
             "asked, and the microphone opens only while its sign can be shown and the screen is "
