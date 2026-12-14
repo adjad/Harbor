@@ -157,13 +157,13 @@ class Actions:
     def do_report_save(self) -> None:
         """Asks where; writes what is previewed then, if this report is still open and the page still in use."""
         draft = self.today.report
-        key = getattr(getattr(draft, "snapshot", None), "key", None)
-        if key is None:
+        if getattr(draft, "snapshot", None) is None:
             return
+        generation = draft.generation
 
         def chosen(path: str | None) -> None:
             if path and not ended(self.ctx):
-                draft.write(path, key)
+                draft.write(path, generation)
         self.ctx.save_file("Save report", f"Harbor-problem-{int(self.today.now)}.json", chosen)
 
     def do_report_issue(self) -> None:

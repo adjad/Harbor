@@ -148,8 +148,8 @@ def test_the_draft_keeps_one_report_and_saves_what_it_previews(tmp_path):
     draft.set_include_details(True)
     draft.open(key="today:a", metadata={"surface": "other"})
     assert draft.note == "Gym was moved" and draft.include_details, "the same plan keeps the draft"
-    assert draft.write(str(tmp_path / "r.json"), "today:b") is False and not (tmp_path / "r.json").exists()
-    assert draft.write(str(tmp_path / "r.json"), "today:a") is True
+    assert draft.write(str(tmp_path / "r.json"), draft.generation + 1) is False and not (tmp_path / "r.json").exists()
+    assert draft.write(str(tmp_path / "r.json"), draft.generation) is True
     assert (tmp_path / "r.json").read_text(encoding="utf-8") == draft.preview
     assert json.loads(draft.preview)["details"] == {"api_key": pr.REDACTED, "blocks": 2}
     assert draft.status.startswith("Saved r.json")
@@ -160,3 +160,39 @@ def test_the_draft_keeps_one_report_and_saves_what_it_previews(tmp_path):
     assert "details" not in json.loads(draft.preview)
     draft.close()
     assert draft.snapshot is None and len(calls) == 4
+
+
+def test_a_save_answered_for_an_earlier_report_writes_nothing(tmp_path):
+    """The dialog was asked for one report: closed and opened again on the same plan, or replaced by another,
+    its late answer saves nothing."""
+    draft = pr.ReportDraft(system=lambda: "Linux", version=lambda: "0.2.3")
+    draft.open(key="today:a", metadata={"surface": "today"})
+    first = draft.generation
+    draft.close()
+    draft.open(key="today:a", metadata={"surface": "today"})
+    assert draft.generation != first
+    assert draft.write(str(tmp_path / "reopened.json"), first) is False
+    second = draft.generation
+    draft.open(key="today:b", metadata={"surface": "today"})
+    assert draft.write(str(tmp_path / "replaced.json"), second) is False
+    assert list(tmp_path.iterdir()) == []
+    assert draft.write(str(tmp_path / "current.json"), draft.generation) is True
+
+
+def test_a_trace_id_that_isnt_one_is_left_out():
+    for hostile in ("Dinner with Sam", "../" + TRACE, TRACE.upper(), TRACE + "0", 7, None, ["x"]):
+        body = pr.payload({"surface": "today", "trace_id": hostile, "refresh_trace_id": hostile}, None, "", False,
+                          system="Linux", version="0.2.3")
+        assert "trace_id" not in body and "refresh_trace_id" not in body, hostile
+    body = pr.payload({"trace_id": TRACE, "refresh_trace_id": "f" * 32}, None, "", False, system="L", version="v")
+    assert body["trace_id"] == TRACE and body["refresh_trace_id"] == "f" * 32
+
+
+def test_saving_at_a_link_replaces_the_link_and_leaves_what_it_pointed_at(tmp_path):
+    kept = tmp_path / "kept.txt"
+    kept.write_text("not mine to change", encoding="utf-8")
+    link = tmp_path / "report.json"
+    link.symlink_to(kept)
+    assert pr.save(str(link), "{}\n") == ""
+    assert not link.is_symlink() and link.read_text(encoding="utf-8") == "{}\n"
+    assert kept.read_text(encoding="utf-8") == "not mine to change"

@@ -253,6 +253,9 @@ def system_version(environ: Mapping[str, str] = os.environ) -> str:
 def payload(metadata: Mapping[str, Any], scrubbed_details: dict[str, Any] | None, note: str, include_details: bool,
             *, system: str, version: str) -> dict[str, Any]:
     result = dict(metadata)
+    for key in ("trace_id", "refresh_trace_id"):
+        if key in result and not (isinstance(result[key], str) and TRACE.fullmatch(result[key])):
+            del result[key]
     result.update(schema_version=1, expected_result=note, details_included=include_details, os_version=system,
                   app_build={"version": version})
     clean = scrub(result)
@@ -311,11 +314,14 @@ class ReportDraft:
         self.snapshot: Snapshot | None = None
         self.note, self.include_details, self.status = "", False, ""
         self._about: tuple[str, str] = ("", "")
+        # One number per opened report, never reused: a save dialog answering late writes only for its own.
+        self.generation = 0
 
     def open(self, *, key: str, metadata: Mapping[str, Any], details: Any = None) -> None:
         if self.snapshot is not None and self.snapshot.key == key:
             return
         self.snapshot = Snapshot(key, metadata, details)
+        self.generation += 1
         self.note, self.include_details, self.status = "", False, ""
         self._about = (self._system(), self._version())
         self._changed()
@@ -349,9 +355,10 @@ class ReportDraft:
         except ReportError as error:
             return str(error)
 
-    def write(self, path: str, key: str) -> bool:
-        """Saves what is previewed, if the report the dialog was opened for is still the one open."""
-        if self.snapshot is None or self.snapshot.key != key:
+    def write(self, path: str, generation: int) -> bool:
+        """Saves what is previewed, if the report the dialog was opened for (its `generation`) is still the one
+        open: not after it closed, not for another report, not for the same plan opened again."""
+        if self.snapshot is None or generation != self.generation:
             return False
         try:
             problem = save(path, self.encoded())

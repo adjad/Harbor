@@ -1125,6 +1125,8 @@ def test_a_report_save_answered_after_a_reset_or_a_new_report_writes_nothing(tmp
     assert not (tmp_path / "late.json").exists()
     d.ctx.api.over = False
     d.p.do(("report_save",))
-    d.p.today.report.close()
-    answers[-1](str(tmp_path / "closed.json"))
-    assert not (tmp_path / "closed.json").exists()
+    d.p.do(("report_close",))
+    d.press("report")
+    assert d.p.report_view() is not None, "the same plan, opened again"
+    answers[-1](str(tmp_path / "reopened.json"))
+    assert not (tmp_path / "reopened.json").exists()
