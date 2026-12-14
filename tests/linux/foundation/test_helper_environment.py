@@ -34,6 +34,7 @@ HELPERS = {
     "service/documents.py": ("the document reader children", False),
     "service/linux/desktop/screen.py": ("the X11 screenshot helper", False),
     "service/linux/desktop/windows/x11.py": ("the X11 window helper", False),
+    "service/linux/voice/engine.py": ("the speech processes, in harbor-jail", False),
 }
 
 
@@ -83,6 +84,14 @@ def test_the_x11_window_helper_gets_no_session_bus(given):
 def test_the_document_children_get_a_fresh_environment():
     from service import documents
     assert BUS not in documents._CHILD_ENV and set(documents._CHILD_ENV) <= {"PATH", "LANG", "PYTHONDONTWRITEBYTECODE"}
+
+
+def test_the_speech_processes_get_no_session_bus(monkeypatch):
+    """They start from proc.helper_env, keeping only the locale."""
+    from service.linux.voice import engine
+    monkeypatch.setenv(BUS, INVENTED)
+    assert BUS not in engine._environment() and set(engine._environment()) <= {
+        "PATH", "OMP_WAIT_POLICY", "LANG", "LC_ALL", "LC_CTYPE"}
 
 
 def test_the_jail_drops_the_bus_before_it_runs_anything():
