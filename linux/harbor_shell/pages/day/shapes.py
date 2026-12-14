@@ -377,6 +377,18 @@ class Foot:
 
 
 @dataclass(frozen=True)
+class Report:
+    """The open problem report, under the Day: what it is about (`key`), the person's note, planner details
+    (None when there are none to include), the exact text Save writes, and how the last save went."""
+    key: str
+    note: str
+    details: bool | None
+    preview: str
+    status: str
+    saved: bool
+
+
+@dataclass(frozen=True)
 class Lead:
     warning: Line | None
     after_hours: Line | None
