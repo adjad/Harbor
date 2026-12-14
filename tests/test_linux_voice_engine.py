@@ -332,6 +332,76 @@ def test_without_a_sandbox_each_process_says_so_for_itself(no_sandbox, monkeypat
     assert rows["speaking sandbox"][1] != engine.NOT_SEALED["speaking"]
 
 
+@pytest.mark.parametrize("sandboxed", [True, False], ids=["sandbox", "no-sandbox"])
+@pytest.mark.parametrize("where", ["home", "keyrings", "harbor-passwords"])
+def test_a_model_in_a_folder_the_sandbox_refuses_is_never_started(monkeypatch, tmp_path, sandboxed, where):
+    """Not in the sandbox, and not without it either: the person is told it can't be used."""
+    from service import hostplatform
+    from service.linux import sandbox
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    if sandboxed:
+        monkeypatch.setattr(sandbox, "_found", sandbox.Form("landlock", "/usr/bin/bwrap", True, False))
+    else:
+        monkeypatch.setattr(sandbox, "_form", lambda: (_ for _ in ()).throw(sandbox.Unavailable(sandbox.NOT_HERE)))
+    folder = {"home": home, "keyrings": home / ".local" / "share" / "keyrings",
+              "harbor-passwords": home / ".local" / "share" / "harbor"}[where]
+    model = {"kind": "kokoro", "model": str(folder / "model.onnx")}
+    with pytest.raises(engine.VoiceFailed) as refused:
+        engine._launch([sys.executable, "-I", "-B", "-c", "pass"], model)
+    assert str(refused.value) == engine.REFUSED
+
+    started = []
+
+    async def spawn(*argv, **_):
+        started.append(argv)
+        raise AssertionError("started")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    made = Engine("speaking")
+
+    async def work():
+        with pytest.raises(engine.VoiceFailed):
+            await made.warm(model)
+    asyncio.run(work())
+    assert not started and not made.loaded and not made.bare
+
+
+@pytest.fixture
+def jailed(monkeypatch, tmp_path):
+    """Linux with a working sandbox and an invented home; the home folder."""
+    from service import hostplatform
+    from service.linux import sandbox
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(sandbox, "_found", sandbox.Form("landlock", "/usr/bin/bwrap", True, False))
+    return home
+
+
+def test_a_link_that_leads_into_home_is_refused(jailed, tmp_path):
+    """The folder is judged where it really is, not where the link says."""
+    link = tmp_path / "models-elsewhere"
+    link.symlink_to(jailed, target_is_directory=True)
+    with pytest.raises(engine.VoiceFailed) as refused:
+        engine._launch([sys.executable, "-I", "-B", "-c", "pass"], {"kind": "kokoro", "model": str(link / "model.onnx")})
+    assert str(refused.value) == engine.REFUSED
+
+
+def test_a_model_in_an_ordinary_folder_runs_in_the_sandbox(jailed):
+    """The other side of the rule: a models folder of another program's is given, read only."""
+    folder = jailed / ".local" / "share" / "other" / "models"
+    folder.mkdir(parents=True)
+    command, given, bare = engine._launch([sys.executable, "-I", "-B", "-c", "pass"],
+                                          {"kind": "kokoro", "model": str(folder / "model.onnx")})
+    policy = _order(command)["policy"]
+    assert not bare and given == command.given and os.path.realpath(folder) in policy["give"]
+    assert policy["write"] == [] and policy["net"] == "none"
+
+
 def test_checking_the_sandbox_never_holds_up_the_service(no_sandbox):
     """The check runs in a thread: everything else on the event loop goes on meanwhile."""
     made = _started("hearing")

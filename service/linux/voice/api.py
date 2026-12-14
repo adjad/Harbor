@@ -67,6 +67,11 @@ class Choices(Body):
     replies: Literal["afterVoice", "always", "off"] | None = None
 
 
+class Shown(Body):
+    tray: StrictBool
+    card: StrictBool
+
+
 class Events(StreamingResponse):
     """Closes its events when the caller goes away, and so the microphone, without waiting
     for Python to notice that nobody reads them."""
@@ -156,6 +161,14 @@ async def settings(body: Choices) -> dict:
         raise HTTPException(400, "Harbor doesn't have that voice.")
     prefs.save(voice=body.voice, rate=body.rate, replies=body.replies)
     return _voices()
+
+
+@router.post("/sign", dependencies=_CARD)
+async def where_the_sign_is(body: Shown) -> dict:
+    """The card: whether its tray icon has somewhere to show, and whether it is open. Sent when
+    it connects and when either changes. With neither, nothing records (sign.can_show)."""
+    sign.report(body.tray, body.card)
+    return {}
 
 
 @router.post("/sample", dependencies=_CARD)

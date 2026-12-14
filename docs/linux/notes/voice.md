@@ -27,7 +27,12 @@
   stops the recording instead if it began less than ten seconds before the lock, if nothing has shown its sign, or if
   the desktop doesn't take the notification. Whether it is shown on the lock screen itself is the desktop's choice.
   Going on through a lock is what the Mac app does too. "Shown its sign" means Harbor's window is connected and
-  listening for Harbor's events (`/assistant/events`); it doesn't prove the window is on screen.
+  listening for Harbor's events (`/assistant/events`); that doesn't prove the window is on screen. The service can
+  also take the window's word for whether its tray icon has somewhere to show and whether the window is open
+  (`POST /voice/sign`), and then stops a question at once, and a meeting after a while, when neither is so. **The
+  window doesn't send that yet**: until it does, a desktop with no tray (GNOME without its extension) is not
+  caught, and the window isn't kept open while a meeting records. What it said is forgotten whenever a window
+  connects or the last one leaves.
 - **What is stored.** A meeting's transcript and notes, in a private file in Harbor's data folder (the newest 200
   meetings), and your voice choices.
 - **Where the sound goes.** With the speech model downloaded, a spoken question or a meeting's sound stays on this
@@ -44,7 +49,8 @@
   you press Download. Those sites see your internet address, as with any download. Each file is checked before use.
 - **The speech models** run in a process of their own, in Harbor's sandbox: it reads only Python, Harbor's program and
   the model's own files, writes nothing and has no network. Where the sandbox doesn't work on a computer, they run
-  without it, and `harbor doctor` says so.
+  without it, and `harbor doctor` says so. A model kept in a folder that holds saved passwords or keys, or in your
+  whole home folder, is never loaded, with or without the sandbox.
 - **Scans and photos** are read on this computer.
 
 ## For the owner

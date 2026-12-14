@@ -20,6 +20,8 @@ from service.assistant.hub import hub
 from service.linux.voice import (api, audio, capture, engine, hearing, listening, lock, meeting, meeting_api, models, sign,
                                  speaking, tool)
 
+SIGN_CAN_SHOW = sign.can_show          # the real check, before any test stands in for it
+
 LOUD = b"".join(struct.pack("<h", int(9000 * math.sin(i / 5))) for i in range(320))
 QUIET = bytes(640)
 STANDIN = f"""
@@ -91,6 +93,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "ears", engine.Engine("hearing", command=command))
     monkeypatch.setattr(engine, "mouth", engine.Engine("speaking", command=command))
     monkeypatch.setattr(sign, "can_show", lambda: True)
+    monkeypatch.setattr(sign, "reported", None)
     monkeypatch.setattr(Microphone, "frames", [])
     monkeypatch.setattr(Microphone, "system_frames", [])
     monkeypatch.setattr(Microphone, "fail", None)
@@ -925,3 +928,38 @@ def test_the_mac_too_slow_words_name_the_mac(monkeypatch):
                           cwd=Path(__file__).parents[1])
     assert done.returncode == 0, done.stderr[-500:]
     assert done.stdout.startswith("This Mac couldn't finish the notes in time.")
+
+
+
+def test_a_meeting_ends_when_the_card_says_its_sign_cant_be_drawn(monkeypatch, notes):
+    """No tray icon host and the card closed, for SIGHT_S: as when nothing shows the sign.
+    The sign's clock is a stand-in, moved on by hand."""
+    Microphone.frames = [LOUD] * 20000
+    clock = type("Clock", (), {"now": 1000.0, "monotonic": lambda self: self.now,
+                               "time": staticmethod(time.time)})()
+    monkeypatch.setattr(sign, "time", clock)
+    monkeypatch.setattr(sign, "can_show", SIGN_CAN_SHOW)
+    real = sign._hub()
+
+    class Hub:                      # a window listening; everything else is the real hub's
+        has_subscribers = True
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    monkeypatch.setattr(sign, "_hub", Hub)
+
+    async def work():
+        sign.report(True, False)
+        await meeting.start()
+        session = meeting._now
+        await until(lambda: session.seconds > 0.5)
+        sign.report(False, False)
+        clock.now += sign.SIGHT_S / 2
+        await asyncio.sleep(0.05)
+        assert session.state == "recording"                 # not yet: a while first
+        clock.now += sign.SIGHT_S
+        await session.task
+        return meeting.status(), await meetings.get(session.id)
+    status, kept = run(work())
+    assert status["detail"] == meeting.UNSEEN and Microphone.open_now == 0 and sign.recording is None
+    assert kept["status"] == "done"                     # what was heard is kept and written up
