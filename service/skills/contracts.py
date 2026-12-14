@@ -32,7 +32,8 @@ _STEP_CONFIRM = {"group", "plan"}
 # A workflow skill may never call a tool in these categories: sending, deleting,
 # running commands, editing the calendar, or anything an extension supplies.
 _FORBIDDEN_CATEGORIES = frozenset({
-    "email_send", "messages_send", "scheduled_send", "network_write", "fs_delete", "chats_send",
+    "email_send", "messages_send", "scheduled_send", "network_write", "fs_delete", "chats_send", "browser_action",
+    "browser_read",
     "shell", "tool_authoring", "calendar_write", "skill_tool", "mcp_action",
     "messages_write", "email_draft", "messages_draft", "app_control",
 })

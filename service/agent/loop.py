@@ -2092,13 +2092,17 @@ def mark_attachment_turn(tool_name: str, args: dict) -> None:
     mark_picture_turn()
 
 
-async def settle_save_card(tier, name: str, args: dict) -> tuple[dict, str | None]:
-    """Settle ONE attachment before its card: (args to show, None), or (args, the
+async def settle_save_card(tier, name: str, args: dict, client=None) -> tuple[dict, str | None]:
+    """Settle ONE attachment, or one action in the browser, before its card: (args to show, None), or (args, the
     typed not-done result when no file can be settled, so no card is shown).
     Every path that can raise a confirmation card calls this beside it."""
     if tier is Tier.CONFIRM and name == "save_email_attachment":
         from service.tools.attachment_actions import prepare_save_args
         return await prepare_save_args(args)
+    if tier is Tier.CONFIRM and name == "browser_action":
+        from service.browser.link import tools, turn
+        with turn.running(get_tool(name), client):
+            return await tools.settle(args)
     return args, None
 
 
@@ -3049,7 +3053,8 @@ async def run_agent(
             # sizes itself to it instead of being head-cut mid-email.
             from service.model_only import ask_result_limit, tool_result_budget
             result_cap = ask_result_limit(tool.name) if ask_quality else _MAX_TOOL_RESULT_CHARS
-            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap):
+            from service.browser.link.turn import running
+            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap), running(tool, client):
                 if private_shell_read_only:
                     result = await run_tool(tool, args, private_shell_read_only=True)
                 else:
@@ -3068,7 +3073,8 @@ async def run_agent(
             # message draft, an outbound-unknown marker) are str subclasses,
             # and str() would reduce them to text no receipt check accepts.
             outcome = classify_tool_outcome(tool.name, result)
-            from service.tools.registry import not_delivered_receipt, not_done_receipt, not_sent_receipt
+            from service.tools.registry import (browser_unknown_receipt, not_delivered_receipt,
+                                                not_done_receipt, not_sent_receipt)
             refusal = ({"not_sent": True} if not_sent_receipt(tool, result)
                        else {"not_done": True} if not_done_receipt(tool, result)
                        else {"not_delivered": True} if not_delivered_receipt(tool, result) else None)
@@ -3086,6 +3092,8 @@ async def run_agent(
                 verified = trusted_effect_receipt(tool, outcome, result)
                 if not finish_effect(claim, verified):
                     return "(error: Action was attempted but its durable receipt could not be recorded. Do not retry.)"
+                if browser_unknown_receipt(tool, result):
+                    return result           # kept typed: the claim above stays unverified
                 if not verified:
                     return "(error: Action did not return a verified completion receipt; do not retry.)\n" + str(result)
         if tool.name == "plan_meeting" and isinstance(result, str):
@@ -3946,7 +3954,9 @@ async def run_agent(
     def _stopped_text(stopped_tool, result) -> str:
         """What the person reads when a write stops the turn. A proven refusal
         says what is needed to go on; nothing else may imply that nothing happened."""
-        from service.tools.registry import not_done_receipt, not_sent_receipt
+        from service.tools.registry import browser_unknown_receipt, not_done_receipt, not_sent_receipt
+        if browser_unknown_receipt(stopped_tool, result):
+            return result.question
         if not_sent_receipt(stopped_tool, result):
             return "I haven't sent anything. " + (result.question or _user_facing_failure(result))
         if not_done_receipt(stopped_tool, result):
@@ -4299,7 +4309,7 @@ async def run_agent(
                     **({"test_mode": True} if test_mode else {})})
         _save_stopped = None
         if not test_mode:
-            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args)
+            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args, client)
         if test_mode:
             # Same contract as the loop's own dry run: report what WOULD happen,
             # execute nothing (see _TEST_MODE_STUB / the endpoint docstring).
@@ -6531,7 +6541,7 @@ async def run_agent(
                     args, _no_recipient = await settle_send(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
-                args, _save_stopped = await settle_save_card(dec.tier, name, args)
+                args, _save_stopped = await settle_save_card(dec.tier, name, args, client)
 
                 if dec.tier is Tier.DENY:
                     result = f"BLOCKED by safety policy: {dec.reason}"
