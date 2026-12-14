@@ -21,19 +21,9 @@ def _quiet(ctx: Any) -> None:
     ctx.fixture_options = {"later": lambda _seconds, _fn: _Later()}
 
 
-class _Api(FixtureApi):
-    """The fixture, with a way to swap one reply for another."""
-
-    def replace(self, method: str, path: str, body: Any, status: int = 200) -> None:
-        self._replies.pop((method, path), None)
-        self.reply(method, path, body, status)
-
-
-def _use(ctx: Any, day: dict[str, Any], now: float | None = None, **others: Any) -> _Api:
-    api = use(ctx, day, **({"now": now} if now is not None else {}), **others)
-    ctx.api = replacement = _Api.__new__(_Api)
-    replacement.__dict__.update(api.__dict__)
-    return replacement
+def _use(ctx: Any, day: dict[str, Any], now: float | None = None, **others: Any) -> FixtureApi:
+    """The Brief's fixture (it can swap one reply for another: FixtureApi.replace)."""
+    return use(ctx, day, **({"now": now} if now is not None else {}), **others)
 
 
 def day_plan(school: bool = False) -> dict[str, Any]:

@@ -67,6 +67,8 @@ class AskView(Gtk.Box):
             files=self._files, picture=self._pasted, tools=(attach, self.eye, self.mic), unattach=lambda: m.attach(None))
         self.commands = w.vbox(css="h-commands")
         self.hearing = w.working("")
+        # Under the listening sign: the service's sentence when the hearing process runs unsandboxed.
+        self.unsealed = w.label("", "footnote", tone="secondary")
         self.home = w.vbox(spacing=8)
         self.talk = Transcript()
         self.live = w.vbox(spacing=12)
@@ -89,7 +91,7 @@ class AskView(Gtk.Box):
         self.keys = w.label("", "footnote", tone="muted", wrap=False)
         w.classes(self.keys, "h-keys")
         w.pack(self, w.hbox(self.switcher, w.spacer(), self.hint), self.banner, self.composer, self.hearing,
-               self.commands, w.divider(), self.home, self.talk,
+               self.unsealed, self.commands, w.divider(), self.home, self.talk,
                self.vault_slot, self.lock_slot, w.hbox(self.dot, self.state, self.retry, w.spacer(), self.keys, spacing=6))
 
     def _abilities(self, _event: Any = None) -> None:
@@ -310,6 +312,8 @@ class AskView(Gtk.Box):
         state = self.voice.state
         self.hearing.set_visible(bool(state))
         self.hearing.words.set_text(self.voice.line)
+        self.unsealed.set_text(self.voice.unsealed if state else "")
+        self.unsealed.set_visible(bool(state and self.voice.unsealed))
         reading = self.voice.speaking and not state
         self.mic.set_active(bool(state) or reading)
         self.mic.set_icon("stop" if state == "listening" or reading else "mic")

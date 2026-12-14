@@ -864,6 +864,9 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "POST /voice/settings":
             "Only Harbor's window has this launch's app key, the kernel must show the card itself "
             "asked, and it saves only the voice, its speed and when answers are read aloud.",
+        "POST /voice/sign":
+            "Only Harbor's window has this launch's app key and the kernel must show the card itself "
+            "asked; it says only whether the recording sign can be drawn, and can only stop a recording.",
         "POST /voice/speak":
             "The kernel must show the card itself asked; it is refused with text_to_speech's own "
             "sentence while that tool is hidden, and while the screen is locked.",

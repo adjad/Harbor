@@ -446,7 +446,7 @@ class FixtureApi(FakeApi):
         self.reply("POST", "/assistant/email_reply/send", {"ok": True, "status": "sent"})
         self.reply("POST", "/assistant/hours/offer", {"offer": None})
 
-    def answer_instead(self, method: str, path: str, body: Any, status: int = 200) -> None:
+    def replace(self, method: str, path: str, body: Any, status: int = 200) -> None:
         """From the next read on, `path` is answered with `body` in place of what was queued for it."""
         self._replies.pop((method.upper(), path), None)
         self.reply(method, path, body, status)
@@ -583,7 +583,7 @@ def without(day: dict[str, Any], thread: str) -> dict[str, Any]:
 
 def _cloud(ctx: Any, settings: dict[str, Any]) -> None:
     """Settings › Models answers with `settings` from the first read on, in place of LOCAL_ONLY."""
-    ctx.api.answer_instead("GET", "/inference/cloud", settings)
+    ctx.api.replace("GET", "/inference/cloud", settings)
 
 
 SCENES = {

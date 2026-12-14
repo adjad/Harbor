@@ -93,8 +93,7 @@ class World:
 
     def replace(self, method: str, path: str, body, status: int = 200) -> None:
         """The service now answers this path with `body`, in place of what it said before."""
-        self.api._replies.pop((method.upper(), path), None)
-        self.api.reply(method, path, body, status)
+        self.api.replace(method, path, body, status)
 
 
 def walk(value, kind):

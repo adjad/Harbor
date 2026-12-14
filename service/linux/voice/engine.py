@@ -71,18 +71,24 @@ def _model_folders(model: dict) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+REFUSED = "refused: the speech model is in a folder Harbor won't let it read"
+
+
 def _launch(argv: list[str], model: dict) -> tuple[list[str], dict, bool]:
     """(the command line, what to hand it, whether it runs without the sandbox): on Linux
-    `argv` in the sandbox, with no network and nothing to write; elsewhere, or where no
-    sandbox works, `argv` itself. Proving the sandbox may take seconds: call it in a thread."""
+    `argv` in sandbox.speech, with no network and nothing to write; elsewhere, or where no
+    sandbox works, `argv` itself. A model in a folder the sandbox won't show it (one that holds
+    saved passwords or keys, or too wide) is never loaded, sandboxed or not: VoiceFailed.
+    Proving the sandbox may take seconds: call it in a thread."""
     from service import hostplatform
     if not hostplatform.IS_LINUX:
         return argv, {}, False
     from service.linux import sandbox
     try:
-        # Not sandbox.reader(): its 300 s of processor time would end a meeting's hearing.
-        command = sandbox._command(sandbox._form(), argv, give=[*sandbox._runtime(), *_model_folders(model)],
-                                   memory=sandbox._memory(0.5, 4096), tasks=64)
+        command = sandbox.speech(argv, read=_model_folders(model))
+    except ValueError:
+        log.warning("voice: a speech model was refused, because of the folder it is in")
+        raise VoiceFailed(REFUSED) from None
     except sandbox.Unavailable:
         log.warning("voice: no sandbox works here, so a speech process runs without one")
         return argv, {}, True
