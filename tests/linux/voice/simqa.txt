@@ -11,3 +11,7 @@ tests/test_linux_voice_engine.py
 tests/test_linux_voice_talk.py
 # Meetings: a stand-in microphone, speaker, speech model and notifier; tmp_path as the home folder.
 tests/test_linux_voice_meeting.py
+# The real models on a pretend microphone and speakers, run by linux-voice.yml; here they skip,
+# with no PipeWire and LINUX_VOICE_MODELS unset, and download nothing.
+tests/linux/voice/test_devices.py
+tests/linux/voice/test_spoken_for_real.py
