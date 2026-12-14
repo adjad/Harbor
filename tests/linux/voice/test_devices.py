@@ -1,12 +1,22 @@
-"""Microphone, speakers and system voice on a real PipeWire with pretend devices. No models."""
+"""Microphone, speakers and system voice on a real PipeWire with pretend devices. No models.
+
+Only .github/workflows/linux-voice.yml runs these (LINUX_VOICE_DEVICES=1), which installs the
+sound system. Everywhere else, the required Linux jobs and the Mac included, the whole file skips.
+"""
 from __future__ import annotations
 
 import asyncio
 import math
+import os
 import struct
 import subprocess
 import time
 import wave
+
+import pytest
+
+if os.environ.get("LINUX_VOICE_DEVICES") != "1":
+    pytest.skip("needs the pretend sound devices; linux-voice.yml runs it", allow_module_level=True)
 
 from service.linux.voice import audio, capture, speaking
 from tests.linux.harness import Child, wait_for
@@ -36,8 +46,6 @@ async def record(*, system, seconds=1.5):
 
 def test_the_devices_are_found_by_name(sound):
     found = capture.devices(fresh=True)
-    help_text = subprocess.run(["pw-record", "--help"], capture_output=True, text=True).stdout
-    print("recorder:", capture.command(system=False), "\n", help_text)
     assert found == capture.Devices(True, "Pretend microphone", "Pretend speakers")
     assert capture.problem() is None
 

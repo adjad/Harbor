@@ -1,6 +1,7 @@
 """Ask by voice, read aloud, meetings and text in pictures with the real models, on pretend devices.
 
-Only .github/workflows/linux-voice.yml runs these (LINUX_VOICE_MODELS=1), on a GitHub runner: they
+Only .github/workflows/linux-voice.yml runs these (LINUX_VOICE_DEVICES=1, LINUX_VOICE_MODELS=1), on a
+GitHub runner; everywhere else the whole file skips before importing anything. They
 download about a gigabyte, through Harbor's own downloads, each pinned by SHA-256. All speech is made by
 Harbor's own voice. What was measured goes to LINUX_VOICE_OUT.
 
@@ -22,14 +23,15 @@ from pathlib import Path
 
 import pytest
 
+if os.environ.get("LINUX_VOICE_DEVICES") != "1" or os.environ.get("LINUX_VOICE_MODELS") != "1":
+    pytest.skip("downloads the real speech models onto pretend devices; linux-voice.yml runs it",
+                allow_module_level=True)
+
 from service import documents, meetings, paths
 from service.assistant.hub import hub
 from service.linux import capabilities, sandbox
 from service.linux.voice import audio, capture, engine, hearing, listening, meeting, models, ocr, sign, speaking, \
     spoken
-
-pytestmark = pytest.mark.skipif(os.environ.get("LINUX_VOICE_MODELS") != "1",
-                                reason="downloads the real speech models; linux-voice.yml runs it")
 
 QUESTION = "What is on my calendar tomorrow afternoon, and is there time for a walk?"
 ANSWER = "You have two meetings tomorrow. The first is at ten o'clock with the garden club, and the second is a short call."

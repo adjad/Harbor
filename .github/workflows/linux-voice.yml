@@ -72,9 +72,30 @@ jobs:
       - name: Ask, read aloud, record a meeting and read a picture with the real models
         env:
           LINUX_LIVE: "1"
+          LINUX_VOICE_DEVICES: "1"
           LINUX_VOICE_MODELS: "1"
           LINUX_VOICE_OUT: ${{ runner.temp }}/for-real.json
-        run: python -m pytest tests/linux/voice -q -s
+        run: python -m pytest tests/linux/voice -q -s -rs
+      - name: Fail unless every real-model test wrote its numbers
+        # Skipped tests leave pytest green; a test that ran leaves its keys here.
+        env:
+          OUT: ${{ runner.temp }}/for-real.json
+        run: |
+          python - <<'CHECK'
+          import json, os, sys
+          from pathlib import Path
+          out = Path(os.environ["OUT"])
+          if not out.is_file():
+              sys.exit(f"{out.name} is missing: the real-model tests did not run")
+          found = json.loads(out.read_text())
+          expected = ["speech_download_mb", "voices_download_mb", "ocr_download_mb", "ocr_wrong_words",
+                      "video_s", "doc_s", "read_wrong_words", "voice_sandbox", "ask_wrong_words",
+                      "speech_sandbox", "meeting_both_sides_wrong_words", "meeting_microphone_wrong_words"]
+          missing = [key for key in expected if key not in found]
+          if missing:
+              sys.exit(f"{out.name} lacks {missing}: those tests did not run")
+          print(f"{out.name}: all {len(expected)} expected numbers are there")
+          CHECK
       - name: Upload the numbers
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
