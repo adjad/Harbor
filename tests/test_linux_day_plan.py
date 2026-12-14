@@ -224,7 +224,7 @@ def test_the_deadline_draft_keeps_a_chosen_instant_through_toggles():
 def test_the_disk_cache_is_private_and_atomic(tmp_path: Path):
     folder = tmp_path / "home"
     folder.mkdir(mode=0o700)
-    cache = DayPlanDiskCache(folder)
+    cache = DayPlanDiskCache(folder, lambda: True)
     cache.save(b'{"day":"2026-10-24","timezone":"UTC"}')
     assert stat.S_IMODE(Path(cache.url).stat().st_mode) == 0o600
     assert [p.name for p in folder.iterdir()] == [DayPlanDiskCache.file_name]
@@ -232,7 +232,7 @@ def test_the_disk_cache_is_private_and_atomic(tmp_path: Path):
     assert cache.load("2026-10-25", "UTC") is None and cache.load("2026-10-24", "Asia/Tokyo") is None
     Path(cache.url).write_bytes(b"garbage")
     assert cache.load("2026-10-24", "UTC") is None
-    ghost = DayPlanDiskCache(tmp_path / "absent")
+    ghost = DayPlanDiskCache(tmp_path / "absent", lambda: True)
     ghost.save(b"{}")
     assert not (tmp_path / "absent").exists()
 

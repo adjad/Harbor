@@ -532,6 +532,8 @@ class ProactiveThread:
     # The service's one-sentence gist for the Emails board's row (no sender in it); None when it sent none, a
     # blank one or not a string.
     gist: str | None = None
+    # Linux only: its mailbox is linked but isn't Google's, so there is no Gmail page to open.
+    not_google: bool = field(default=False, metadata={"vector": False})
 
     def __post_init__(self) -> None:
         self.gist = clean_gist(self.gist)
@@ -619,6 +621,10 @@ class ProactiveState:
     mail_unread_by: list[str] = field(default_factory=list)
     # Why each of those wasn't checked: "reconnect" or "syncing".
     mail_unread_reasons: dict[str, str] = field(default_factory=dict)
+    # Linux only: for each "locked" one, the sentence on what to do.
+    mail_locked: dict[str, str] = field(default_factory=dict, metadata={"vector": False})
+    # Linux only: the linked mailboxes that aren't Google's.
+    mail_elsewhere: list[str] = field(default_factory=list, metadata={"vector": False})
     stats: Stats | None = None
     # Harbor is catching the Brief up after a long absence, so what shows is from before.
     updating: bool = False
@@ -654,6 +660,9 @@ class ProactiveState:
         reasons = c.get("mail_unread_reasons")
         out.mail_unread_reasons = (dict(reasons) if isinstance(reasons, dict)
                                    and all(isinstance(v, str) for v in reasons.values()) else {})
+        locked = c.get("mail_locked")
+        if isinstance(locked, dict):
+            out.mail_locked = {a: v for a, v in locked.items() if isinstance(v, str)}
         owner = c.get("owner")
         if isinstance(owner, dict):
             out.owner_id = lenient_string(owner, "id") or "me"
@@ -680,11 +689,15 @@ class ProactiveState:
         out.cards = [x for x in (lossy_list(c, "cards", ProactiveCard.from_value) or []) if x.id]
         out.todos = [x for x in (lossy_list(c, "todos", ProactiveTodo.from_value) or []) if x.id and x.title]
         out.threads = [x for x in (lossy_list(c, "threads", ProactiveThread.from_value) or []) if x.id]
+        out.mail_elsewhere = _strings(c, "mail_elsewhere") or []
+        elsewhere = {a.casefold() for a in out.mail_elsewhere}
+        for thread in out.threads:
+            thread.not_google = thread.account.casefold() in elsewhere
         return out
 
     @property
     def unchecked_mail(self) -> UncheckedMail:
-        return UncheckedMail.from_unread_by(self.mail_unread_by, self.mail_unread_reasons)
+        return UncheckedMail.from_unread_by(self.mail_unread_by, self.mail_unread_reasons, self.mail_locked)
 
     @property
     def is_working(self) -> bool:

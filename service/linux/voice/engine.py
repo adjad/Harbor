@@ -89,10 +89,16 @@ def _launch(argv: list[str], model: dict) -> tuple[list[str], dict, bool]:
     return command, command.given, False
 
 
+_LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
+
+
 def _environment() -> dict[str, str]:
-    """What the worker needs: no keys, proxies or PYTHON* settings."""
-    env = {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE"}
-    return env | {name: os.environ[name] for name in ("LANG", "LC_ALL", "TMPDIR") if os.environ.get(name)}
+    """What the worker needs, from the cleaned environment every Harbor helper starts from
+    (proc.helper_env): the locale only. No keys, proxies, PYTHON* settings, session bus, home
+    folder or display; it writes nothing, so it needs no TMPDIR either."""
+    from service.linux.desktop import proc
+    kept = {name: value for name, value in proc.helper_env().items() if name in _LOCALE and value}
+    return {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE"} | kept
 
 
 class Job:

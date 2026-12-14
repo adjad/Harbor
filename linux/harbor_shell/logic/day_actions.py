@@ -18,6 +18,7 @@ from typing import Any, Callable, ClassVar, Dict, FrozenSet, List, NamedTuple, O
 from urllib.parse import quote
 
 from .day_study import SchoolPage, StudyBlockLedger, StudyBriefCard, StudyBriefCardOpen, StudyBriefCardReview, SchoolSlidesText
+from .reset_guard import may_write, replace_privately
 
 Plan = TypeVar("Plan")
 
@@ -282,8 +283,12 @@ class IgnoredCaught:
     key: ClassVar[str] = "HarborIgnoredCaughtPlans"
     limit: ClassVar[int] = 200
 
-    def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path) if path is not None else None
+    def __init__(self, path: Optional[Path] = None, keep: Optional[Callable[[], bool]] = None) -> None:
+        """While `keep()` is anything but True, an error included, the list changes in memory only. A file
+        needs a `keep`; one in memory only needs none."""
+        if path is not None and keep is None:
+            raise TypeError("IgnoredCaught: a file needs keep")
+        self.path, self._keep = (Path(path) if path is not None else None), keep
         self._ids: List[str] = []
         if self.path is not None:
             self._ids = self._read()
@@ -302,11 +307,11 @@ class IgnoredCaught:
         ids = [i for i in self._ids if i != id]
         ids.append(id)
         self._ids = ids[-IgnoredCaught.limit:]
-        if self.path is not None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps(self._ids), encoding="utf-8")
-            os.replace(tmp, self.path)
+        if self.path is not None and self._keep is not None and may_write(self._keep):
+            try:
+                replace_privately(self.path, json.dumps(self._ids).encode("utf-8"))
+            except OSError:
+                pass                    # its folder is gone, or can't be written: kept in memory only
 
 
 @dataclass(frozen=True)

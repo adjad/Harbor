@@ -127,6 +127,22 @@ def test_the_linux_sentences_name_settings_not_a_permission():
     assert SourceAccess.cant_see(["calendar", "reminders"]) == "Harbor can't see your calendar and reminders yet."
 
 
+def test_the_reasons_only_linux_names_say_what_to_do():
+    from harbor_shell.logic import day_sources
+
+    for kind in day_sources.LINUX_KINDS:
+        a = SourceAccess.make("calendar", False, "unavailable", kind)
+        assert a.headline and a.detail.endswith(".") and a.fix.url.startswith("harbor-settings:"), kind
+        # The service's own sentence comes first.
+        assert SourceAccess.make("calendar", False, "unavailable", kind, "Said here.").detail == "Said here."
+    expired = SourceAccess.make("calendar", False, "unavailable", "oauth_expired")
+    assert (expired.headline, expired.detail) == ("Google sign-in has expired", "Reconnect Google in Harbor's Settings.")
+    # Out of reach: nothing to press, and Harbor tries again by itself.
+    offline = SourceAccess.make("calendar", False, "unavailable", day_sources.OFFLINE)
+    assert offline.headline == "Harbor can't reach your calendar right now"
+    assert offline.fix is None and offline.detail == "Harbor will try again in a minute."
+
+
 @pytest.mark.parametrize("name,want", [
     ("en_US", False), ("en_GB", True), ("en-GB", True), ("en_GB.UTF-8", True), ("en_US.UTF-8", False), ("C", False),
     ("POSIX", False), ("", False), ("en", False), ("de_DE.UTF-8@euro", True), ("fr_CA", True), ("ja_JP", True),
@@ -144,3 +160,15 @@ def test_hour_and_time_format():
     assert HarborClock.hour(25, "en_GB") == "01:00"
     assert HarborClock.time(1_800_000_000.0, "UTC", "en_US") == "8:00 AM"
     assert HarborClock.time(1_800_000_000.0 - 1.5, "UTC", "en_GB") == "07:59"
+
+
+def test_a_locked_account_says_what_to_do_once():
+    said = "Your keyring is locked. Unlock it in Settings, then try again."
+    by, why = ["a@x.test", "b@y.test", "c@z.test"], {"a@x.test": "locked", "b@y.test": "locked", "c@z.test": "syncing"}
+    m = UncheckedMail.from_unread_by(by, why, {"a@x.test": said, "b@y.test": said})
+    assert not m.is_empty and m.syncing == ["c@z.test"] and m.reconnect == []
+    assert m.headline == "Couldn't check a@x.test and b@y.test"
+    assert m.detail == said + " Harbor hasn't finished checking c@z.test yet."
+    assert m.sentence == f"Harbor couldn't check a@x.test and b@y.test. {said} Harbor hasn't finished checking c@z.test yet."
+    # A service that sends no sentence still says something to do.
+    assert "Unlock it" in UncheckedMail.from_unread_by(["a@x.test"], {"a@x.test": "locked"}).detail

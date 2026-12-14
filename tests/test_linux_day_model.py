@@ -531,7 +531,7 @@ def test_study_block_calendar_requests():
 def test_disk_cache_writes_are_private_and_say_why_they_kept_nothing(tmp_path: Path):
     folder = tmp_path / "home"
     folder.mkdir(mode=0o700)
-    cache = DayPlanDiskCache(folder)
+    cache = DayPlanDiskCache(folder, lambda: True)
     cache.save(b'{"a":1}')
     cache.flush()
     assert Path(cache.url).read_bytes() == b'{"a":1}', f"A save keeps the reply's bytes ({DayPlanDiskCache.last_failure_reason()})"
@@ -540,7 +540,7 @@ def test_disk_cache_writes_are_private_and_say_why_they_kept_nothing(tmp_path: P
     assert [p.name for p in folder.iterdir()] == [DayPlanDiskCache.file_name], "no temporary file is left"
 
     # A missing folder is never created, and says so.
-    missing = DayPlanDiskCache(folder / "absent")
+    missing = DayPlanDiskCache(folder / "absent", lambda: True)
     missing.save(b"{}")
     assert not (folder / "absent").exists(), "The home is never created"
     assert "missing" in DayPlanDiskCache.last_failure_reason()
@@ -566,7 +566,7 @@ def test_disk_cache_writes_are_private_and_say_why_they_kept_nothing(tmp_path: P
 
 def test_the_kept_plan_stands_in_until_this_launch_reads_one(tmp_path: Path):
     (tmp_path / "home").mkdir(mode=0o700)
-    cache = DayPlanDiskCache(tmp_path / "home")
+    cache = DayPlanDiskCache(tmp_path / "home", lambda: True)
     stamp = {"v": 1000.0}
 
     def reply(call: Call, blocks: list[str]):
@@ -743,7 +743,7 @@ def due_plan(day: str, items: list[str], due: float) -> dict:
 def test_the_due_badge_comes_from_the_kept_plan_and_is_never_zeroed(tmp_path: Path):
     due = instant("2026-10-22T23:00:00Z")
     (tmp_path / "home").mkdir(mode=0o700)
-    cache = DayPlanDiskCache(tmp_path / "home")
+    cache = DayPlanDiskCache(tmp_path / "home", lambda: True)
     cache.save(json.dumps(due_plan("2026-10-22", ["Invented reply to Dana", "Invented form for Ola"], due)))
     replies: list[dict] = []
     env = Env(handler=lambda c: HOLD, cache=cache)
