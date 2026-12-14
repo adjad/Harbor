@@ -14,11 +14,16 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
+# The launcher is imported as `harbor_shell`, from linux/, as the shell's own tests do: another
+# test may leave a different `linux` module in sys.modules, so `linux.harbor_shell` can't be relied on.
+if str(ROOT / "linux") not in sys.path:
+    sys.path.insert(0, str(ROOT / "linux"))
 BUS = "DBUS_SESSION_BUS_ADDRESS"
 INVENTED = "unix:path=/run/user/4242/hb-invented-bus"
 
@@ -88,7 +93,7 @@ def test_the_jail_drops_the_bus_before_it_runs_anything():
     assert {BUS, "DBUS_STARTER_ADDRESS"} <= set(jail._SESSION)
 
 
-@pytest.mark.parametrize("where", ["service.engine.linux.process", "linux.harbor_shell.launcher"])
+@pytest.mark.parametrize("where", ["service.engine.linux.process", "harbor_shell.launcher"])
 def test_the_engine_gets_no_session_bus(where):
     import importlib
     module = importlib.import_module(where)
@@ -99,6 +104,6 @@ def test_the_two_that_keep_it_do():
     """The portal child and the vault helper: without the bus, desktop dialogs and a keyring
     vault never work. If either stops needing it, take it out of this rule too."""
     from service.linux import bus
-    from linux.harbor_shell import launcher
+    from harbor_shell import launcher
     assert BUS in bus._PORTAL_ENV
     assert launcher.vault_environment({BUS: INVENTED}, None).get(BUS) == INVENTED
