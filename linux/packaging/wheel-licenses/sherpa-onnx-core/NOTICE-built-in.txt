@@ -1,0 +1,7 @@
+sherpa-onnx-core 2.0.4 carries three shared libraries. libonnxruntime is ONNX Runtime, under the
+MIT licence (ONNXRUNTIME-LICENSE.txt, with its own notices in ONNXRUNTIME-THIRDPARTY-NOTICES.txt).
+libsherpa-onnx-c-api and libsherpa-onnx-cxx-api are sherpa-onnx's own code, under the Apache
+licence, with the parts its build fetches and compiles in (cmake/ in its source at v2.0.4): Eigen,
+hclust-cpp, kaldi-decoder, kaldi-hmm-gmm, kaldi-native-fbank, kaldi-native-io, kaldifst, kissfft,
+nlohmann/json, OpenFst, simple-sentencepiece and utf8proc. Each one's licence is in the file named
+after it here.
