@@ -421,6 +421,14 @@ SUMMARY = """Good morning — Saturday, October 17. ☀️
 Let me know if you'd like me to dig into any of these or draft a reply."""
 
 
+# Settings › Models as the service reports it (/inference/cloud): Harbor on this computer, or Everything on a cloud model.
+LOCAL_ONLY = {"enabled": False, "provider": "openrouter", "base_url": "https://openrouter.ai", "roles": [],
+              "everything": False, "restart_required": False}
+EVERYTHING = {**LOCAL_ONLY, "enabled": True, "roles": ["everything"], "everything": True}
+# Everything turned off in Settings, with the service still running it until a restart.
+UNTIL_RESTART = {**EVERYTHING, "everything": False, "restart_required": True}
+
+
 class FixtureApi(FakeApi):
     """Answers like the service on the invented day. `reply(...)` still overrides any path, which is
     matched without its query; the query is added to the recorded body."""
@@ -431,12 +439,17 @@ class FixtureApi(FakeApi):
         answers = {
             "/assistant/today": day, "/assistant/upcoming": UPCOMING, "/assistant/attention": CAUGHT,
             "/assistant/stale_reminders": {"asks": []}, "/assistant/proactive/act": ACTING, "/assistant/mail_memory": FOUND,
-            "/assistant/today/week": lambda body: week(body["start"])}
+            "/assistant/today/week": lambda body: week(body["start"]), "/inference/cloud": LOCAL_ONLY}
         for path, body in {**answers, **{"/" + k.strip("/"): v for k, v in others.items()}}.items():
             self.reply("GET", path, body)
         self.reply("POST", "/assistant/email_reply/draft", REPLY)
         self.reply("POST", "/assistant/email_reply/send", {"ok": True, "status": "sent"})
         self.reply("POST", "/assistant/hours/offer", {"offer": None})
+
+    def replace(self, method: str, path: str, body: Any, status: int = 200) -> None:
+        """From the next read on, `path` is answered with `body` in place of what was queued for it."""
+        self._replies.pop((method.upper(), path), None)
+        self.reply(method, path, body, status)
 
     def _call(self, method, path, body, done):
         parts = urlsplit("/" + path.lstrip("/"))
@@ -568,6 +581,11 @@ def without(day: dict[str, Any], thread: str) -> dict[str, Any]:
     return day
 
 
+def _cloud(ctx: Any, settings: dict[str, Any]) -> None:
+    """Settings › Models answers with `settings` from the first read on, in place of LOCAL_ONLY."""
+    ctx.api.replace("GET", "/inference/cloud", settings)
+
+
 SCENES = {
     "draft-open": _panel("draft_open", "card-ed", dana_today=True), "reply": _reply, "reply-left": _reply_left,
     "working": _panel("", working=True), "accounts": _panel("", many=True), "all-ready": _panel("show_all"),
@@ -576,4 +594,6 @@ SCENES = {
     "blocked": _blocked, "blocked-tiles": lambda ctx: use(ctx, variant("blocked", proactive=False)) and None,
     "building": lambda ctx: use(ctx, variant("building")) and None,
     "empty": lambda ctx: use(ctx, variant("empty")) and None,
+    "cloud": lambda ctx: _ready(ctx) or _cloud(ctx, EVERYTHING),
+    "cloud-until-restart": lambda ctx: _ready(ctx) or _cloud(ctx, UNTIL_RESTART),
 }
