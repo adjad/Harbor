@@ -3,7 +3,7 @@ import pytest
 
 from tests.linux.pages.fakes import FakeContext, check_words, nodes, press, said, type_in
 from tests.linux.pages.test_settings_accounts import LOCKED, PASSPHRASE, READY, SECRET, nowhere, sent
-from harbor_shell.logic.cloud_words import in_background
+from harbor_shell.logic.cloud_words import in_background, until_restart
 from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.cloud import CloudPart, split_address
 from harbor_shell.pages.settings.model import SettingsModel
@@ -224,7 +224,7 @@ def test_everything_restarts_harbor():
 BACKGROUND = ("while Harbor's window is closed", "four times a day", "in your quiet hours", "emails and chats", "names",
               "events and reminders", "to-dos", "one at a time", "up to 200 days", "facts about you",
               "event titles and facts about your routines", "only with Everything on",
-              "To stop it, turn off Everything in Settings › Models")
+              "To stop it, turn off Everything in Settings › Models and restart Harbor")
 
 
 def test_everything_says_what_goes_out_with_the_window_closed_before_it_is_turned_on():
@@ -770,3 +770,18 @@ def test_no_page_says_mail_or_routines_always_stay_here():
         for path in Path(module.__file__).parent.glob("*.py"):
             text = " ".join(path.read_text(encoding="utf-8").replace('"', " ").split())
             assert "It all stays on this computer" not in text and "days of mail on this computer" not in text
+
+
+def test_everything_turned_off_says_what_still_goes_out_until_harbor_restarts():
+    # As the service reports it: Everything saved off, but the running Harbor still has it on.
+    ctx, part = cloud({**ON, "roles": [], "everything": False, "restart_required": True})
+    text = said(part)
+    assert "Restart Harbor to finish" in text and until_restart(part._name()) in text
+    assert "The change starts after a restart." not in text
+    check_words(part)
+
+
+def test_a_restart_for_everything_turned_on_just_says_it_starts_then():
+    ctx, part = cloud({**ON, "roles": ["everything"], "everything": True, "restart_required": True})
+    text = said(part)
+    assert "The change starts after a restart." in text and "still gets your recent emails" not in text
