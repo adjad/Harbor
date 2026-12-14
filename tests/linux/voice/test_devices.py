@@ -1,7 +1,7 @@
 """Microphone, speakers and system voice on a real PipeWire with pretend devices. No models.
 
 Only .github/workflows/linux-voice.yml runs these (LINUX_VOICE_DEVICES=1), which installs the
-sound system. Everywhere else, the required Linux jobs and the Mac included, the whole file skips.
+sound system. Everywhere else, the required Linux jobs and the Mac included, every test skips.
 """
 from __future__ import annotations
 
@@ -15,11 +15,13 @@ import wave
 
 import pytest
 
-if os.environ.get("LINUX_VOICE_DEVICES") != "1":
-    pytest.skip("needs the pretend sound devices; linux-voice.yml runs it", allow_module_level=True)
-
 from service.linux.voice import audio, capture, speaking
 from tests.linux.harness import Child, wait_for
+
+# Each test skips, rather than the module, as the other live files do: a module that skips as a
+# whole collects nothing, and the regression gate counts that as a failure.
+pytestmark = pytest.mark.skipif(os.environ.get("LINUX_VOICE_DEVICES") != "1",
+                                reason="needs the pretend sound devices; linux-voice.yml runs it")
 
 
 def tone(path, hertz, seconds=4, rate=48_000):
