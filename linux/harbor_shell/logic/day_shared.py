@@ -94,9 +94,12 @@ class TodayStore:
                  open_calendar: Callable[[], None] | None = None, notice: Callable[[str], None] = lambda _text: None,
                  setting: Callable[[str, Any], Any] = lambda _key, default: default,
                  save_setting: Callable[[str, Any], None] = lambda _key, _value: None,
+                 report: Any = None, journal: Callable[[str], dict[str, Any] | None] | None = None,
                  keep: Callable[[], bool]) -> None:
         """`keep()` anything but True: Harbor was reset, and nothing from before is written into its home
-        again (logic/reset_guard). No default: whoever builds the store says what ends it."""
+        again (logic/reset_guard). No default: whoever builds the store says what ends it.
+        `report`: the Day's problem report (logic/problem_report.ReportDraft); without one the Day offers none.
+        `journal(trace_id)`: how the service made a plan, for that report."""
         self.api, self.now, self.timezone, self.later = api, now, timezone, later
         self._idle = idle
         self._listeners: list[Callable[[], None]] = []
@@ -106,7 +109,8 @@ class TodayStore:
         folder = Path(home) if home is not None else None
         self.feed = BriefFeed(api, now, self.changed, notice)
         self.today = TodayModel(api, now, timezone, later,
-                                plan_cache=DayPlanDiskCache(folder, keep) if folder is not None else None)
+                                plan_cache=DayPlanDiskCache(folder, keep) if folder is not None else None,
+                                report=report, journal=journal)
         self.today.on_change(self.changed)
         self.acting = ActForMeModel(api, self.changed, last_on=setting(ACTING_LAST_ON, False) is True,
                                     save_last_on=lambda on: save_setting(ACTING_LAST_ON, on))

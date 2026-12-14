@@ -7,6 +7,8 @@ what happened: a row that says why, a notice, or the next state. Plain asserts; 
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -734,7 +736,9 @@ def test_toggles_and_links_and_pages():
 
 def test_report_a_problem_is_offered_only_when_there_is_a_report_card():
     d = day()
-    assert d.p.today.report is None and "Report a problem with this plan" not in repr(d.page)
+    assert d.p.today.report is not None and "Report a problem with this plan" in repr(d.page)
+    d.p.today.report = None
+    assert "Report a problem with this plan" not in repr(d.page)
     opened = []
     d.p.today.report = type("Report", (), {"open": lambda self, **what: opened.append(what)})()
     d.press("report")
@@ -1081,3 +1085,46 @@ def test_a_button_that_makes_flash_cards_says_so():
 
     assert label(StudyBriefCardReview([SchoolPage("deck", 2)], "Vectors")) == ["Make flash cards"]
     assert label(StudyBriefCardOpen("m1")) == ["Open quiz"]
+
+
+def test_a_problem_report_is_read_saved_where_chosen_and_never_sent(tmp_path):
+    """Report opens under the Day with the exact text Save writes; Save asks where and writes that, private to
+    the person; nothing goes to the service; the issue link is the only way out, and it is the person's press."""
+    d = day()
+    before = [c for c in d.api.calls if c.method != "GET"]
+    d.press("report")
+    v = d.p.report_view()
+    assert v is not None and v.key.startswith("today:") and v.details is None and not v.saved
+    body = json.loads(v.preview)
+    assert body["surface"] == "today" and body["expected_result"] == "" and body["details_included"] is False
+    titles = [b.title for b in d.p.plan.display_blocks if getattr(b, "title", "")]
+    assert titles and not any(t in v.preview for t in titles), "no event or task is in the report"
+    d.p.report_note("Lunch should have stayed at noon")
+    assert json.loads(d.p.report_view().preview)["expected_result"] == "Lunch should have stayed at noon"
+    d.ctx.save_path = str(tmp_path / "report.json")
+    d.p.do(("report_save",))
+    v = d.p.report_view()
+    assert v.saved and v.status.startswith("Saved report.json")
+    assert (tmp_path / "report.json").read_text(encoding="utf-8") == v.preview
+    assert os.stat(tmp_path / "report.json").st_mode & 0o777 == 0o600
+    d.p.do(("report_issue",))
+    assert d.ctx.uris[-1] == "https://github.com/adjad/Harbor/issues/new"
+    d.p.do(("report_close",))
+    assert d.p.report_view() is None
+    assert [c for c in d.api.calls if c.method != "GET"] == before, "a report sends nothing"
+
+
+def test_a_report_save_answered_after_a_reset_or_a_new_report_writes_nothing(tmp_path):
+    d = day()
+    d.press("report")
+    answers = []
+    d.ctx.save_file = lambda _title, _name, done: answers.append(done)
+    d.p.do(("report_save",))
+    d.ctx.api.over = True
+    answers[-1](str(tmp_path / "late.json"))
+    assert not (tmp_path / "late.json").exists()
+    d.ctx.api.over = False
+    d.p.do(("report_save",))
+    d.p.today.report.close()
+    answers[-1](str(tmp_path / "closed.json"))
+    assert not (tmp_path / "closed.json").exists()

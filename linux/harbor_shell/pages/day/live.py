@@ -10,9 +10,20 @@ import time
 from typing import Any, Callable
 
 from ... import paths
+from ...logic import problem_report
 from ...logic.day_shared import TodayStore
+from ...logic.problem_report import ReportDraft
 from ...logic.day_study import StudyBriefCard
 from ...logic.day_types import local_zone_name
+
+
+def _version() -> str:
+    """Harbor's version for a problem report, read when one opens (as Ask's report does)."""
+    try:
+        from ... import cli
+        return cli.version(paths.layout())
+    except Exception:  # noqa: BLE001 - a report without a version is still a report
+        return "unknown"
 
 
 class Timer:
@@ -41,6 +52,10 @@ class Live:
     def __init__(self, ctx: Any, **options: Any):
         self.ctx, self._badge = ctx, 0
         later = options.pop("later", Timer)
+        # Report a problem with the Day's plan: a file the person saves and shares themselves, never sent.
+        report = options.pop("report", None) or ReportDraft(lambda: self.store.changed(), version=_version)
+        journal = options.pop("journal", None) or (
+            lambda trace: problem_report.journal(trace, paths.data_root() / "diagnostics"))
         self.store = TodayStore(
             ctx.api, options.pop("now", time.time), options.pop("timezone", local_zone_name),
             # Once the card has thrown the page away (a reset), no timer of these models runs and nothing they
@@ -49,7 +64,7 @@ class Live:
             # Nobody's key presses are read here: with neither page open the day is read every five minutes.
             idle=lambda: math.inf, open_url=self.open_url, open_calendar=lambda: self.ctx.open("day"),
             notice=lambda text: self.ctx.notice(text, bad=True), setting=ctx.setting, save_setting=ctx.save_setting,
-            **options)
+            report=report, journal=journal, **options)
         ctx.events.on("*", self.store.event)
 
     def keep_badge(self, ctx: Any) -> None:

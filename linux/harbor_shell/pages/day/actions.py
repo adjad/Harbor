@@ -10,7 +10,9 @@ from ...logic.day_actions import DayReminderCancel
 from ...logic.day_study import (BlockOutcomeSucceeded, StudyBlockCalendar)
 from ...logic.day_timeline import DayTimeline
 from ...logic.day_types import DayCalendar, NeedsYouRowAction
-from .live import make_cards
+from ...logic import problem_report
+from . import shapes as s
+from .live import ended, make_cards
 
 UNDO_SECONDS = 8
 WENT_WRONG = "That didn't go through. Try again."
@@ -129,6 +131,43 @@ class Actions:
 
     def do_report(self) -> None:
         self.today.report_problem()
+
+    # ---- the problem report: a file the person saves and shares, never sent from here
+
+    def report_view(self) -> s.Report | None:
+        draft = self.today.report
+        snapshot = getattr(draft, "snapshot", None)
+        if snapshot is None:
+            return None
+        return s.Report(snapshot.key, draft.note, draft.include_details if snapshot.has_details else None,
+                        draft.preview, draft.status, draft.status.startswith("Saved "))
+
+    def report_note(self, text: str) -> None:
+        if self.today.report is not None:
+            self.today.report.set_note(text)
+
+    def report_details(self, on: bool) -> None:
+        if self.today.report is not None:
+            self.today.report.set_include_details(on)
+
+    def do_report_close(self) -> None:
+        if self.today.report is not None:
+            self.today.report.close()
+
+    def do_report_save(self) -> None:
+        """Asks where; writes what is previewed then, if this report is still open and the page still in use."""
+        draft = self.today.report
+        key = getattr(getattr(draft, "snapshot", None), "key", None)
+        if key is None:
+            return
+
+        def chosen(path: str | None) -> None:
+            if path and not ended(self.ctx):
+                draft.write(path, key)
+        self.ctx.save_file("Save report", f"Harbor-problem-{int(self.today.now)}.json", chosen)
+
+    def do_report_issue(self) -> None:
+        self.live.open_url(problem_report.ISSUES)
 
     def do_bring_back(self) -> None:
         plan = self.plan

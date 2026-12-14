@@ -38,8 +38,10 @@
 - Every email account you connected counts when Harbor looks for things to do, not only Google's.
 - Harbor's Brief sentences name your calendar, reminders, mail and messages on Linux, not Apple's apps.
 - The Brief names an email account it couldn't check and says when you need to sign in again.
-- Different from the Mac: an event or reminder can't be opened in another app from the Day, an event can't be declined
-  there, and a day plan can't be reported as a problem yet. Moving an event opens Ask with the request filled in.
+- Report a problem with the Day's plan, from the Day's menu: you see the whole report, add what you expected, and save
+  it where you choose; to share it, attach it to an issue yourself.
+- Different from the Mac: an event or reminder can't be opened in another app from the Day, and an event can't be
+  declined there. Moving an event opens Ask with the request filled in.
 
 ## Privacy
 
@@ -52,6 +54,9 @@
   With a cloud model for reasoning, coding, research or the Super Model only, the Brief's mail summary stays on this
   computer. The Daily Summary run itself sends nothing anywhere and carries nothing out: it only saves the summary for
   your next window.
+- **A problem report** is a file saved only where you choose, readable only by you, and never uploaded or sent. It says
+  how the plan was made (counts, timings, what went wrong) and what you typed, not your events or tasks; planner
+  details are added only if you turned on capturing them and then tick them in, with password and key shapes removed.
 - **Reading before a summary:** when your mail, calendar or reminders aren't current, the Daily Summary first asks for
   them to be read again, also with the window closed. That is a read from your own accounts, nothing is sent, and it
   leaves one more request in Harbor's queue for the next window, which does no harm.

@@ -137,7 +137,12 @@ class DayPage(Gtk.Box):
         self.halves.append(self.rest)
         self.top = w.vbox(self.notices.box, self.week.box, self.checkin.box, self.goal.box, self.head.box,
                           spacing=10)
-        w.pack(self, self.top, self.loading.box, self.halves, self.add.box, self.planning, self.foot.box)
+        # Report a problem with this plan, under the footer while one is open (report_card).
+        self.report_box = w.vbox()
+        self.report_box.set_visible(False)
+        self._report: dict[str, Any] = {}
+        w.pack(self, self.top, self.loading.box, self.halves, self.add.box, self.planning, self.foot.box,
+               self.report_box)
 
         self.store.listen(self._changed)
         theme.on_change(self._changed)
@@ -215,6 +220,7 @@ class DayPage(Gtk.Box):
             self._lead(page),
             self.fit.set(page.rest.fit if page.rest else None, lambda v: [d.fit(v)]),
             self.school.set(page.rest.school if page.rest else None, lambda v: [d.school(v)]),
+            self._report_card(p.report_view()),
         ]
         self._arrange(page)
         self.live.tell_badge(self.ctx)
@@ -223,6 +229,65 @@ class DayPage(Gtk.Box):
         self._second()
         if any(resized):
             self.ctx.resize()
+
+    def _report_card(self, v: s.Report | None) -> bool:
+        """Built once per report and kept while the person types in it: only what changes is set again."""
+        parts = self._report
+        if (v.key if v else None) != parts.get("key"):
+            w.clear(self.report_box)
+            self._report = parts = {"key": v.key if v else None}
+            self.report_box.set_visible(v is not None)
+            if v is None:
+                return True
+            self.report_box.append(self._build_report(v, parts))
+        elif v is None or parts.get("shown") == (v.preview, v.status, v.saved):
+            return False
+        parts["shown"] = (v.preview, v.status, v.saved)
+        parts["preview"].set_text(v.preview)
+        parts["status"].set_text(v.status)
+        w.set_title(parts["cancel"], "Done" if v.saved else "Cancel")
+        parts["share"].set_visible(v.saved)
+        return True
+
+    def _build_report(self, v: s.Report, parts: dict[str, Any]) -> Gtk.Widget:
+        p = self.p
+
+        def again() -> None:
+            now = p.report_view()
+            if now is not None:
+                parts["preview"].set_text(now.preview)
+                parts["status"].set_text(now.status)
+
+        def typed(text: str) -> None:
+            p.report_note(text)
+            again()
+
+        def details(on: bool) -> None:
+            p.report_details(on)
+            again()
+
+        note = w.Field("What did you expect?", "What did you expect the plan to be? (optional)", v.note,
+                       role="body", multiline=True, max_lines=4, return_submits=False, changed=typed)
+        include = None if v.details is None else w.hbox(
+            w.label("Include planner details: your plan's tasks and events, as the planner saw them", "footnote",
+                    tone="secondary", expand=True),
+            w.Switch("Include planner details", v.details, changed=details))
+        parts["preview"] = w.label(v.preview, "footnote", tone="secondary", mono=True, selectable=True)
+        parts["status"] = w.label(v.status, "footnote", tone="secondary", expand=True)
+        parts["cancel"] = w.button("Done" if v.saved else "Cancel", lambda: self.act(("report_close",)))
+        save = w.button("Save report…", lambda: self.act(("report_save",)), "primary")
+        parts["share"] = w.hbox(
+            w.label("To share it, open an issue and attach the report yourself. Issues are public, so remove "
+                    "personal details first.", "footnote", tone="muted", expand=True),
+            w.button("Open an issue on GitHub", lambda: self.act(("report_issue",))))
+        parts["share"].set_visible(v.saved)
+        return w.card(
+            w.heading("Report a problem with this plan", "callout"), note, include,
+            w.label("The report says how this plan was made: counts, timings and what went wrong, not your events "
+                    "or tasks. It is saved on this computer, where you choose, and never uploaded.", "footnote",
+                    tone="muted"),
+            w.vbox(w.scroll(parts["preview"], 118), css="h-code"),
+            w.hbox(parts["status"], parts["cancel"], save), parts["share"], spacing=10)
 
     def _arrange(self, page: s.Page) -> None:
         """Two halves in the wide page, side by side only when the right half has something."""

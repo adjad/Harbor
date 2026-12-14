@@ -119,3 +119,26 @@ def test_cancel_pressed_twice_on_a_reminder_deletes_nothing(day):
     assert len(changed()) == before
     page.press("Delete")
     assert len(changed()) > before
+
+
+def test_a_problem_report_shows_what_it_saves_and_saves_it(day, tmp_path):
+    """Report a problem opens a card under the Day: the preview is the exact text Save writes, typing a note
+    keeps the card (and the field) and updates the preview, and after a save the issue link appears."""
+    page = day("day")
+    page.page.act(("report",))
+    page.settle()
+    assert "Report a problem with this plan" in page.words()
+    [field] = [x for x in page.walk() if isinstance(x, Gtk.TextView) and x.get_mapped()][-1:]
+    field.get_buffer().set_text("Lunch should have stayed at noon")
+    page.settle()
+    still = [x for x in page.walk() if isinstance(x, Gtk.TextView) and x.get_mapped()][-1]
+    assert still is field, "typing doesn't rebuild the card"
+    preview = page.page.p.report_view().preview
+    assert "Lunch should have stayed at noon" in preview and preview in page.words()
+    assert not page.buttons("Open an issue on GitHub")
+    page.ctx.save_path = str(tmp_path / "report.json")
+    page.press("Save report…")
+    assert (tmp_path / "report.json").read_text(encoding="utf-8") == preview
+    page.ready("Open an issue on GitHub")
+    page.press("Done")
+    assert "Report a problem with this plan" not in page.words()
