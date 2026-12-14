@@ -13,3 +13,10 @@ tests/test_linux_phone_gateway.py
 tests/test_linux_phone_link.py
 # Slack and Discord on Linux: the platform switched by hand and an in-memory keyring; no network.
 tests/test_linux_platforms.py
+# The browser link (off in every build): pairing, sealed messages, the listener, its tools and card,
+# the extension's own code under Node, and a live Chromium and Firefox where the job has them.
+tests/test_linux_browser_link.py
+tests/test_linux_browser_tools.py
+tests/test_linux_browser_card.py
+tests/browser_linux/test_extension.py
+tests/linux/connect/test_browser_live.py
