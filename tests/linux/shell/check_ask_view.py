@@ -539,6 +539,25 @@ def test_nothing_typed_into_the_box_is_said_anywhere_on_the_card(view):
     assert PASSPHRASE not in words(view) and PASSPHRASE not in str(view.ctx.notices)
 
 
+def test_the_listening_sign_says_when_hearing_runs_without_the_sandbox_and_only_while_the_microphone_is_open(view):
+    sentence = "Invented: the hearing process runs without its sandbox <i>here</i>."
+    view.ctx.api.reply("GET", "/voice/state", {"unsealed": {"hearing": sentence, "speaking": ""}})
+    press(view, "Ask by voice")
+    view.ctx.api.streams[-1].send({"type": "state", "state": "listening"})
+    assert appears(view, sentence) and view.unsealed.get_mapped()
+    view.voice.cancel()
+    shot.settle(150)
+    assert sentence not in words(view) and not view.unsealed.get_visible()
+
+
+def test_nothing_is_under_the_listening_sign_when_hearing_is_in_its_sandbox(view):
+    view.ctx.api.reply("GET", "/voice/state", {"unsealed": {"hearing": "", "speaking": ""}})
+    press(view, "Ask by voice")
+    view.ctx.api.streams[-1].send({"type": "state", "state": "listening"})
+    assert appears(view, "Listening") and not view.unsealed.get_visible()
+    view.voice.cancel()
+
+
 def test_every_button_has_a_name_for_a_screen_reader(view):
     ask(view, "hi", preview.ROUTED, {"type": "delta", "text": "ok"}, {"type": "done"})
     for button in (b for b in walk(view) if isinstance(b, Gtk.Button)):
