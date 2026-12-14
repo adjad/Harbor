@@ -1,0 +1,7 @@
+sherpa-onnx 2.0.4's extension module is built with pybind11 and with the parts its build fetches
+and compiles in (cmake/ in its source at v2.0.4): Eigen, hclust-cpp, kaldi-decoder, kaldi-hmm-gmm,
+kaldi-native-fbank, kaldi-native-io, kaldifst, kissfft, nlohmann/json, OpenFst, simple-sentencepiece
+and utf8proc. Each one's licence is in the file named after it here.
+
+alsa-lib 1.2.12 (libasound) is a separate shared library in the wheel, under LGPL-2.1-or-later:
+ALSA-LIB-LICENSE.txt, and ALSA-LIB-SOURCE-NOTICE.txt for where its source is.

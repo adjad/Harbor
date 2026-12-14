@@ -843,7 +843,29 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "POST /linux/vault/recovery_key": "Only Harbor's own window may ask; it shows the key and changes nothing.",
     },
     # voice and meetings
-    "voice": set(),
+    "voice": {
+        "POST /voice/listen":
+            "Only Harbor's window has this launch's app key, the kernel must show the card itself "
+            "asked, and the microphone opens only while its sign can be shown and the screen is "
+            "unlocked.",
+        "POST /voice/listen/stop":
+            "Only Harbor's window has this launch's app key, and it can only end a question.",
+        "POST /voice/sample":
+            "The kernel must show the card itself asked; it is refused with text_to_speech's own "
+            "sentence while that tool is hidden, and while the screen is locked, and it says only "
+            "one fixed sentence.",
+        "POST /voice/settings":
+            "Only Harbor's window has this launch's app key, the kernel must show the card itself "
+            "asked, and it saves only the voice, its speed and when answers are read aloud.",
+        "POST /voice/speak":
+            "The kernel must show the card itself asked; it is refused with text_to_speech's own "
+            "sentence while that tool is hidden, and while the screen is locked.",
+        "POST /voice/speak/stop":
+            "Only Harbor's window has this launch's app key, and it can only make Harbor quiet.",
+        "POST /voice/warm":
+            "Only Harbor's window has this launch's app key, and it only loads a speech model "
+            "that is already downloaded.",
+    },
     # setup, study, accounts and usage
     "pages": {
         "POST /setup/accounts/{kind}":
