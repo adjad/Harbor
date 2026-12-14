@@ -1,0 +1,85 @@
+name: Linux voice
+
+# Voice on Linux (docs/linux/BUILD_PLAN.md, part `voice`): asks by voice, reads aloud,
+# records a meeting and reads a picture with the real models, on a pretend microphone and
+# speakers, with each speech process in Harbor's sandbox (sandbox.speech). Generated speech only,
+# no secrets, nothing published. Model files are never put
+# in the Actions cache: they would push out the engine's model.
+
+# Not a required check. It runs by hand, and on pushes to a Linux branch or pull requests into
+# linux/full that touch voice's code or tests. Model downloads happen only here, on the runner,
+# through Harbor's own downloads, each pinned by SHA-256.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['linux/**']
+    paths:
+      - service/linux/voice/**
+      - service/linux/features/voice.py
+      - service/linux/features/meeting.py
+      - service/linux/sandbox.py
+      - service/voice.py
+      - service/meetings.py
+      - service/meetings_api.py
+      - service/attachment_child.py
+      - linux/jail/**
+      - tests/linux/voice/**
+      - .github/workflows/linux-voice.yml
+  pull_request:
+    branches: ['linux/full']
+    paths:
+      - service/linux/voice/**
+      - service/linux/features/voice.py
+      - service/linux/features/meeting.py
+      - service/linux/sandbox.py
+      - service/voice.py
+      - service/meetings.py
+      - service/meetings_api.py
+      - service/attachment_child.py
+      - linux/jail/**
+      - tests/linux/voice/**
+      - .github/workflows/linux-voice.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-voice-real-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  for-real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the locked packages
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Install a sound system without hardware, and the programs Harbor runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bubblewrap dbus ffmpeg fonts-dejavu-core libreoffice-writer-nogui pipewire pipewire-bin pipewire-pulse speech-dispatcher speech-dispatcher-espeak-ng tesseract-ocr wireplumber
+      - name: Ask, read aloud, record a meeting and read a picture with the real models
+        env:
+          LINUX_LIVE: "1"
+          LINUX_VOICE_MODELS: "1"
+          LINUX_VOICE_OUT: ${{ runner.temp }}/for-real.json
+        run: python -m pytest tests/linux/voice -q -s
+      - name: Upload the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for-real
+          path: ${{ runner.temp }}/for-real.json
+          retention-days: 14
+          if-no-files-found: warn
