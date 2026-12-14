@@ -446,6 +446,7 @@ class BriefDetail:
     full_disk_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:privacy")
     calendars_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:calendar")
     reminders_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:reminders")
+    notes_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:notes")
     automation_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:mail")
     internet_accounts: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:accounts")
     contacts_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:contacts")

@@ -346,6 +346,29 @@ async def _poll_codex() -> None:
         await hub.publish(event)
 
 
+def _may_run_unasked() -> bool:
+    """Whether the check-in and the Daily Summary may run with nobody asking. On a Mac only
+    while the app is connected, because only the app reads the sources. On Linux the service
+    reads them itself, and what it publishes waits in the store for the next card: one from an
+    earlier day is dropped there (quiet_hold.stale)."""
+    return hostplatform.IS_LINUX or hub.has_subscribers
+
+
+def _saving_power() -> bool:
+    """On Linux with no window open, the Daily Summary waits while the computer runs on its
+    battery or has power-saver on: nobody is there to read it yet, and it is still due, so it
+    runs once the computer is plugged in or a window opens. A reading that fails counts as
+    plugged in (service/linux/signals.power). Never on a Mac, where the app is the gate."""
+    if not hostplatform.IS_LINUX or hub.has_subscribers:
+        return False
+    try:
+        from service.linux import signals
+        on_ac, _percent, power_saver = signals.power()
+    except Exception:  # noqa: BLE001 — no reading counts as plugged in
+        return False
+    return bool(power_saver) or not on_ac
+
+
 async def _checkin_tick(now: float | None = None) -> None:
     from service.assistant import checkin
     from service.attention.detectors import local_timezone
@@ -353,7 +376,7 @@ async def _checkin_tick(now: float | None = None) -> None:
     zone = local_timezone() or "UTC"
     day = checkin.local_day(now, zone)
     checkin.carry_forward(assistant_store, day, zone, now=now)
-    if not checkin.is_due(now, zone) or not hub.has_subscribers or idle.foreground_busy():
+    if not checkin.is_due(now, zone) or not _may_run_unasked() or idle.foreground_busy():
         return
     record = checkin.day_record(day)
     if record.get("completed_at") is not None or record.get("notified_at") is not None:
@@ -798,17 +821,19 @@ def _start_daily_brief() -> asyncio.Task | None:
     """Start the due Daily Summary run in the background, at most one at a time.
 
     Never while the user is waiting on a turn or still chatting, and never before
-    the app is connected: only the app can read Calendar, Reminders, Mail and
-    Messages, so a run without it could only hold back, and would spend a retry
+    the app is connected (on a Mac): only the app can read Calendar, Reminders, Mail
+    and Messages, so a run without it could only hold back, and would spend a retry
     doing so."""
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     slot = _pending_slot(datetime.now())
     if slot is None:
         return None
+    if _saving_power():
+        return None   # not an attempt: the run is still due once plugged in or a window opens
     if _awaiting_first_permission(time.time()):
         return None   # not an attempt: the run is still due once the grace ends
     if _held_for_chat():
@@ -885,10 +910,10 @@ def _start_day_one_recompose() -> asyncio.Task | None:
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     pending = _pending_recompose(datetime.now())
-    if pending is None or _held_for_chat():
+    if pending is None or _held_for_chat() or _saving_power():
         return None
     _brief_task = asyncio.get_running_loop().create_task(_run_daily_brief(*pending))
     return _brief_task

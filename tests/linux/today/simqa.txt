@@ -5,6 +5,7 @@ tests/test_linux_day_actions.py
 tests/test_linux_day_checkin.py
 tests/test_linux_day_load.py
 tests/test_linux_day_model.py
+tests/test_linux_day_page.py
 tests/test_linux_day_plan.py
 tests/test_linux_day_sources.py
 tests/test_linux_day_stale.py
@@ -14,6 +15,13 @@ tests/test_linux_day_types.py
 tests/test_linux_day_week.py
 tests/test_linux_logic_coverage.py
 tests/test_linux_proactive_actions.py
+tests/test_linux_proactive_found.py
 tests/test_linux_proactive_host.py
 tests/test_linux_proactive_models.py
 tests/test_linux_proactive_wording.py
+tests/test_linux_unasked_runs.py
+tests/test_linux_today_tools.py
+tests/test_linux_quit_stops_background.py
+tests/test_linux_unasked_summary_outbound.py
+tests/test_linux_reset_writers.py
+tests/test_linux_today_shared.py

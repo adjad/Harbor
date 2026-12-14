@@ -17,6 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Set, Tuple, Union
 from urllib.parse import quote
 
+from .day_sources import HarborClock
+from .day_types import DayCalendar
+
 
 class DecodeError(Exception):
     """A value the app's decoder would have refused."""
@@ -1084,3 +1087,55 @@ def raw_to_url(raw: str, host_end: int) -> str:
     """The address as the app's URL type spells it: characters that may not stand in a path or query
     are percent-encoded."""
     return raw[:host_end] + _ENCODED_ON_OUTPUT.sub(lambda m: "%%%02X" % ord(m.group(0)), raw[host_end:])
+
+
+# ---- Words the Study page shares with the Brief and the Day ----
+
+def slide_pages(pages: List[int]) -> str:
+    """"p. 4", "pp. 4–9", "pp. 2, 5, 7", "pp. 1–3, 8". Duplicates and pages below 1 are dropped."""
+    runs: List[List[int]] = []
+    for page in sorted({p for p in pages if p >= 1}):
+        if runs and page == runs[-1][1] + 1:
+            runs[-1][1] = page
+        else:
+            runs.append([page, page])
+    if not runs:
+        return ""
+    if len(runs) == 1 and runs[0][0] == runs[0][1]:
+        return f"p. {runs[0][0]}"
+    return "pp. " + ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+
+
+def _due_day(ts: float, now: float, calendar: DayCalendar, weekday: bool) -> str:
+    at, today = calendar.components(ts), calendar.components(now)
+    names = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return ((names[at.weekday - 1] + ", " if weekday else "") + f"{months[at.month - 1]} {at.day}"
+            + ("" if at.year == today.year else f", {at.year}"))
+
+
+def due_short(item: "StudyDaySummary.Due", now: float, calendar: DayCalendar, locale: str) -> str:
+    """"Today 11:59 PM", "Tomorrow", "Mon, Nov 16", "No date"; for work that is past, "Missing since Nov 12",
+    "Submitted" or "Graded"."""
+    due, done = item.due_ts, item.status in ("submitted", "graded")
+    # An all-day item is due through the end of its day.
+    past = due is not None and (calendar.add_days(calendar.start_of_day(due), 1) if item.all_day else due) <= now
+    if not done and (item.status == "missing" or past):
+        return "Missing" if due is None else "Missing since " + _due_day(due, now, calendar, False)
+    if due is None:
+        return "No date"
+    if past:
+        return "Graded" if item.status == "graded" else "Submitted"
+    at = calendar.components(due)
+    if item.all_day:
+        clock = ""
+    elif HarborClock.uses_24_hour(locale):
+        clock = f" {at.hour:02d}:{at.minute:02d}"
+    else:
+        clock = f" {at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
+    start = calendar.start_of_day(now)
+    if due < calendar.add_days(start, 1):
+        return "Today" + clock
+    if due < calendar.add_days(start, 2):
+        return "Tomorrow" + clock
+    return _due_day(due, now, calendar, True)

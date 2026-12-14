@@ -1,6 +1,7 @@
 """Cancel on a Day reminder, the held day, and the card refresh, ignored list and Study actions."""
 from __future__ import annotations
 
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
@@ -161,19 +162,25 @@ def test_day_cards_single_flight_and_once_a_minute():
 
 
 def test_ignored_caught_keeps_the_newest_200(tmp_path):
-    ignored = IgnoredCaught(tmp_path / "sub" / "ignored.json")
+    gone = IgnoredCaught(tmp_path / "sub" / "ignored.json", lambda: True)
+    gone.add("id0")
+    assert gone.load() == {"id0"} and not (tmp_path / "sub").exists(), "a missing folder is never created"
+    (tmp_path / "sub").mkdir()
+    ignored = IgnoredCaught(tmp_path / "sub" / "ignored.json", lambda: True)
     assert ignored.load() == set()
     for i in range(205):
         ignored.add(f"id{i}")
     ignored.add("id204")
     ignored.add("id10")
-    again = IgnoredCaught(tmp_path / "sub" / "ignored.json")
+    again = IgnoredCaught(tmp_path / "sub" / "ignored.json", lambda: True)
     assert len(again.load()) == 200 and "id10" in again.load() and "id0" not in again.load() and "id204" in again.load()
+    assert stat.S_IMODE((tmp_path / "sub" / "ignored.json").stat().st_mode) == 0o600, "owner-only"
+    assert [p.name for p in (tmp_path / "sub").iterdir()] == ["ignored.json"], "no temporary file is left"
     memory = IgnoredCaught()
     memory.add("a")
     assert memory.load() == {"a"}
     (tmp_path / "bad.json").write_text("{not json")
-    assert IgnoredCaught(tmp_path / "bad.json").load() == set()
+    assert IgnoredCaught(tmp_path / "bad.json", lambda: True).load() == set()
 
 
 class FakeStudy:

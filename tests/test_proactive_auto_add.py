@@ -552,7 +552,9 @@ def test_prepare_still_has_no_send_or_write_capability():
     source = (ROOT / "service/proactive/prepare.py").read_text()
     assert not _WRITE.search(source)
     writers = sorted(p.name for p in (ROOT / "service/proactive").glob("*.py") if _WRITE.search(p.read_text()))
-    assert writers == ["autoadd.py", "executor.py"]
+    # host.py names the four calendar kinds only to choose cannot_write_reason's sentence, and writes nothing
+    # (tests/test_linux_proactive_host.py checks it imports no writer).
+    assert writers == ["autoadd.py", "executor.py", "host.py"]
 
 
 def test_the_new_test_file_is_in_the_simulation_manifest():
