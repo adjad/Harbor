@@ -159,6 +159,62 @@ def saved(text: str) -> str:
     return _SavedResult(text)
 
 
+class _BrowserResult(str):
+    """What read_browser_page or browser_action says came of a call.
+
+    A page chooses its own words (button labels, field names, its text), so no wording
+    may say how a call went. classify_tool_outcome reads `status` and never the text.
+    "unknown" means the browser was asked and did not answer: it may have happened.
+    `question` is what the person reads then; the text itself is for the model. Minted
+    only by browser_result(); lost when serialized, sliced or coerced to str, and never
+    rebuilt from text.
+    """
+    __slots__ = ("_status", "_question")
+
+    def __new__(cls, text: str, *, status: str, question: str = ""):
+        if status not in {"succeeded", "failed", "unknown"}:
+            raise ValueError("Invalid browser outcome")
+        instance = super().__new__(cls, text)
+        object.__setattr__(instance, "_status", status)
+        object.__setattr__(instance, "_question", question)
+        return instance
+
+    @property
+    def status(self):
+        return self._status
+
+    @property
+    def question(self):
+        return self._question
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Browser results are immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError("Browser results are immutable")
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+_BROWSER_TOOLS = frozenset({"read_browser_page", "browser_action"})
+
+
+def browser_result(text: str, status: str, *, question: str = "") -> str:
+    """Mark what came of a call to the paired browser (see _BrowserResult)."""
+    return _BrowserResult(text, status=status, question=question)
+
+
+def browser_unknown_receipt(tool, result) -> bool:
+    """`result` is browser_action's own word that its action may or may not have happened."""
+    return (type(result) is _BrowserResult and result.status == "unknown"
+            and getattr(tool, "name", "") == "browser_action"
+            and getattr(getattr(tool, "func", None), "__module__", "") == "service.browser.link.tools")
+
+
 # The fixed shape of a completed save, for callers that only hold the text.
 _SAVED_TEXT = re.compile(r"Saved “[^\n]*” to [^\n]*\.")
 
@@ -409,7 +465,7 @@ _TOOL_EFFECTS = {
     "organize_files": "moved", "save_email_attachment": "saved",
     "commit_private_meeting": "created",
     "save_knowledge": "created", "edit_knowledge": "updated", "delete_knowledge": "deleted",
-    "delete_note": "deleted",
+    "delete_note": "deleted", "browser_action": "changed",
 }
 
 
@@ -420,7 +476,8 @@ _PAREN_FAILURE_TOOLS = frozenset({"toggle_setting", "clipboard_write", "screen_c
 _MUTATING_CATEGORIES = frozenset({
     "assistant_write", "calendar_write", "email_draft", "email_send", "email_triage",
     "fs_delete", "fs_write", "messages_draft", "messages_send", "messages_write",
-    "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write"})
+    "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write",
+    "browser_action"})
 # Zero-match receipts of the bulk clears: nothing was deleted.
 _CLEAR_NOTHING = {"clear_past_reminders": "nothing past-due to clear",
                   "clear_reminders": "no active reminders found"}
@@ -445,6 +502,11 @@ def classify_tool_outcome(tool_name: str, result: str, *, planned: bool = False,
         # The file's name is the sender's and sits inside this text; it is never
         # read for words like "denied" or "nothing found".
         return ToolOutcome("succeeded", text, effect)
+    if tool_name in _BROWSER_TOOLS:
+        # Nothing here is ever read for words: a page could have written them.
+        if denied:
+            return ToolOutcome("denied", text, effect)
+        return ToolOutcome(result.status if type(result) is _BrowserResult else "failed", text, effect)
     if not denied and type(result) is _NotDoneResult:
         # A marked refusal keeps its usual status, but never reads as success
         # or an empty result, whatever its wording.
@@ -667,6 +729,8 @@ HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "forward_email": frozenset({"expected_forward"}),
     # The memory picked from forget's own list last turn (service/agent/loop.py).
     "forget": frozenset({"pick"}),
+    # Which card, and so which element and text, an approval was for (browser/link/tools.settle).
+    "browser_action": frozenset({"settled"}),
 }
 
 
@@ -833,7 +897,7 @@ async def run_tool(tool: Tool, args: dict, *, private_shell_read_only: bool = Fa
     def normalize_result(res):
         # Preserve the existing display-only/public-source separation first.
         if (type(res) in {_OutboundUnknownResult, _NotSentResult, _NotDoneResult, _SavedResult,
-                          _NotDeliveredResult}
+                          _NotDeliveredResult, _BrowserResult}
                 or _valid_message_draft(res, tool.name)
                 or isinstance(res, (DisplayOnlyToolResult, PublicSearchToolResult))):
             return res

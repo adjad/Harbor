@@ -46,6 +46,30 @@ def test_a_source_checkout_has_whatsapp_unless_told_not_to(tmp_path):
     assert build_features.decide_whatsapp(service, {"HARBOR_WHATSAPP": " 0 "}) is False
 
 
+def test_the_browser_link_is_off_unless_a_build_asked_for_it(tmp_path):
+    decide = build_features.decide_browser_link
+    service = tmp_path / "checkout" / "service"
+    service.mkdir(parents=True)
+    assert decide(service, {}) is False and decide(service, {"HARBOR_BROWSER_LINK": "1"}) is True
+    assert not any(decide(service, {"HARBOR_BROWSER_LINK": value}) for value in ("", "0", "yes", "true"))
+    on = {"HARBOR_BROWSER_LINK": "1"}                       # ignored by every packaged build
+    for number, (info, wanted) in enumerate([(None, False), ({}, False), ("not json", False), ([], False),
+                                             ({"whatsapp": True}, False), ({"browser_link": "true"}, False),
+                                             ({"browser_link": 1}, False), ({"browser_link": True}, True)]):
+        assert decide(mac_bundle(tmp_path / str(number), info), on) is wanted, info
+
+
+def test_the_browser_link_stays_off_when_deciding_fails(monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("synthetic")
+    monkeypatch.setattr(build_features, "decide_browser_link", broken)
+    build_features.reset_for_tests()
+    try:
+        assert build_features.browser_link_enabled() is False
+    finally:
+        build_features.reset_for_tests()
+
+
 def test_the_source_tree_carries_no_features_file():
     # Only a build writes it. A tracked copy would be packaged as it stands by a build that
     # copies the sources and does not write its own (the Linux package).

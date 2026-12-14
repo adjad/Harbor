@@ -335,6 +335,9 @@ people wrote them, and their text goes to the provider with the rest of the task
 - Before a request leaves the Mac, Harbor replaces email addresses, phone numbers, card-like
   numbers and the names it knows with placeholders. This works by pattern and can miss things. It
   reduces what is sent; it does not guarantee that nothing identifying is sent.
+- **Browser pages (Linux, only in a version with the browser link, and only after you connect a
+  browser):** If you use a cloud model, the text of a browser page you ask about is sent to that
+  provider, after Harbor removes what looks like a password, key or card number.
 - **The provider's terms apply, not ours.** Check its data-use, retention and minimum-age rules.
   Two to know about:
   - **Gemini API on a free (unpaid) key:** outside the European Economic Area, Switzerland and the
