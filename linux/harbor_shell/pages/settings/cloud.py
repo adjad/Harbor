@@ -19,7 +19,7 @@ import uuid
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from ...logic.cloud_words import in_background
+from ...logic.cloud_words import in_background, until_restart
 from . import spec
 from .accounts import KeyringPart, Part, button, confirm, unreachable, waiting
 
@@ -533,7 +533,10 @@ class CloudPart(Part):
         rows: list[Any] = [spec.Row(f"Connected to {self._name()}", f"{self.settings['model_id']}. {use}",
                                     controls=controls)]
         if self.settings["restart_required"] and not self.busy:
-            rows.append(spec.Row("Restart Harbor to finish", "The change starts after a restart.", "warn",
+            # restart_required: Everything as saved isn't what runs. Turned off, it still runs until then.
+            after = until_restart(self._name()) if not self.settings["everything"] else \
+                "The change starts after a restart."
+            rows.append(spec.Row("Restart Harbor to finish", after, "warn",
                                  (button("Restart now", "cloud_restart", style="primary"),)))
         if self.problem and not self.changing:
             rows.append(spec.Note(self.problem, "bad"))
