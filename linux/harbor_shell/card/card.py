@@ -20,6 +20,7 @@ from .state import CardState, Questions, strip
 NOTICE_SECONDS = 6
 KEPT = "resetLeft"
 """The setting that holds what a reset could not delete, until the person has closed that message."""
+RECORDING_HOLD = "card:recording"      # something records and only the card can show it
 BOTTOM_MARGIN = 12
 CALL_ROOM = 44
 """Kept free under the tallest page for the line that leads to a waiting page, so it moves nothing."""
@@ -371,7 +372,7 @@ class Card:
 
     def step_back(self) -> None:
         """Something was opened in another app: this would only cover it."""
-        if self.auto_close and not self.state.pinned:
+        if self.auto_close and not self.state.pinned and not self.state.holding(RECORDING_HOLD):
             GLib.timeout_add(150, lambda: self.close() and False)
 
     def dialog_parent(self) -> Gtk.Window | None:
@@ -576,6 +577,11 @@ class Card:
 
     def set_recording(self, on: bool) -> None:
         self.recording.set_visible(on)
+
+    def keep_open(self, on: bool) -> None:
+        """While something records and no icon can show its sign, the card is the sign: nothing
+        closes it by itself. The person still can, and the service then hears so."""
+        (self.hold if on else self.release)(RECORDING_HOLD)
 
     def ask(self, card: ConfirmCard, done: Callable[[Answer], Any]) -> None:
         """One question at a time. No answer is a no."""
