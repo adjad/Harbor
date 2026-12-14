@@ -28,6 +28,7 @@ from .card import Card  # noqa: E402
 from .clipboard import READ, WRITE, Clipboard  # noqa: E402
 from .notifications import KeyStore, Notifier  # noqa: E402
 from .settings import Settings, state_dir  # noqa: E402
+from .sign import Sign  # noqa: E402
 from .shell import Shell  # noqa: E402
 from .status import Status  # noqa: E402
 from .tray import Tray, TrayItem  # noqa: E402
@@ -66,6 +67,9 @@ class App:
         self.extension: GnomeExtension | None = None
         self._xd: Any = None
         self._tray_hosted = False
+        # Where the recording sign can be seen, told to the service once the card's stream is open.
+        self.sign = Sign(lambda path, body: self.service.api.post(path, body),
+                         lambda on: self.card is not None and self.card.keep_open(on))
         self._counts: dict[str, int] = {}
         self._status = Status()
         self._handled: deque[str] = deque(maxlen=400)
@@ -222,6 +226,7 @@ class App:
         self._share_keys()
         self._one_icon(False)       # until the extension says that its button has the menu
         self._show_status()
+        self.sign.set_tray(self._sign_hosted())
 
     def _one_icon(self, has_menu: bool) -> None:
         """GNOME's own button stands in for the status icon, but only while it can do what the icon can."""
@@ -319,6 +324,16 @@ class App:
 
     def _hosted(self, hosted: bool) -> None:
         self._tray_hosted = hosted
+        self.sign.set_tray(self._sign_hosted())
+
+    def _sign_hosted(self) -> bool:
+        """The recording sign has an icon to show on: the tray icon has a host, or GNOME's own
+        button, which shows the same state, stands in for it."""
+        return self._tray_hosted or bool(self.extension and self.extension.present)
+
+    def _card_shown(self, *_: Any) -> None:
+        window = self.card.window
+        self.sign.set_card(window.get_mapped() and window.get_visible())
 
     def _menu(self) -> list[TrayItem]:
         state = self.service.state()["state"]
@@ -394,6 +409,10 @@ class App:
         on(WRITE, clipboard.event)
         on("was_reset", self._was_reset)
         on("connected", lambda _event: self._learn_abilities())
+        on("connected", lambda _event: self.sign.connected())
+        on("hello", lambda _event: self.sign.hello())
+        for change in ("map", "unmap", "notify::visible"):
+            self.card.window.connect(change, self._card_shown)
         on("capabilities", lambda _event: self._learn_abilities())     # the tools on offer changed
         on("recording", lambda event: self._recording(isinstance(event.get("recording"), dict)))
 
@@ -446,6 +465,7 @@ class App:
     def _service_changed(self, event: dict) -> None:
         self._change_status(download=event.get("download"))
         if event["state"] != "ready":
+            self.sign.down()
             self._recording(False)
         else:
             self.card.start_pages()
@@ -474,6 +494,7 @@ class App:
 
     def _recording(self, on: bool) -> None:
         self.card.set_recording(on)
+        self.sign.set_recording(on)
         self._change_status(recording=on)
 
     def _event(self, event: dict) -> None:

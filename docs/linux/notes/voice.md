@@ -29,10 +29,11 @@
   Going on through a lock is what the Mac app does too. "Shown its sign" means Harbor's window is connected and
   listening for Harbor's events (`/assistant/events`); that doesn't prove the window is on screen. The service can
   also take the window's word for whether its tray icon has somewhere to show and whether the window is open
-  (`POST /voice/sign`), and then stops a question at once, and a meeting after a while, when neither is so. **The
-  window doesn't send that yet**: until it does, a desktop with no tray (GNOME without its extension) is not
-  caught, and the window isn't kept open while a meeting records. What it said is forgotten whenever a window
-  connects or the last one leaves.
+  (`POST /voice/sign`), and then stops a question at once, and a meeting after a while, when neither is so. The
+  window says it once its own event stream is open, after every reconnect, and whenever its tray icon gains or loses a
+  host (GNOME's own button counts as one) or the window is shown or hidden. While something records and there is no
+  icon for the sign, the window doesn't close by itself; you can still close it, and the service then hears that
+  nothing shows the sign. What it said is forgotten whenever a window connects or the last one leaves.
 - **What is stored.** A meeting's transcript and notes, in a private file in Harbor's data folder (the newest 200
   meetings), and your voice choices.
 - **Where the sound goes.** With the speech model downloaded, a spoken question or a meeting's sound stays on this
