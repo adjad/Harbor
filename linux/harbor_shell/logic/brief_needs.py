@@ -20,12 +20,12 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Callable, Protocol
 
 from .day_types import (NEEDS_YOU_ROUTE, DayCalendar, NeedsYouRow, NeedsYouRowAction, local_zone_name)
+from .reset_guard import may_write, replace_privately
 
 
 # ---- UserHours (what Later reads) --------------------------------------------------------------------
@@ -238,9 +238,10 @@ class NeedsYouSnoozeStore:
         return NeedsYouSnoozeStore(load=load, save=save)
 
     @staticmethod
-    def file(path: str | os.PathLike[str]) -> NeedsYouSnoozeStore:
+    def file(path: str | os.PathLike[str], keep: Callable[[], bool]) -> NeedsYouSnoozeStore:
         """A JSON file at `path` (the caller chooses where). A missing or unreadable file is no snoozes; an
-        empty set removes the file."""
+        empty set removes the file. While `keep()` is anything but True, an error included, nothing is
+        written or removed. No default: every caller says."""
         target = os.fspath(path)
 
         def load() -> dict[str, float]:
@@ -256,22 +257,14 @@ class NeedsYouSnoozeStore:
                     and math.isfinite(v)}
 
         def save(snoozed: dict[str, float]) -> None:
+            if not may_write(keep):
+                return
             try:
                 if not snoozed:
                     if os.path.exists(target):
                         os.remove(target)
                     return
-                folder = os.path.dirname(target) or "."
-                os.makedirs(folder, exist_ok=True)
-                fd, temp = tempfile.mkstemp(dir=folder, prefix=".snooze-")
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as f:
-                        json.dump(snoozed, f, sort_keys=True)
-                    os.replace(temp, target)
-                except BaseException:
-                    if os.path.exists(temp):
-                        os.remove(temp)
-                    raise
+                replace_privately(target, json.dumps(snoozed, sort_keys=True).encode("utf-8"))
             except OSError:
                 # A snooze that can't be kept still hides the row until the app closes.
                 pass

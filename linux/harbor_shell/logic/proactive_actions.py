@@ -474,6 +474,8 @@ class ProactiveActions:
         self.open_row: str | None = None
         self.reply_models: dict[str, BriefReplyModel] = {}
         self._reply_keys: dict[str, str] = {}
+        # The email each reply answers, to show it by once the list has dropped it.
+        self._reply_threads: dict[str, ProactiveThread] = {}
         # Threads answered from the Brief with a send the service verified (BriefReplied.key).
         self.replied_threads: set[str] = set()
 
@@ -502,7 +504,20 @@ class ProactiveActions:
                                on_sent=lambda: self.mark_replied(thread), changed=self._changed)
         self.reply_models[thread.id] = made
         self._reply_keys[thread.id] = BriefReplied.key(thread.id, thread.received_ts)
+        self._reply_threads[thread.id] = thread
         return made
+
+    def _forget_reply(self, id: str) -> None:
+        del self.reply_models[id]
+        self._reply_keys.pop(id, None)
+        self._reply_threads.pop(id, None)
+
+    def unfinished_replies(self, listed: list[ProactiveThread]) -> list[ProactiveThread]:
+        """The emails `listed` leaves out that still have a reply open or half written. They stay in sight, so
+        what was typed is neither lost nor out of reach."""
+        there = {t.id for t in listed}
+        return [t for id, t in self._reply_threads.items() if id not in there
+                and (id == self.replying or self.reply_models[id].holds_panel_open)]
 
     def close_reply(self, id: str) -> None:
         """Cancel, Done or Close reply. The reply is forgotten unless its send is still out or ended
@@ -512,8 +527,7 @@ class ProactiveActions:
             self.replying = None
         kept = self.reply_models.get(id)
         if kept is not None and kept.phase not in (ReplyPhase.SENDING, ReplyPhase.UNKNOWN):
-            del self.reply_models[id]
-            self._reply_keys.pop(id, None)
+            self._forget_reply(id)
 
     def open_reply(self, id: str) -> None:
         """Reply on an email's own card: no row opens for it, so the card counts as the open row."""
@@ -540,19 +554,20 @@ class ProactiveActions:
         return model is not None and model.holds_panel_open
 
     def prune_replies(self, keeping: set[str], answered: set[str] | None = None) -> None:
-        """Forget replies to threads the Brief no longer lists. A send still out is kept; an unconfirmed
-        send is kept while its thread is listed, until the thread has a newer message."""
-        if self.replying is not None and self.replying not in keeping:
-            self.replying = None
+        """Forget replies to threads the Brief no longer lists. One being drafted, half written or still being
+        sent is kept whatever the list says, and so is the open one, until the person closes it and has read how
+        it ended; an unconfirmed send is kept while its thread is listed, until the thread has a newer
+        message."""
         for id, kept in list(self.reply_models.items()):
-            if kept.phase is ReplyPhase.SENDING:
+            if kept.holds_panel_open or (id == self.replying and id not in keeping):
                 continue
             superseded = (kept.phase is ReplyPhase.UNKNOWN and answered is not None
                           and id in self._reply_keys and self._reply_keys[id] not in answered)
             if id in keeping and not superseded:
                 continue
-            del self.reply_models[id]
-            self._reply_keys.pop(id, None)
+            self._forget_reply(id)
+        if self.replying is not None and self.replying not in keeping and self.replying not in self.reply_models:
+            self.replying = None
         self.replied_threads = BriefReplied.kept(self.replied_threads, keeping, answered)
 
     # -- What a card shows
@@ -1444,7 +1459,7 @@ def app_name(thread: ProactiveThread, owner_id: str) -> str:
     """Where a thread opens: "Messages" for a text, "Gmail" for a linked Google account, else "Mail"."""
     if thread.source == "messages":
         return "Messages"
-    return "Gmail" if is_linked_gmail(thread.account, owner_id) else "Mail"
+    return "Gmail" if not thread.not_google and is_linked_gmail(thread.account, owner_id) else "Mail"
 
 
 def open_label(thread: ProactiveThread, owner_id: str) -> str:
@@ -1462,7 +1477,7 @@ def open_source(thread: ProactiveThread, owner_id: str) -> OpenTarget:
     """What opening a thread's source does: the texts, a Gmail page for a linked account, or the mail."""
     if thread.source == "messages":
         return OpenTarget("messages")
-    if is_linked_gmail(thread.account, owner_id):
+    if not thread.not_google and is_linked_gmail(thread.account, owner_id):
         return OpenTarget("url", "https://mail.google.com/mail/u/?authuser=" + quote(thread.account, safe="!$&'()*+,;=:@/?"))
     return OpenTarget("mail")
 

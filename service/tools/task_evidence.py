@@ -165,6 +165,7 @@ def _native_source(source: str, *, now: float, start: float, end: float, query: 
     attestation. Fresh, covered rows are candidates, never verified absence.
     """
     from service.tools.assistant_tools import assistant_store
+    from service.proactive.wording import said
     from service.tools.everyday import _native_receipt_current
     with assistant_store.transaction(write=False) as db:
         found = db.execute("SELECT payload FROM today_source_sync WHERE source=?", (source,)).fetchone()
@@ -209,7 +210,7 @@ def _native_source(source: str, *, now: float, start: float, end: float, query: 
         if row["source"] == "manual" and row["when_ts"] < now - 14 * 86400:
             withheld += 1
             continue
-        row["source_status"] = ("Harbor-only; Apple copy/status unverified" if row["source"] == "manual"
+        row["source_status"] = (said("Harbor-only; Apple copy/status unverified") if row["source"] == "manual"
                                 else "cached native candidate; completeness unverified")
         row["temporal_state"] = ("possible_overlap_unknown_end" if source == "calendar" and
             row["when_ts"] < start and row["end_ts"] is None else

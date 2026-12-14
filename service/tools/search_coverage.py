@@ -32,6 +32,7 @@ this codebase.
 """
 from __future__ import annotations
 
+from service import hostplatform
 from service.tools.registry import register
 
 _COVERAGE = {
@@ -68,6 +69,22 @@ _COVERAGE = {
         "browser — page title, URL, and visit time only, never page content."
     ),
 }
+
+# The tool that reads each source: on Linux a source no account or switch gives yet is
+# answered with what it needs, not with a range.
+_READS = {"email": "summarize_emails", "messages": "view_messages", "calendar": "get_past_events",
+          "notes": "search_notes", "browser": "search_browser_history"}
+_NAMES = {"email": "Email", "messages": "Texts", "calendar": "Your calendar", "notes": "Notes",
+          "browser": "Browser history"}
+
+
+def _reach(source: str) -> str:
+    if hostplatform.IS_LINUX:
+        from service.linux import capabilities
+        if why := capabilities.reason(_READS[source]):
+            return f"{_NAMES[source]}: {why}"
+    from service.proactive.wording import said
+    return said(_COVERAGE[source])
 
 
 @register(
@@ -111,8 +128,8 @@ def search_coverage(source: str = "") -> str:
         return (f"(error: unknown source {key!r}. Use one of: "
                 f"{', '.join(_COVERAGE)}, or omit for all.)")
     if key:
-        return _COVERAGE[key]
-    return "\n\n".join([*_COVERAGE.values(), *_chat_coverage()])
+        return _reach(key)
+    return "\n\n".join([*map(_reach, _COVERAGE), *_chat_coverage()])
 
 
 def _chat_coverage() -> list[str]:

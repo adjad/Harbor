@@ -725,6 +725,7 @@ def test_pruning_keeps_a_send_still_out_and_an_unconfirmed_one_until_a_newer_mes
     b.send()
     w.api.answer(4, 0, None)
     assert a.phase is ReplyPhase.SENDING and b.phase is ReplyPhase.UNKNOWN
+    w.actions.reply_models["thread:c"].text = ""              # nothing written, and not open
     w.actions.prune_replies(keeping=set())
     assert set(w.actions.reply_models) == {"thread:a"}
     w.actions.reply_models["thread:b"] = b
@@ -733,6 +734,48 @@ def test_pruning_keeps_a_send_still_out_and_an_unconfirmed_one_until_a_newer_mes
     assert "thread:b" in w.actions.reply_models
     w.actions.prune_replies(keeping={"thread:a", "thread:b"}, answered={pm.BriefReplied.key("thread:b", 99)})
     assert "thread:b" not in w.actions.reply_models and "thread:a" in w.actions.reply_models
+
+
+def test_a_half_written_reply_outlives_its_emails_place_on_the_list() -> None:
+    w = make()
+    model = drafted(w)
+    model.text = "Typed so far."
+    w.actions.prune_replies(keeping=set(), answered=set())
+    assert w.actions.reply_models["thread:a"] is model and model.text == "Typed so far."
+    assert [t.id for t in w.actions.unfinished_replies([])] == ["thread:a"]
+    assert w.actions.unfinished_replies(w.actions.unfinished_replies([])) == []
+    model.send()
+    assert w.api.calls[1][2] == {"envelope": "opaque-ENV/ü==", "body": "Typed so far."}
+    w.api.answer(1, 200, {"ok": True, "status": "sent"})
+    w.actions.prune_replies(keeping=set(), answered=set())
+    assert not w.actions.reply_models and not w.actions.unfinished_replies([]), "sent and not open: nothing left to keep"
+
+
+def test_an_open_reply_stays_after_its_email_left_until_it_is_closed() -> None:
+    for text, answer, phase in (("", None, ReplyPhase.READY), ("Yes.", {"ok": True, "status": "sent"}, ReplyPhase.SENT),
+                                ("Yes.", {"status": "weird"}, ReplyPhase.UNKNOWN),
+                                ("Yes.", {"status": "refused", "error": "envelope_expired"}, ReplyPhase.READY)):
+        w = make()
+        model = drafted(w)
+        w.actions.open_reply("thread:a")
+        model.text = text
+        if answer is not None:
+            model.send()
+            w.api.answer(1, 200, answer)
+        assert model.phase is phase and not model.holds_panel_open
+        w.actions.prune_replies(keeping=set(), answered=set())
+        assert w.actions.replying == "thread:a" and w.actions.reply_models["thread:a"] is model, answer
+        assert [t.id for t in w.actions.unfinished_replies([])] == ["thread:a"]
+        w.actions.close_reply("thread:a")
+        w.actions.prune_replies(keeping=set(), answered=set())
+        assert not w.actions.reply_models and not w.actions.unfinished_replies([]), answer
+
+
+def test_an_open_row_without_a_reply_closes_when_its_email_leaves() -> None:
+    w = make()
+    w.actions.replying = "thread:gone"
+    w.actions.prune_replies(keeping=set())
+    assert w.actions.replying is None
 
 
 def test_showing_another_page_closes_the_reply_but_keeps_its_text() -> None:
@@ -765,3 +808,11 @@ def test_draft_and_fire_state_fall_back_to_the_card() -> None:
     assert w.actions.draft(card) == "Mine"
     assert w.actions.fire_state(card) is None
     assert w.actions.draft(ProactiveCard(id="z")) == ""
+
+
+def test_a_mailbox_that_is_not_googles_never_offers_gmail():
+    state = pm.ProactiveState.from_value({"state": "ready", "mail_elsewhere": ["Ada@Mail.example"], "threads": [
+        {"id": "a", "source": "mail", "account": "ada@mail.example"}, {"id": "b", "source": "mail", "account": "ada@gmail.com"}]})
+    other, google = state.threads
+    assert pa.open_label(other, "me") == "Open your mail ↗" and pa.open_source(other, "me") == pa.OpenTarget("mail")
+    assert pa.open_label(google, "me") == "Open Gmail ↗" and pa.open_source(google, "me").kind == "url"

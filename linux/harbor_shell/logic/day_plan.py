@@ -28,6 +28,7 @@ from .day_sources import HarborClock, SourceAccess, UncheckedMail
 from .day_study import (DecodeError, SchoolReview, SchoolSlides, StudyBlock, StudyDaySummary)
 from .day_types import DayCalendarState, DayNeedInput, DayTitle
 from .proactive_models import ProactiveState
+from .reset_guard import may_write, replace_privately
 
 
 # ---- reading JSON the way Swift's Decodable does ----------------------------------------------------
@@ -956,19 +957,21 @@ class DayPlanDiskCache:
     # Why the last write kept nothing; None after one that kept the plan.
     _last_failure: ClassVar[Optional[str]] = None
 
-    def __init__(self, folder: str | os.PathLike[str]) -> None:
-        self.folder = os.fspath(folder)
+    def __init__(self, folder: str | os.PathLike[str], keep: Callable[[], bool]) -> None:
+        """While `keep()` is anything but True nothing is written: the page's `not ended(ctx)`, so a plan
+        that arrives after a reset never goes back into the erased home. No default: every caller says."""
+        self.folder, self._keep = os.fspath(folder), keep
 
     @property
     def url(self) -> str:
         return os.path.join(self.folder, self.file_name)
 
     @staticmethod
-    def app(environ: Optional[dict[str, str]] = None) -> DayPlanDiskCache:
+    def app(keep: Callable[[], bool], environ: Optional[dict[str, str]] = None) -> DayPlanDiskCache:
         """Harbor's home (HARBOR_HOME, else ~/.moe), as the service and the ledgers use it."""
         env = os.environ if environ is None else environ
         home = env.get("HARBOR_HOME") or os.path.join(os.path.expanduser("~"), ".moe")
-        return DayPlanDiskCache(home)
+        return DayPlanDiskCache(home, keep)
 
     def load(self, day: str, zone: str) -> Optional[TodayPlan]:
         """The kept plan when it is for `day` in `zone`; None otherwise, or when it is missing, too
@@ -988,31 +991,17 @@ class DayPlanDiskCache:
         """Keeps `data` (a plan reply that decoded) in place of the last one. Never creates Harbor's
         home; a failed write keeps nothing and says why (`last_failure_reason`). Written to a private
         temporary file and renamed over the last one, so a reader sees one whole plan or the other."""
+        if not may_write(self._keep):
+            return self._failed("not kept: Harbor was reset")
         raw = data.encode("utf-8") if isinstance(data, str) else data
         if len(raw) > self.max_bytes:
             return self._failed(f"not kept: a {len(raw)}-byte reply is over {self.max_bytes} bytes")
         if not os.path.isdir(self.folder):
             return self._failed(f"not kept: its folder {os.path.basename(self.folder)} is missing")
-        temporary = os.path.join(self.folder, "." + self.file_name + ".tmp")
         try:
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            replace_privately(self.url, raw)
         except OSError as error:
-            return self._failed(f"not kept: cannot create {os.path.basename(temporary)} ({os.strerror(error.errno or 0)})")
-        try:
-            os.fchmod(fd, 0o600)
-            view = memoryview(raw)
-            while view:
-                view = view[os.write(fd, view):]
-        except OSError as error:
-            os.close(fd)
-            self._remove(temporary)
-            return self._failed(f"not kept: cannot create {os.path.basename(temporary)} ({os.strerror(error.errno or 0)})")
-        os.close(fd)
-        try:
-            os.rename(temporary, self.url)
-        except OSError as error:
-            self._remove(temporary)
-            return self._failed(f"not kept: rename to {self.file_name} failed ({os.strerror(error.errno or 0)})")
+            return self._failed(f"not kept: cannot create {self.file_name} ({os.strerror(error.errno or 0)})")
         DayPlanDiskCache._last_failure = None
 
     @staticmethod

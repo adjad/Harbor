@@ -16,6 +16,9 @@ import math
 from service import hostplatform
 
 
+BATTERY_FACTOR = 3
+
+
 def _has_app() -> bool:
     from service.assistant.hub import hub
     return bool(hub.has_subscribers)
@@ -30,16 +33,42 @@ def can_write(kind: str) -> bool:
     """Whether an action of this kind (its event name) can be carried out now."""
     if hostplatform.IS_LINUX:
         from service.linux import executors
-        return executors.available(kind)
+        from service.assistant.hub import hub
+        # Registered and able to work now; an add can still fail, and is handled where it does.
+        return bool(executors.ready(hub, kind))
     return _has_app()
 
 
+NO_CALENDAR_TO_CHANGE = ("No calendar that Harbor can change is connected, so your calendar wasn't changed. Connect "
+                         "one, or allow calendar changes, in Settings.")
+NOT_READY = "Harbor can do that on this computer, but not right now, so nothing was done."
+
+
 def cannot_write_reason(kind: str) -> str:
-    """Why `can_write` said no, as a sentence for the person."""
+    """Why `can_write` said no, as a sentence for the person. On Linux: nothing that carries `kind`
+    out, or one that is there but said it can't work now (executors.ready). Of the kinds Harbor
+    writes by itself, only calendar changes say that, when no calendar it can change is connected
+    (service/linux/features/calendar.can_change); the sentence fits adding, moving and cancelling."""
     if not hostplatform.IS_LINUX:
         return "The Harbor app isn't connected"
     from service.linux import executors
-    return executors.NOTHING_SET_UP
+    if not executors.available(kind):
+        return executors.NOTHING_SET_UP
+    calendar = ("create_calendar_event", "move_calendar_event", "cancel_calendar_event", "delete_calendar_event")
+    return NO_CALENDAR_TO_CHANGE if kind in calendar else NOT_READY
+
+
+def between_cycles(seconds: float) -> float:
+    """How long to wait before the next automatic cycle: `seconds`, and three times as long on a Linux
+    computer running on its battery. The day's builds keep their times."""
+    if not hostplatform.IS_LINUX:
+        return seconds
+    try:
+        from service.linux import signals
+        plugged_in = signals.power()[0]
+    except Exception:  # noqa: BLE001 - no reading counts as plugged in
+        return seconds
+    return seconds if plugged_in else seconds * BATTERY_FACTOR
 
 
 def _finite(value) -> float | None:
