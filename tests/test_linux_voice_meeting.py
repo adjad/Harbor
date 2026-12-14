@@ -932,18 +932,21 @@ def test_the_mac_too_slow_words_name_the_mac(monkeypatch):
 
 
 def test_a_meeting_ends_when_the_card_says_its_sign_cant_be_drawn(monkeypatch, notes):
-    """No tray icon host and the card closed: as when nothing shows the sign."""
+    """No tray icon host and the card closed, for SIGHT_S: as when nothing shows the sign.
+    The sign's clock is a stand-in, moved on by hand."""
     Microphone.frames = [LOUD] * 20000
+    clock = type("Clock", (), {"now": 1000.0, "monotonic": lambda self: self.now,
+                               "time": staticmethod(time.time)})()
+    monkeypatch.setattr(sign, "time", clock)
     monkeypatch.setattr(sign, "can_show", SIGN_CAN_SHOW)
     real = sign._hub()
 
-    class Hub:                      # a window listening, or none; everything else is the real hub's
+    class Hub:                      # a window listening; everything else is the real hub's
         has_subscribers = True
 
         def __getattr__(self, name):
             return getattr(real, name)
     monkeypatch.setattr(sign, "_hub", Hub)
-    monkeypatch.setattr(sign, "SIGHT_S", 0.2)
 
     async def work():
         sign.report(True, False)
@@ -951,6 +954,10 @@ def test_a_meeting_ends_when_the_card_says_its_sign_cant_be_drawn(monkeypatch, n
         session = meeting._now
         await until(lambda: session.seconds > 0.5)
         sign.report(False, False)
+        clock.now += sign.SIGHT_S / 2
+        await asyncio.sleep(0.05)
+        assert session.state == "recording"                 # not yet: a while first
+        clock.now += sign.SIGHT_S
         await session.task
         return meeting.status(), await meetings.get(session.id)
     status, kept = run(work())

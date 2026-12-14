@@ -3,7 +3,9 @@
 Harbor never records without showing it. A recording starts only while something that can
 draw the sign is connected to /assistant/events and, once the card has said where the sign can
 be drawn (POST /voice/sign: its tray icon has a host, or the card is open), while one of those is
-so. A meeting ends when neither has been so for SIGHT_S (service/linux/voice/meeting.py checks).
+so. That report holds only for the connections it was made on: when one connects or the last
+leaves, it is forgotten until the card says again. A question stops when the card says neither;
+a meeting ends when neither has been so for SIGHT_S (service/linux/voice/meeting.py checks).
 
 One thing records at a time. It claims the microphone before its first await and shows the sign
 before it opens it, so nothing else can record, speak or take the sign down meanwhile.
@@ -22,6 +24,7 @@ speaking: dict | None = None
 shown = False                   # something that draws the sign was connected during this recording
 _seen_at = 0.0
 reported: dict | None = None    # the card's last {"tray", "card"}; None until it says
+_reported_with: frozenset = frozenset()     # who was connected to /assistant/events when it said
 
 
 def _hub():
@@ -30,18 +33,40 @@ def _hub():
     return hub
 
 
+def _connected() -> frozenset:
+    # The hub keeps no record of who connects and leaves; its subscriber queues are who is
+    # connected now. Read only, never changed.
+    return frozenset(getattr(_hub(), "_subs", ()))
+
+
+def _report() -> dict | None:
+    """The card's report, while the connections it was made on are the ones still here."""
+    global reported
+    if reported is not None and _connected() != _reported_with:
+        reported = None             # a window came or the last went: what it said no longer holds
+    return reported
+
+
 def can_show() -> bool:
     """Something that draws the sign is connected now and, if the card has said, it can be
     drawn: the tray icon has a host or the card is open."""
     if not _hub().has_subscribers:
         return False
-    return reported is None or bool(reported.get("tray") or reported.get("card"))
+    said = _report()
+    return said is None or bool(said["tray"] or said["card"])
+
+
+def said_unseen() -> bool:
+    """The card has said the sign can be drawn nowhere: stop a question at once."""
+    said = _report()
+    return said is not None and not (said["tray"] or said["card"])
 
 
 def report(tray: bool, card: bool) -> None:
-    """The card says whether its tray icon has a host, and whether it is open."""
-    global reported
-    reported = {"tray": bool(tray), "card": bool(card)}
+    """The card says whether its tray icon has a host, and whether it is open. Sent after it
+    connects to /assistant/events, and when either changes."""
+    global reported, _reported_with
+    reported, _reported_with = {"tray": bool(tray), "card": bool(card)}, _connected()
 
 
 def out_of_sight(now: float | None = None) -> bool:

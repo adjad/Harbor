@@ -368,6 +368,40 @@ def test_a_model_in_a_folder_the_sandbox_refuses_is_never_started(monkeypatch, t
     assert not started and not made.loaded and not made.bare
 
 
+@pytest.fixture
+def jailed(monkeypatch, tmp_path):
+    """Linux with a working sandbox and an invented home; the home folder."""
+    from service import hostplatform
+    from service.linux import sandbox
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(sandbox, "_found", sandbox.Form("landlock", "/usr/bin/bwrap", True, False))
+    return home
+
+
+def test_a_link_that_leads_into_home_is_refused(jailed, tmp_path):
+    """The folder is judged where it really is, not where the link says."""
+    link = tmp_path / "models-elsewhere"
+    link.symlink_to(jailed, target_is_directory=True)
+    with pytest.raises(engine.VoiceFailed) as refused:
+        engine._launch([sys.executable, "-I", "-B", "-c", "pass"], {"kind": "kokoro", "model": str(link / "model.onnx")})
+    assert str(refused.value) == engine.REFUSED
+
+
+def test_a_model_in_an_ordinary_folder_runs_in_the_sandbox(jailed):
+    """The other side of the rule: a models folder of another program's is given, read only."""
+    folder = jailed / ".local" / "share" / "other" / "models"
+    folder.mkdir(parents=True)
+    command, given, bare = engine._launch([sys.executable, "-I", "-B", "-c", "pass"],
+                                          {"kind": "kokoro", "model": str(folder / "model.onnx")})
+    policy = _order(command)["policy"]
+    assert not bare and given == command.given and os.path.realpath(folder) in policy["give"]
+    assert policy["write"] == [] and policy["net"] == "none"
+
+
 def test_checking_the_sandbox_never_holds_up_the_service(no_sandbox):
     """The check runs in a thread: everything else on the event loop goes on meanwhile."""
     made = _started("hearing")

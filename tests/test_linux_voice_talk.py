@@ -980,3 +980,41 @@ def test_the_card_says_where_the_sign_is_and_then_nothing_records_unseen(client,
                                   {"tray": "yes", "card": False}, {"tray": 1, "card": 0}])
 def test_the_card_must_say_both_plainly(client, body):
     assert client.post("/voice/sign", json=body).status_code == 422 and sign.reported is None
+
+
+def test_what_the_card_said_is_forgotten_when_a_window_comes_or_the_last_goes(monkeypatch):
+    """Card A had a tray and said so, then quit. Card B, with no tray, connects: until B says,
+    A's word counts for nothing."""
+    from service.assistant.hub import Hub
+    fresh = Hub(store=object())
+    monkeypatch.setattr(sign, "can_show", SIGN_CAN_SHOW)
+    monkeypatch.setattr(sign, "_hub", lambda: fresh)
+    a = fresh.subscribe()
+    sign.report(True, False)
+    assert sign.reported == {"tray": True, "card": False} and sign.can_show()
+    fresh.unsubscribe(a)
+    b = fresh.subscribe()
+    assert sign._report() is None and sign.reported is None             # A's claim is gone
+    sign.report(False, False)
+    assert not sign.can_show() and sign.said_unseen()                   # B's own word
+    other = fresh.subscribe()                                           # another window comes
+    assert sign._report() is None and not sign.said_unseen()
+    sign.report(False, True)
+    fresh.unsubscribe(b)
+    fresh.unsubscribe(other)                                            # the last one goes
+    assert sign._report() is None and not sign.can_show()
+
+
+def test_a_question_stops_when_the_card_says_its_sign_cant_be_drawn(computer):
+    """At once, and what was heard is thrown away, as when the screen locks."""
+    Microphone.frames = [LOUD] * 3000
+
+    async def work():
+        asking = asyncio.create_task(all_events())
+        await until(lambda: sign.recording)
+        sign.report(False, False)
+        return await asking
+    events = run(work())
+    assert events[-1] == {"type": "error", "detail": sign.NOT_SHOWN, "fix": ""}
+    assert not any(e["type"] == "done" for e in events)
+    assert Microphone.open_now == 0 and sign.recording is None and not sign.claimed
