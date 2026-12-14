@@ -1,8 +1,9 @@
 """What Harbor is recording or saying now, told to every window, card and tray icon.
 
 Harbor never records without showing it. A recording starts only while something that can
-draw the sign is connected to /assistant/events, and a meeting ends when nothing has been
-for SIGHT_S (service/linux/voice/meeting.py checks).
+draw the sign is connected to /assistant/events and, once the card has said where the sign can
+be drawn (POST /voice/sign: its tray icon has a host, or the card is open), while one of those is
+so. A meeting ends when neither has been so for SIGHT_S (service/linux/voice/meeting.py checks).
 
 One thing records at a time. It claims the microphone before its first await and shows the sign
 before it opens it, so nothing else can record, speak or take the sign down meanwhile.
@@ -20,6 +21,7 @@ recording: dict | None = None
 speaking: dict | None = None
 shown = False                   # something that draws the sign was connected during this recording
 _seen_at = 0.0
+reported: dict | None = None    # the card's last {"tray", "card"}; None until it says
 
 
 def _hub():
@@ -29,8 +31,17 @@ def _hub():
 
 
 def can_show() -> bool:
-    """Something that draws the sign is connected now."""
-    return _hub().has_subscribers
+    """Something that draws the sign is connected now and, if the card has said, it can be
+    drawn: the tray icon has a host or the card is open."""
+    if not _hub().has_subscribers:
+        return False
+    return reported is None or bool(reported.get("tray") or reported.get("card"))
+
+
+def report(tray: bool, card: bool) -> None:
+    """The card says whether its tray icon has a host, and whether it is open."""
+    global reported
+    reported = {"tray": bool(tray), "card": bool(card)}
 
 
 def out_of_sight(now: float | None = None) -> bool:

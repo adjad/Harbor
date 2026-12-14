@@ -25,6 +25,8 @@ from service import harbor_reset, hostplatform, voice
 from service.assistant.hub import hub
 from service.linux.voice import api, audio, capture, engine, hearing, listening, lock, models, prefs, sign, speaking, tool
 
+SIGN_CAN_SHOW = sign.can_show          # the real check, before any test stands in for it
+
 LOUD = b"".join(struct.pack("<h", int(9000 * math.sin(i / 5))) for i in range(320))
 QUIET = bytes(640)
 STANDIN = f"""
@@ -96,6 +98,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "ears", engine.Engine("hearing", command=command))
     monkeypatch.setattr(engine, "mouth", engine.Engine("speaking", command=command))
     monkeypatch.setattr(sign, "can_show", lambda: True)
+    monkeypatch.setattr(sign, "reported", None)
     monkeypatch.setattr(Microphone, "frames", [])
     monkeypatch.setattr(Microphone, "system_frames", [])
     monkeypatch.setattr(Microphone, "fail", None)
@@ -843,7 +846,7 @@ def test_listening_over_http(client):
 
 
 @pytest.mark.parametrize("path", ["/voice/listen", "/voice/listen/stop", "/voice/warm", "/voice/speak",
-                                  "/voice/speak/stop", "/voice/settings", "/voice/sample"])
+                                  "/voice/speak/stop", "/voice/settings", "/voice/sample", "/voice/sign"])
 def test_a_web_page_can_use_none_of_it(client, path):
     assert client.post(path, json={}, headers={"Origin": "https://example.invalid"}).status_code == 403
     assert client.post(path, content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
@@ -851,7 +854,8 @@ def test_a_web_page_can_use_none_of_it(client, path):
 
 
 CARD_ONLY = {"/voice/listen": {}, "/voice/speak": {"text": "Private words.", "force": True},
-             "/voice/settings": {"voice": "kokoro-emma"}, "/voice/sample": {"voice": "system"}}
+             "/voice/settings": {"voice": "kokoro-emma"}, "/voice/sample": {"voice": "system"},
+             "/voice/sign": {"tray": False, "card": False}}
 
 
 @pytest.mark.parametrize("check", ["unproven", "fails"])
@@ -870,12 +874,13 @@ def test_only_the_card_may_open_the_microphone_make_sound_or_change_a_choice(cli
         refused = client.post(path, json=body)
         assert refused.status_code == 403 and refused.json()["detail"] == api.NOT_THE_CARD, path
     assert not opened and not computer.played.exists() and not sign.claimed and prefs.load() == before
+    assert sign.reported is None
     assert client.post("/voice/speak/stop", json={}).status_code == 200        # making it quiet needs no proof
     assert client.get("/voice/state").status_code == 200
 
 # Every route of this part that changes something.
 CHANGES = ["/voice/listen", "/voice/listen/stop", "/voice/sample",
-           "/voice/settings", "/voice/speak", "/voice/speak/stop", "/voice/warm"]
+           "/voice/settings", "/voice/sign", "/voice/speak", "/voice/speak/stop", "/voice/warm"]
 
 
 def test_another_program_or_account_can_use_none_of_it(monkeypatch):
@@ -933,3 +938,45 @@ def test_the_list_of_what_is_wrong_is_never_about_a_mac(monkeypatch):
         assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text in rows)
         assert not any(word in text for _, _, text in rows for word in ("Mac", "notch", "System Settings"))
     assert voice_feature.tools() == {"text_to_speech": speaking.NO_VOICE}
+
+
+# --- where the card says the sign can be drawn ----------------------------------------------
+
+def _connected(monkeypatch, connected=True):
+    """The real check, with a window (or none) listening on /assistant/events."""
+    monkeypatch.setattr(sign, "can_show", SIGN_CAN_SHOW)
+    real = sign._hub()
+
+    class Hub:                      # a window listening, or none; everything else is the real hub's
+        has_subscribers = connected
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    monkeypatch.setattr(sign, "_hub", Hub)
+
+
+def test_the_sign_counts_only_where_the_card_says_it_can_be_drawn(monkeypatch):
+    _connected(monkeypatch)
+    assert sign.can_show()                                  # nothing said yet: as before
+    for tray, card, shown in ((False, False, False), (True, False, True), (False, True, True), (True, True, True)):
+        sign.report(tray, card)
+        assert sign.can_show() is shown, (tray, card)
+    _connected(monkeypatch, connected=False)
+    assert not sign.can_show()                              # and never without a window listening
+
+
+def test_the_card_says_where_the_sign_is_and_then_nothing_records_unseen(client, monkeypatch):
+    _connected(monkeypatch)
+    assert client.post("/voice/sign", json={"tray": False, "card": False}).json() == {}
+    assert sign.reported == {"tray": False, "card": False}
+    opened = []
+    monkeypatch.setattr(capture, "Recorder", lambda *_, **__: opened.append(1))
+    events = [json.loads(line[6:]) for line in client.post("/voice/listen", json={}).text.split("\n\n") if line]
+    assert events == [{"type": "error", "detail": sign.NOT_SHOWN, "fix": ""}] and not opened
+    assert client.post("/voice/sign", json={"tray": True, "card": False}).json() == {} and sign.can_show()
+
+
+@pytest.mark.parametrize("body", [{}, {"tray": True}, {"tray": True, "card": False, "more": 1},
+                                  {"tray": "yes", "card": False}, {"tray": 1, "card": 0}])
+def test_the_card_must_say_both_plainly(client, body):
+    assert client.post("/voice/sign", json=body).status_code == 422 and sign.reported is None
