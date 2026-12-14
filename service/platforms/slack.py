@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 from service.platforms import credentials, selection
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, CredentialField,
-                                    Discovery, PlatformAdapter, SendResult, Setup)
+                                    Discovery, PlatformAdapter, SendResult, Setup, words)
 from service.platforms.names import clean_name, describe_channel
 from service.platforms.names import register as register_names
 from service.platforms.slack_api import (AUTH_ERRORS, DispatchUnknown, NotDispatched,
@@ -1059,10 +1059,10 @@ class SlackAdapter(PlatformAdapter):
             listed = ", ".join(sorted(c.label for c in exact)[:4])
             return f"More than one Slack chat you picked matches {to!r} ({listed}). Which one?"
         if any(wanted in names(c) for c in known):
-            return (f"{to!r} isn't one of the Slack chats you picked for Harbor. Pick it in "
-                    "Settings › Apps first.")
-        return (f"I can only send to Slack chats you picked in Settings › Apps, and none "
-                f"matches {to!r}.")
+            return (f"{to!r} isn't one of the Slack chats you picked for Harbor. "
+                    + words("Pick it in Settings › Apps first."))
+        return (words("I can only send to Slack chats you picked in Settings › Apps, and none ")
+                + f"matches {to!r}.")
 
     def describe_target(self, target_id: str) -> str:
         """"Slack channel #general in Example Team", "Slack direct message with

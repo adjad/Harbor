@@ -9,6 +9,7 @@ lines of its log are printed too.
 from __future__ import annotations
 
 import argparse
+import getpass
 import importlib.util
 import json
 import os
@@ -21,7 +22,7 @@ from typing import Callable
 from . import fetch, paths
 from .card import ctl
 from .client import EXIT_START_FAILED, Client, TurnState
-from .launcher import LaunchError, Launcher, settings_from_layout
+from .launcher import LaunchError, Launcher, VaultLocked, settings_from_layout
 from .lock import LockError
 
 # Shared libraries llama-server loads from the system (read from its ELF NEEDED list).
@@ -116,9 +117,47 @@ def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
             raise ModelMissing(asset.size / 1e9)
         ensure_model(layout, environ, say, dest=dest)
     # A terminal has no window to ask the vault's question in: it keeps waiting (VAULT_WAITING).
-    launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
-    launcher.start()
-    return launcher
+    # A locked vault is asked about here, in the terminal: UNLOCK_TRIES times, each one tried.
+    unlock, tries = None, 0
+    try:
+        while True:
+            launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
+            try:
+                launcher.start(**({} if unlock is None else {"unlock": unlock}))
+                return launcher
+            except VaultLocked as locked:
+                unlock = None
+                if tries == UNLOCK_TRIES:
+                    raise LaunchError(TOO_MANY_TRIES) from None
+                unlock = _typed_unlock(locked, say)
+                if unlock is None:
+                    raise
+                tries += 1
+    finally:
+        unlock = None
+
+
+UNLOCK_TRIES = 3
+TOO_MANY_TRIES = "Harbor's vault is still locked. Start Harbor again to try once more."
+_ASK = {"passphrase": "Your password file's passphrase: ", "recovery": "Harbor's recovery key: "}
+
+
+def _typed_unlock(locked: VaultLocked, say=_err) -> tuple | None:
+    """In a terminal, ask for what the vault needs without showing it as it is typed, and give
+    the unlock for the next start; None where nothing can be asked (no terminal, or the keyring,
+    which the desktop unlocks). The value never goes to `say`, an error or a log."""
+    needs = locked.vault_locked["needs"]
+    if needs not in _ASK or not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return None
+    say(str(locked))
+    try:
+        first = getpass.getpass(_ASK[needs])
+        if needs == "passphrase":
+            return ("passphrase", first) if first.strip() else None
+        second = getpass.getpass(_ASK["passphrase"]) if locked.vault_locked["passphrase_too"] else None
+        return ("recovery", first, second) if first.strip() else None
+    except (EOFError, KeyboardInterrupt):
+        return None
 
 
 def _download_model(client: Client) -> bool:
@@ -173,7 +212,8 @@ def _ask(client: Client, question: str, on_event, **session) -> TurnState:
 
 
 def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ, *,
-                     vault: str | None = None, vault_pending: str | None = None) -> Launcher:
+                     vault: str | None = None, vault_pending: str | None = None,
+                     unlock: tuple | None = None) -> Launcher:
     """As `_start`, but opening a window is not a yes to a download of gigabytes: without
     `agreed` a missing model raises ModelMissing. Where the service runs the engine itself it
     starts without one, and Harbor's setup offers the download.
@@ -181,7 +221,12 @@ def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: boo
     A turn-on or turn-off of the vault that waits raises VaultQuestion, with `vault_question`
     for the window to show; `vault` is the person's answer, "yes" or "no", from its two buttons
     only, with `vault_pending`, the "pending" of the question it answers: when another change
-    waits by then, VaultQuestion asks again. A move's progress goes to `say(line, part)`."""
+    waits by then, VaultQuestion asks again. A move's progress goes to `say(line, part)`.
+
+    A vault that needs something typed raises VaultLocked, with `vault_locked`; `unlock` is what
+    the card's unlock box gives for this one start, ("passphrase", text) or ("recovery", key,
+    passphrase or None). It may come with a vault answer: Harbor's password file is locked
+    again for every run of the vault helper, so a turn-on needs its passphrase too."""
     settings = settings_from_layout(layout, environ, service_umask=_started_umask)
 
     def prepare_model(dest: Path) -> None:
@@ -194,7 +239,10 @@ def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: boo
             dest=dest)
     launcher = Launcher(settings, say=say, vault=vault, vault_pending=vault_pending, progress=say,
                         prepare_model=prepare_model)
-    launcher.start()
+    try:
+        launcher.start(**({} if unlock is None else {"unlock": unlock}))
+    finally:
+        unlock = None
     return launcher
 
 

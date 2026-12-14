@@ -14,3 +14,5 @@ tests/linux/foundation/test_phone_socket.py
 tests/linux/foundation/test_lock_real_bus.py
 # Harbor's own helpers get no session bus, except the portal child and the vault helper.
 tests/linux/foundation/test_helper_environment.py
+# Unlocking the vault: what was typed reaches the helper on stdin only, against a stand-in helper.
+tests/linux/foundation/test_vault_unlock.py

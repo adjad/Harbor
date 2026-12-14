@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+from dataclasses import replace
 
-from service.platforms.base import PLATFORM_IDS, AdapterStatus, PlatformAdapter, chat_app_names
+from service import hostplatform
+from service.platforms.base import PLATFORM_IDS, AdapterStatus, PlatformAdapter, chat_app_names, words
 
 # The chat tools (service/tools/chat_tools.py, action_tools.send_chat). With no
 # platform connected they are not offered to the model at all.
 CHAT_TOOL_NAMES = ("view_chats", "send_chat")
-NOT_CONNECTED_REASON = (f"No chat app is connected. Connect {chat_app_names()} in "
-                        "Harbor's notch › Settings › Apps.")
+NOT_CONNECTED_REASON = words(f"No chat app is connected. Connect {chat_app_names()} in "
+                             "Harbor's notch › Settings › Apps.")
 
 _adapters: dict[str, PlatformAdapter] = {}
 
@@ -54,7 +56,9 @@ def status(platform: str) -> AdapterStatus:
         result = AdapterStatus()
     problem = _reconnect_problems.get(adapter.id)
     if problem and not result.connected and result.state != "error":
-        return AdapterStatus(state="error", detail=problem, account_label=result.account_label)
+        return AdapterStatus(state="error", detail=words(problem), account_label=result.account_label)
+    if result.detail != (detail := words(result.detail)):
+        result = replace(result, detail=detail)
     return result
 
 
@@ -164,10 +168,35 @@ async def start_all() -> None:
     if "whatsapp" not in PLATFORM_IDS:
         from service.platforms import whatsapp
         await asyncio.to_thread(whatsapp.erase_left_over)
+    if hostplatform.IS_LINUX:
+        _reconnect_on_unlock(asyncio.get_running_loop())
+    await _connect_saved()
+
+
+async def _connect_saved() -> None:
     sync_tool_availability()
     await asyncio.gather(*(reconnect_saved(pid) for pid in adapters()), return_exceptions=True)
     sync_tool_availability()
     await asyncio.gather(*(start_listener(pid) for pid in adapters()), return_exceptions=True)
+
+
+def _reconnect_on_unlock(loop: asyncio.AbstractEventLoop) -> None:
+    """Linux: a keyring that was locked when Harbor started hides the saved tokens, so once
+    it is unlocked they are looked for again. An app already connected is left alone."""
+    from service.linux import secrets
+    from service.platforms import credentials
+    tasks: set[asyncio.Task] = set()
+
+    def begin() -> None:
+        task = loop.create_task(_connect_saved())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    def unlocked() -> None:
+        credentials.forget()
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(begin)
+    secrets.on_change(unlocked)
 
 
 async def stop_all() -> None:
