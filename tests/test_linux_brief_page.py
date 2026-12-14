@@ -252,3 +252,16 @@ def test_turned_off_but_not_restarted_the_footnote_says_the_cloud_is_still_in_us
     assert "until Harbor restarts" in words and "quit Harbor from its tray icon and start it again" in words
     for unread in ({**still, "restart_required": "yes"}, {**still, "everything": None}, {"restart_required": True}):
         assert present.cloud_note(unread) is None, unread
+
+
+@pytest.mark.parametrize("name", sorted(preview.SCENES))
+def test_every_brief_preview_scene_sets_up_without_a_display(name):
+    """Each scene's setup, as check_brief.py and the pictures run it: one that calls something its fixture
+    hasn't got fails here, not only on a display."""
+    preview.SCENES[name](FakeContext())
+
+
+def test_every_day_preview_scene_sets_up_without_a_display():
+    from harbor_shell.pages.day import preview as day_preview
+    for name, scene in sorted(day_preview.SCENES.items()):
+        scene(FakeContext())

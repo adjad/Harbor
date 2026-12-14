@@ -124,7 +124,8 @@ def test_words_typed_into_a_draft_stay_while_the_page_redraws(brief, scene):
 
 @pytest.mark.parametrize("scene, title, path", [
     ("reply", "Send", "/assistant/email_reply/send"),
-    ("draft-open", "Send the yes?", "/assistant/proactive/cards/card-ed/fire")])
+    # With the draft open its button is Send; "Send the yes?" is the closed card's (test_linux_brief_ready).
+    ("draft-open", "Send", "/assistant/proactive/cards/card-ed/fire")])
 def test_send_waits_until_it_has_been_in_sight(brief, scene, title, path):
     """"Reply" pressed twice must not send: Send has just appeared there."""
     page = brief(scene)
@@ -282,7 +283,7 @@ def test_an_emails_sender_subject_and_line_and_the_reply_header_are_plain_text()
         state["threads"] = [{**t, "who": "Sam <i>Rivera</i>", "title": "Re: " + tricky, "gist": tricky}
                             if t["id"] == "t-sam" else t for t in state["threads"]]
         preview.use(ctx, preview.plan(state, study=True))
-        ctx.api.answer_instead("POST", "/assistant/email_reply/draft",
+        ctx.api.replace("POST", "/assistant/email_reply/draft",
                                {**preview.REPLY, "to": [to], "subject": "Re: " + tricky})
 
         def go(page):
