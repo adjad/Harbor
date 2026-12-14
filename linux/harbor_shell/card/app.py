@@ -68,7 +68,7 @@ class App:
         self._xd: Any = None
         self._tray_hosted = False
         # Where the recording sign can be seen, told to the service once the card's stream is open.
-        self.sign = Sign(lambda path, body: self.service.api.post(path, body),
+        self.sign = Sign(lambda path, body, done: self.service.api.post(path, body, done),
                          lambda on: self.card is not None and self.card.keep_open(on))
         self._counts: dict[str, int] = {}
         self._status = Status()

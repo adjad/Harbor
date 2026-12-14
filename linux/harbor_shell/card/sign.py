@@ -6,6 +6,14 @@ whenever a window connects to /assistant/events or the last one leaves, so the c
 once its own stream is open, after every reconnect, and whenever either changes. Said before the
 stream opens, it would be wiped by the card's own subscribe.
 
+The stream's first event, "hello", is sent just before the server subscribes it, so a report
+posted on opening is said again after hello. That one wins in practice: its round trip is far
+longer than the server's next step. Were it ever to lose, the service would fall back to its
+earlier rule (any connected window counts) until the stream's next rotation, at most 25 s.
+
+A report that fails (no answer, or not 2xx) is not counted as said: the next change or hello
+says it again.
+
 While something records and the sign has no icon to go on, the card is kept from closing by
 itself. The person may still close it: then the service hears that nothing shows the sign.
 """
@@ -17,9 +25,11 @@ PATH = "/voice/sign"
 
 
 class Sign:
-    """`post(path, body)` sends the report; `keep_open(bool)` holds the card open, or lets it go."""
+    """`post(path, body, done)` sends the report and calls `done(status, answer)`;
+    `keep_open(bool)` holds the card open, or lets it go."""
 
-    def __init__(self, post: Callable[[str, dict], Any], keep_open: Callable[[bool], Any]):
+    def __init__(self, post: Callable[[str, dict, Callable[[int, Any], Any]], Any],
+                 keep_open: Callable[[bool], Any]):
         self._post, self._keep_open = post, keep_open
         self.tray = self.card = self.recording = False
         self._open = False              # the card's /assistant/events stream is open now
@@ -65,7 +75,11 @@ class Sign:
         body = {"tray": self.tray, "card": self.card}
         if self._open and body != self._said:
             self._said = body
-            self._post(PATH, body)
+            self._post(PATH, body, lambda status, _answer: self._answered(body, status))
+
+    def _answered(self, body: dict, status: int) -> None:
+        if not 200 <= status < 300 and self._said is body:
+            self._said = None           # not heard: said again on the next change or hello
 
     def _hold(self) -> None:
         kept = self.recording and not self.tray

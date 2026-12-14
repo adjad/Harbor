@@ -13,9 +13,18 @@ from harbor_shell.card.sign import PATH, Sign  # noqa: E402
 
 @pytest.fixture
 def sign():
-    posts, kept = [], []
-    made = Sign(lambda path, body: posts.append((path, body)), kept.append)
-    made.posts, made.kept = posts, kept
+    posts, kept, answers, unanswered = [], [], [], []
+
+    def post(path, body, done):
+        posts.append((path, body))
+        status = answers.pop(0) if answers else 200
+        if status is None:                  # no answer yet: the test gives it later
+            unanswered.append(done)
+        else:
+            done(status, {} if status == 200 else None)
+
+    made = Sign(post, kept.append)
+    made.posts, made.kept, made.answers, made.unanswered = posts, kept, answers, unanswered
     return made
 
 
@@ -94,3 +103,25 @@ def test_values_are_always_plain_bools(sign):
     sign.set_card("yes")
     for body in bodies(sign):
         assert set(body) == {"tray", "card"} and all(type(v) is bool for v in body.values())
+
+
+@pytest.mark.parametrize("status", [0, 403, 422, 500])
+def test_a_report_that_failed_is_said_again_on_the_next_change_or_hello(sign, status):
+    sign.answers.append(status)
+    sign.connected()
+    sign.set_card(False)            # the same words, but the first never reached the service
+    sign.set_card(False)            # this time it was heard, so nothing is repeated
+    sign.answers.append(status)
+    sign.set_card(True)
+    sign.hello()
+    sign.set_card(True)
+    assert bodies(sign) == [{"tray": False, "card": False}] * 2 + [{"tray": False, "card": True}] * 2
+
+
+def test_a_late_failure_does_not_unsay_a_newer_report(sign):
+    sign.answers.append(None)
+    sign.connected()
+    sign.set_card(True)             # heard
+    sign.unanswered.pop()(0, None)  # the first one's failure comes only now
+    sign.set_card(True)
+    assert bodies(sign) == [{"tray": False, "card": False}, {"tray": False, "card": True}]
