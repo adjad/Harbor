@@ -79,8 +79,9 @@ def test_a_journal_that_isnt_the_persons_own_and_private_is_not_read(tmp_path):
 @pytest.mark.parametrize("text", [
     "password=hunter2-invented", "api_key: 'zz-invented-value'", "Authorization: Bearer abcdefghijkl",
     "token = \"q1w2e3r4t5\"", "my secret is opensesame", "https://alex:pw-invented@example.test/x",
-    "sk-inventedinventedinvented", "ghp_inventedinvented1234", "AKIAABCDEFGHIJKLMNOP",
-    "-----BEGIN PRIVATE KEY-----\nMIIinvented\n-----END PRIVATE KEY-----"])
+    "sk-inventedinventedinvented", "ghp_inventedinvented1234",
+    # Put together here, so no line of this file looks like a real key to the secret scan.
+    "AKIA" + "ABCDEFGHIJKLMNOP", "-----BEGIN " + "PRIVATE KEY-----\nMIIinvented\n-----END " + "PRIVATE KEY-----"])
 def test_credential_shapes_are_redacted(text):
     out = pr.scrub_text(text)
     assert pr.REDACTED in out and out != text

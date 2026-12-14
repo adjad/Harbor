@@ -140,5 +140,8 @@ def test_a_problem_report_shows_what_it_saves_and_saves_it(day, tmp_path):
     page.press("Save report…")
     assert (tmp_path / "report.json").read_text(encoding="utf-8") == preview
     page.ready("Open an issue on GitHub")
-    page.press("Done")
-    assert "Report a problem with this plan" not in page.words()
+    # The card's own Done: a reminder's row has a Done (check it off) too.
+    [done] = [b for b in page.buttons("Done") if b.is_ancestor(page.page.report_box)]
+    done.emit("clicked")
+    page.settle()
+    assert not page.page.report_box.get_visible() and page.page.p.report_view() is None
