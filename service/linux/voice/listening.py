@@ -65,6 +65,10 @@ class _ScreenLocked(Exception):
     """What was heard is thrown away: whoever spoke may not be this computer's owner."""
 
 
+class _Unseen(Exception):
+    """The card said its sign can be drawn nowhere: what was heard is thrown away."""
+
+
 def _error(detail: str, fix: str = "") -> dict:
     return {"type": "error", "detail": detail, "fix": fix}
 
@@ -96,6 +100,8 @@ async def listen() -> AsyncIterator[dict]:
                 yield event
     except _ScreenLocked:
         yield _error(LOCKED)
+    except _Unseen:
+        yield _error(sign.NOT_SHOWN)
     except capture.CaptureError as error:
         yield _error(str(error), error.fix)
     except VoiceUnavailable as error:
@@ -146,6 +152,8 @@ async def _question(stopped: asyncio.Event, ours: bool) -> AsyncIterator[dict]:
                     frame = await microphone.read()
                     if locking.done():
                         raise _ScreenLocked
+                    if sign.said_unseen():
+                        raise _Unseen
                     batch += frame
                     outcome = end.feed(audio.level(frame), audio.seconds(frame))
                     if len(batch) >= audio.FRAME_BYTES * _LEVEL_EVERY:

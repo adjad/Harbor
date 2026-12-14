@@ -833,6 +833,45 @@ def test_voice_says_why_it_stopped(voice):
                                  "The microphone stopped. Nothing was kept."]
 
 
+UNSEALED = "Invented: the hearing process runs without its sandbox <b>here</b>."
+
+
+def test_while_the_microphone_is_open_it_says_word_for_word_that_hearing_runs_without_the_sandbox(voice):
+    voice.ctx.api.reply("GET", "/voice/state", {"recording": None, "unsealed": {"hearing": UNSEALED, "speaking": "x"}})
+    voice.start()
+    assert voice.unsealed == UNSEALED and voice.ctx.api.sent("GET", "/voice/state") == [None]
+    voice.ctx.api.streams[-1].send({"type": "state", "state": "listening"})
+    assert voice.unsealed == UNSEALED
+    voice.cancel()
+    assert voice.unsealed == "" and voice.state == ""
+
+
+@pytest.mark.parametrize("answer, status", [
+    ({"unsealed": {"hearing": "", "speaking": "Only speaking is unsandboxed."}}, 200),
+    ({"unsealed": {"hearing": "   "}}, 200), ({"unsealed": {"hearing": 3}}, 200), ({"unsealed": "yes"}, 200),
+    ({}, 200), (["unsealed"], 200), ({"unsealed": {"hearing": UNSEALED}}, 500), (None, 0)])
+def test_nothing_is_said_unless_the_hearing_sentence_is_there(voice, answer, status):
+    voice.ctx.api.reply("GET", "/voice/state", answer, status)
+    voice.start()
+    assert voice.unsealed == "" and voice.state == "loading"
+
+
+def test_the_sentence_is_asked_again_each_time_and_a_late_answer_for_a_closed_microphone_is_dropped(voice):
+    voice.ctx.api.reply("GET", "/voice/state", {"unsealed": {"hearing": UNSEALED}})
+    voice.ctx.api.hold = True
+    voice.start()
+    voice.cancel()
+    voice.ctx.api.flush()
+    assert voice.unsealed == ""
+    voice.start()
+    voice.ctx.api.streams[-1].send({"type": "done", "text": "hello"})
+    voice.ctx.api.flush()
+    assert voice.unsealed == "" and voice.said == ["hello"]
+    voice.ctx.api.hold = False
+    voice.start()
+    assert voice.unsealed == UNSEALED and len(voice.ctx.api.sent("GET", "/voice/state")) == 3
+
+
 def test_a_report_never_holds_the_conversation(ask, tmp_path):
     ask.box = "a private question"
     ask.submit()

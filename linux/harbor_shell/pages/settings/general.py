@@ -70,6 +70,7 @@ class GeneralPart(Part):
         self.ideate = "brainstorm"
         self.version = app_version()
         self.voice: dict | None = None          # None: this computer has no voice
+        self.lock_unseen = ""                   # why Harbor can't stop speaking when the screen locks
         self.speaking = False
         self._samples = 0
         self._sampling = False                  # what is being read is the sample, not an answer
@@ -218,10 +219,14 @@ class GeneralPart(Part):
 
     def _got_voice(self, data: dict) -> None:
         self.voice = data if isinstance(data.get("voices"), list) else None
+        # Only /voice/voices says it, and only while Harbor can't see the lock screen. Saving a
+        # choice answers without it, so it is kept apart and not dropped by that answer.
+        lock = data.get("lock")
+        self.lock_unseen = lock if self.voice is not None and isinstance(lock, str) and lock.strip() else ""
 
     def _no_voice(self, status: int, _says: str) -> None:
         if status:                              # it answered: there is no voice here
-            self.voice = None
+            self.voice, self.lock_unseen = None, ""
 
     def _installed_voices(self) -> list[dict]:
         return [v for v in self.voice["voices"] if v.get("installed") and v.get("id") and v.get("name")]
@@ -244,12 +249,13 @@ class GeneralPart(Part):
     def _voice_group(self) -> tuple:
         if self.voice is None:
             return ()
+        lock = (spec.Note(self.lock_unseen),) if self.lock_unseen else ()
         voices = self._installed_voices()
         replies = spec.Row("Read answers aloud", under=True, controls=(
             spec.Chips("Read answers aloud", REPLIES, str(self._voice("replies")), ("general_replies",)),))
         if not voices and self.voice.get("using") != "system":
             rows = (spec.Row("Voice", "No voice is on this computer yet.",
-                             controls=(spec.Button("Get voices", ("general_get_voices",)),)),)
+                             controls=(spec.Button("Get voices", ("general_get_voices",)),)), *lock)
             return (spec.Group("Voice", (spec.Card(rows, key="voice"),)),)
         hear = spec.Button("Stop" if self.speaking else "Hear it", ("general_sample",),
                            hint="Stop the sample" if self.speaking else "Hear this voice")
@@ -260,7 +266,7 @@ class GeneralPart(Part):
                 spec.Row("Voice", "Speech is made on this computer.", controls=(
                     spec.Dropdown("Voice", options, chosen if chosen in dict(options) else "auto",
                                   ("general_voice",)), hear)),
-                spec.Row("Speaking speed", controls=(rate,), under=True), *self.note("voice"))
+                spec.Row("Speaking speed", controls=(rate,), under=True), *lock, *self.note("voice"))
         return (spec.Group("Voice", (spec.Card(rows, key="voice"),)),)
 
     def _set_voice(self, **changed: Any) -> None:
