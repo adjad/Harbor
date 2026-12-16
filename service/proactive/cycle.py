@@ -48,8 +48,8 @@ import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service import brief_pace
-from service.proactive import (announce, gist as gist_mod, guard, handled, judge as judge_mod, prepare as prepare_mod,
+from service import brief_pace, hostplatform
+from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, prepare as prepare_mod,
                                sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
@@ -455,7 +455,7 @@ def _light_gap() -> float:
     """How long until the next light cycle: a minute while Harbor acts for the person, else IDLE_GAP_S."""
     try:
         from service.proactive import autoadd
-        return ACTING_GAP_S if autoadd.enabled() else IDLE_GAP_S
+        return host.between_cycles(ACTING_GAP_S if autoadd.enabled() else IDLE_GAP_S)
     except Exception:  # noqa: BLE001
         return IDLE_GAP_S
 
@@ -1394,7 +1394,10 @@ def _default_schedule(now: float, tz: str, *, own: str, linked: set[str], counts
 def hid_idle_seconds() -> float | None:
     """Seconds since the last keyboard, mouse or trackpad input (IOHIDSystem's
     HIDIdleTime, in nanoseconds), or None when it can't be read. A locked
-    screen or an absent user reads as a long idle time."""
+    screen or an absent user reads as a long idle time. On Linux, the desktop's
+    own idle time (service/linux/signals.py)."""
+    if hostplatform.IS_LINUX:
+        return host.linux_idle_seconds()
     import subprocess
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1"],
@@ -1593,7 +1596,7 @@ async def _build_tick() -> None:
 async def _tick() -> None:
     global _next_tick_at, _rerun
     result = await run_cycle()
-    _next_tick_at = time.time() + (TICK_GAP_S if result.get("status") in ("yielded",) else IDLE_GAP_S)
+    _next_tick_at = time.time() + (TICK_GAP_S if result.get("status") in ("yielded",) else host.between_cycles(IDLE_GAP_S))
     while _rerun is not None:
         request, _rerun = _rerun, None
         await _queued_analyze(request)
@@ -1657,7 +1660,6 @@ def _spend_warm(warm: bool) -> None:
 def schedule_tick() -> asyncio.Task | None:
     """Single-flight background tick for the scheduler loop; never awaited there."""
     global _task, _rerun
-    from service.assistant.hub import hub
     warm = defer = False
     try:
         # A launch or wake after a long gap opens the Brief's building window
@@ -1718,7 +1720,7 @@ def schedule_tick() -> asyncio.Task | None:
         if _foreground():
             _stood_down("a turn is in progress")
             return None
-        if not hub.has_subscribers:
+        if not host.background_allowed():
             _stood_down("the app isn't connected to the event stream")
             return None
         _spend_warm(warm)
@@ -1736,7 +1738,7 @@ def schedule_tick() -> asyncio.Task | None:
     if not brief_pace.may_start("cycle") or in_turn:
         _stood_down("a turn is in progress" if in_turn else "the user was just chatting")
         return None
-    if not hub.has_subscribers:
+    if not host.background_allowed():
         _stood_down("the app isn't connected to the event stream")
         return None
     try:
@@ -2218,10 +2220,8 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
     calls gmail_source.status(). If the config can't be read, there is no
     account to vouch for: ([], [], {})."""
     try:
-        from service import gmail_source
         from service.tools import email_tools as mail
-        cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
-        accounts = gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {})
+        accounts, errors, locked = _connected_mail(), _mail_errors(), _locked_mail()
     except Exception:  # noqa: BLE001 — status unknown: nothing counts as read
         return [], [], {}
     now = time.time() if now is None else now
@@ -2231,7 +2231,7 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
         stamp = mail._source_receipt(receipt.get("headers_at"))
         fresh = bool(receipt.get("headers_verified") and stamp and not receipt.get("headers_error")
                      and 0 <= now - stamp <= mail._EXTERNAL_MAX_AGE)
-        ok = fresh and not item.get("auth_expired") and not gmail_source._errors.get(email)
+        ok = fresh and not item.get("auth_expired") and not errors.get(email)
         (read if ok else unchecked).append(email)
     unread = []
     if unchecked:
@@ -2242,10 +2242,46 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
             if showing_gmail or not any(mail._covered_source(label, native_id, email, item)
                                         for label, native_id in held):
                 unread.append(email)
-    reasons = {email: _unread_reason(email, accounts[email], gmail_source._errors.get(email, ""),
+    reasons = {email: _unread_reason(email, accounts[email], errors.get(email, ""),
                                      (mail._external_accounts.get(email) or {}).get("headers_error", ""))
                for email in unread}
-    return sorted(read), sorted(unread), reasons
+    # A locked account may not even be listed as connected, so it is added here.
+    for email in locked:
+        reasons[email] = "locked"
+    return sorted(set(read) - set(reasons)), sorted(reasons), reasons
+
+
+def _connected_mail() -> dict[str, dict]:
+    """Every connected mailbox, for google_mail_status. A Mac reads only the config file here."""
+    if hostplatform.IS_LINUX:
+        return sources.mailboxes()
+    from service import gmail_source
+    cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
+    return gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {})
+
+
+def _mail_errors() -> dict[str, str]:
+    """{address: why its newest read failed} for the same mailboxes."""
+    from service import gmail_source
+    if hostplatform.IS_LINUX and hasattr(gmail_source, "mail_errors"):
+        return gmail_source.mail_errors() or {}
+    return gmail_source._errors
+
+
+def _locked_mail() -> dict[str, str]:
+    """{address: what to do} for the accounts whose saved sign-in can't be opened now, because the
+    keyring is locked or missing. Only on Linux. Reads no keyring."""
+    from service import gmail_source
+    if not (hostplatform.IS_LINUX and hasattr(gmail_source, "mail_locked")):
+        return {}
+    return {str(a): str(why) for a, why in gmail_source.mail_locked().items()}
+
+
+def _mail_elsewhere() -> list[str]:
+    """The mailboxes that aren't Google's, so the page never offers to open Gmail for them. Linux only."""
+    if not hostplatform.IS_LINUX:
+        return []
+    return sorted(a for a, item in sources.mailboxes().items() if item.get("provider") not in (None, "google", "gmail"))
 
 
 def _unread_reason(email: str, item: dict, error: str, headers_error: str) -> str:
@@ -2342,7 +2378,8 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
     app names the account. Both lists are echoed (``mail_read_by``,
     ``mail_unread_by``) so the app applies the same rule, with
     ``mail_unread_reasons`` ({address: "reconnect" | "syncing"}) so it says
-    "reconnect" only when the person has to."""
+    "reconnect" only when the person has to. On Linux an account can also be
+    "locked", with what to do about it in ``mail_locked`` ({address: sentence})."""
     google_mail = sorted(str(a) for a in google_mail or () if a)
     google_unread = sorted(str(a) for a in google_unread or () if a)
     unread = []
@@ -2360,8 +2397,13 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
     view["mail_read_by"] = google_mail
     view["mail_unread_by"] = google_unread
     reasons = unread_reasons if isinstance(unread_reasons, dict) else {}
-    view["mail_unread_reasons"] = {a: ("reconnect" if reasons.get(a) == "reconnect" else "syncing")
+    view["mail_unread_reasons"] = {a: (reasons[a] if reasons.get(a) in ("reconnect", "locked") else "syncing")
                                    for a in google_unread}
+    if "locked" in view["mail_unread_reasons"].values():
+        said = _locked_mail()
+        view["mail_locked"] = {a: said.get(a, "") for a, why in view["mail_unread_reasons"].items() if why == "locked"}
+    if elsewhere := _mail_elsewhere():
+        view["mail_elsewhere"] = elsewhere
     if "calendar" in unread:
         for key in ("summary", "lede"):
             if isinstance(view.get(key), str):

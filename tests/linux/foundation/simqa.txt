@@ -1,0 +1,18 @@
+# Notifications through a stand-in shell, the Wayland helper's build and the Linux wording.
+tests/test_linux_notify.py
+tests/test_linux_wl_helper.py
+tests/test_linux_wording.py
+# Every real executor calls begin() before it writes, against each provider's own stand-in.
+tests/linux/foundation/test_begin_before_write.py
+# Texts begin before the phone is given the text, against connect's stand-in for KDE Connect.
+tests/linux/foundation/test_begin_before_texts.py
+# The reader of these per-part lists, over files in tmp_path.
+tests/test_linux_part_lists.py
+# The phone gateway's own Unix socket: where it is, who may connect, what it serves.
+tests/linux/foundation/test_phone_socket.py
+# The screen lock reading over desktop's real bus code and stand-in buses on Unix sockets.
+tests/linux/foundation/test_lock_real_bus.py
+# Harbor's own helpers get no session bus, except the portal child and the vault helper.
+tests/linux/foundation/test_helper_environment.py
+# Unlocking the vault: what was typed reaches the helper on stdin only, against a stand-in helper.
+tests/linux/foundation/test_vault_unlock.py

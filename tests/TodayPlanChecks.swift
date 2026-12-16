@@ -1888,10 +1888,12 @@ struct TodayPlanChecks {
         check(diagnosticsModel.diagnosticSnapshot().metadata["client_outcome"] as? String == "not_loaded")
         try await dailyWorkspaceChecks()
         try await attentionChecks()
+        try linuxVectorChecks()
         if ProcessInfo.processInfo.environment["HARBOR_TODAY_WINDOW_CHECK"] == "1" {
             try await windowChecks()
         }
         print("\(count) passed, 0 failed, 0 skipped")
+        LinuxVectors.finish("today_plan", floor: 540)
     }
 
     @MainActor
@@ -1968,6 +1970,332 @@ struct TodayPlanChecks {
         check(email.preview?.body == "Synthetic sources")
         await email.enable(today)
         check(email.error == "Review expired", "Successful settings refresh must preserve an enable error")
+    }
+
+    /// What the Linux port is held to (tests/linux/vectors/today_plan.json): how the plan is read, the
+    /// rules around it, and the small values the Day keeps. Invented data only.
+    @MainActor
+    static func linuxVectorChecks() throws {
+        let la = "America/Los_Angeles"
+        func text(_ object: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+        }
+        /// Decodes a plan reply and records it with every answer the Brief and Day ask of a plan.
+        @discardableResult
+        func record(_ json: String) throws -> TodayPlan {
+            let plan = try JSONDecoder().decode(TodayPlan.self, from: Data(json.utf8))
+            vector("TodayPlan.decode", ["json": json], plan)
+            vector("TodayPlan.displayBlocks", ["self_": plan], plan.displayBlocks)
+            vector("TodayPlan.displayUnscheduled", ["self_": plan], plan.displayUnscheduled)
+            vector("TodayPlan.displayWarnings", ["self_": plan], plan.displayWarnings)
+            for source in ["calendar", "reminders", "email", "messages", "notes"] {
+                vector("TodayPlan.access", ["self_": plan, "source": source], plan.access(source))
+            }
+            vector("TodayPlan.mailTile", ["self_": plan], plan.mailTile)
+            vector("TodayPlan.mailReadBy", ["self_": plan], plan.mailReadBy)
+            vector("TodayPlan.mailUnreadBy", ["self_": plan], plan.mailUnreadBy)
+            vector("TodayPlan.uncheckedMail", ["self_": plan], plan.uncheckedMail)
+            vector("TodayPlan.unreadSources", ["self_": plan], plan.unreadSources)
+            vector("TodayPlan.calendarState", ["self_": plan], plan.calendarState)
+            vector("TodayPlan.dayNeeds", ["self_": plan], plan.dayNeeds)
+            vector("TodayPlan.studyNeeds", ["self_": plan], plan.studyNeeds)
+            for block in plan.displayBlocks + plan.all_day {
+                vector("TodayBlock.evidenceLabel", ["self_": block], block.evidenceLabel)
+                vector("TodayBlock.inferenceIgnoreHelp", ["self_": block], block.inferenceIgnoreHelp)
+                vector("TodayBlock.calendarAddFacts", ["self_": block], block.calendarAddFacts)
+            }
+            return plan
+        }
+        let live = try record(liveShape)
+        _ = live
+        try record(#"{"day":"2026-10-24","timezone":"America/Los_Angeles"}"#)
+        try record(#"{"day":"2026-10-25","timezone":"Asia/Tokyo","sources":{"calendar":{"ready":true,"reason":"Up to date"}}}"#)
+        var base = try JSONSerialization.jsonObject(with: Data(liveShape.utf8)) as! [String: Any]
+        func edited(_ edit: (inout [String: Any]) -> Void) throws -> String {
+            var object = base
+            edit(&object)
+            return try text(object)
+        }
+        // Rows and parts this build can't read are dropped, not the plan.
+        try record(try edited { plan in
+            var workspace = plan["workspace"] as! [String: Any]
+            var needs = workspace["needs_you"] as! [String: Any]
+            needs["items"] = (needs["items"] as! [[String: Any]]) + [["id": "n4", "kind": "brand_new"]]
+            workspace["needs_you"] = needs
+            workspace["mail_overview"] = "a string where an object was"
+            workspace["attention"] = (workspace["attention"] as! [[String: Any]]) + [["id": "broken"]]
+            plan["workspace"] = workspace
+            plan["blocks"] = (plan["blocks"] as! [[String: Any]]) + [["id": "no-start", "title": "x", "kind": "task"]]
+            plan["tasks"] = (plan["tasks"] as! [[String: Any]]) + [["id": "half"]]
+            plan["warnings"] = ["one", 2, "three"]
+            plan["brand_new_top_level"] = ["anything": true]
+        })
+        // A workspace whose plan can't be read is left out with a note.
+        try record(try edited { plan in
+            var workspace = plan["workspace"] as! [String: Any]
+            workspace["proposed_plan"] = ["blocks": "not a list"]
+            plan["workspace"] = workspace
+        })
+        try record(try edited { plan in plan["workspace"] = NSNull() })
+        try record(try edited { plan in plan["workspace"] = ["attention": "not a list"]; plan["workspace_error"] = "Fixture note" })
+        // School work: the summary, its blocks and deadlines, and odd values that never drop a row.
+        try record(try edited { plan in
+            plan["study"] = ["due_today": [["id": "a1", "title": "Lab 5", "course_name": "CS 101", "due_ts": 1792990740.0]],
+                             "due_tomorrow_count": 1, "line": "1 due today: Lab 5 (CS 101)", "sample": false]
+            plan["deadlines"] = [
+                ["id": "study:a1", "title": "Lab 5 · CS 101", "due_ts": 1792990740.0, "source": "study",
+                 "slides": [["source_id": "s7", "deck": "Lecture 7: Pointers", "pages": [4, 5, 6]], "bad"],
+                 "covers_text": "Slides 4–6 of Lecture 7 cover it.",
+                 "review": ["minutes": 15, "pages": [["source_id": "s7", "page": 4], ["source_id": "s7", "page": 5]]]],
+                ["id": "study:a2", "title": "PA 3 · CS 101", "due_ts": 1792990800.0, "source": "study", "all_day": true,
+                 "due_date": "2026-10-24", "slides": "not a list", "covers_text": 7, "review": "soon"],
+                ["id": "rem:1", "title": "Fixture reminder", "due_ts": 1792950000.0, "source": "reminders"],
+            ]
+            plan["blocks"] = (plan["blocks"] as! [[String: Any]]) + [
+                ["id": "study-block:a1", "title": "Study: Lab 5", "start": 1792980000.0, "end": 1792982700.0, "kind": "study",
+                 "task_id": NSNull(), "warnings": [] as [String],
+                 "slides": [["source_id": "s7", "deck": "Lecture 7: Pointers", "pages": [4, 5, 6]]],
+                 "covers_text": "Slides 4–6 of Lecture 7 cover it.", "added": true, "event_source_id": "ev-1"],
+                ["id": "study-block:a2", "title": "Study: PA 3", "start": 1792983000.0, "end": 1792985700.0, "kind": "study",
+                 "warnings": [] as [String], "slides": 3, "covers_text": NSNull(), "added": false, "event_source_id": NSNull()],
+                ["id": "study-block:a3", "title": "Study: PA 4", "start": 1792986000.0, "end": 1792987700.0, "kind": "study",
+                 "warnings": [] as [String], "added": "yes", "event_source_id": 4, "harbor_hold": true,
+                 "members": [["title": "Mail", "evidence_id": "e1", "sender": "Ann"]]],
+            ]
+        })
+        try record(try edited { plan in plan["study"] = "not an object" })
+        // Which sources Harbor could read: blocked, syncing, and mail through a connected account.
+        let access: [String: Any] = [
+            "day": "2026-10-22", "timezone": "UTC",
+            "sources": ["calendar": ["ready": false, "last_sync": 1000, "reason": "Calendar access is off for Harbor.",
+                                     "state": "unavailable", "blocked": "calendar_access"],
+                        "reminders": ["ready": true, "last_sync": 1000, "reason": "Up to date"],
+                        "odd": ["ready": "yes"]],
+            "preferences": ["start_minute": 540, "end_minute": 1080, "not_before": NSNull(), "plan_all_day": true],
+            "workspace": ["attention": [], "attention_omitted": 0,
+                          "source_coverage": [["source": "email", "ready": false, "detail": "", "inspected": 0, "omitted": 0, "state": "syncing"],
+                                              ["source": "messages", "ready": false, "detail": "", "inspected": 0, "omitted": 0,
+                                               "blocked": "full_disk_access"]],
+                          "proposed_plan": ["blocks": [], "unscheduled": [], "warnings": []]]]
+        try record(try text(access))
+        func withProactive(_ coverage: [[String: Any]], _ proactive: [String: Any]) throws -> String {
+            var body = access
+            var workspace = access["workspace"] as! [String: Any]
+            workspace["source_coverage"] = coverage
+            workspace["proactive"] = proactive
+            body["workspace"] = workspace
+            return try text(body)
+        }
+        let emailRow: (Bool) -> [String: Any] = { ["source": "email", "ready": $0, "detail": "", "inspected": 0, "omitted": 0] }
+        let messagesRow: [String: Any] = ["source": "messages", "ready": true, "detail": "", "inspected": 0, "omitted": 0]
+        try record(try withProactive([emailRow(false), messagesRow], ["state": "ready", "accounts": ["me", "ada@gmail.com"], "mail_read_by": ["ada@gmail.com"]]))
+        try record(try withProactive([emailRow(false), messagesRow], ["state": "ready", "accounts": ["me", "home@gmail.com", "work@gmail.com"],
+            "mail_read_by": ["home@gmail.com"], "mail_unread_by": ["work@gmail.com"], "mail_unread_reasons": ["work@gmail.com": "reconnect"]]))
+        try record(try withProactive([emailRow(true), messagesRow], ["state": "ready", "accounts": ["me", "home@gmail.com", "work@gmail.com"],
+            "mail_read_by": ["home@gmail.com"], "mail_unread_by": ["work@gmail.com"], "mail_unread_reasons": ["work@gmail.com": "syncing"]]))
+        try record(try withProactive([emailRow(true), messagesRow], ["state": "ready", "accounts": ["me"], "mail_unread_by": ["work@gmail.com"]]))
+        try record(try withProactive([emailRow(false), messagesRow], ["state": "ready", "accounts": ["me", "home@gmail.com", "work@gmail.com"],
+            "mail_read_by": ["home@gmail.com", "work@gmail.com"]]))
+        try record(try withProactive([emailRow(true), messagesRow], ["state": "ready", "accounts": ["me"]]))
+        try record(try text(["day": "2026-10-22", "timezone": "UTC", "sources": ["calendar": ["ready": true, "reason": "Up to date"]],
+                             "all_day": [["id": "a", "title": "Holiday", "start": 1000.0, "kind": "calendar", "warnings": [] as [String]]]]))
+        try record(try text(["day": "2026-10-22", "timezone": "UTC", "sources": ["calendar": ["ready": false, "reason": "", "state": "syncing"]]]))
+        // The workspace's plan, removed suggestions and attention items.
+        let original = try planData(day: "2026-10-14", zone: la, blocks: ["Saved calendar event"])
+        var object = try JSONSerialization.jsonObject(with: original) as! [String: Any]
+        object["workspace"] = [
+            "attention": [["id": "r", "source": "reminders", "title": "Assignment", "display_title": "Do the assignment",
+                           "summary_title": "  ", "reason": "Due today", "quote": "", "due_ts": 2000.0, "priority": 1,
+                           "reference": "reminders:native-id", "suggested_minutes": 25, "needs_review": false, "backend": "google_tasks"],
+                          ["id": "m", "source": "email", "title": "Reply to Dana", "reason": "Asked a question", "quote": "can you?",
+                           "due_ts": 3000.0, "all_day": true, "due_date": "2026-10-14", "priority": 2, "reference": "mail:1",
+                           "suggested_minutes": 10, "needs_review": true, "task_kind": "task", "ownership": "user",
+                           "sender": "Dana", "person": true, "received_ts": 1500.0, "replied": false]],
+            "attention_omitted": 2, "removed_suggestions": ["email:a", 7, "reminders:b"], "removed_suggestion_blocks": 1,
+            "source_coverage": [["source": "notes", "ready": false, "detail": "Unavailable", "inspected": 0, "omitted": 3,
+                                 "reason": "Notes are closed.", "state": "unavailable", "blocked": "notes_closed"]],
+            "behavior_detail": "Tentative supported evidence", "explanation": "Sources first",
+            "proposed_plan": ["blocks": [["id": "busy", "title": "Likely busy", "start": 1000.0, "end": 2000.0,
+                "kind": "behavior", "pattern_id": "routine", "warnings": ["Tentative"]],
+                ["id": "away", "title": "Away", "start": 3000.0, "kind": "behavior_away", "warnings": [] as [String]],
+                ["id": "mine", "title": "Add to plan", "start": 4000.0, "kind": "quiz_review", "warnings": [] as [String]]],
+                "unscheduled": [["task_id": "task", "title": "Study", "reason": "No contiguous gap"]], "warnings": ["Source incomplete"]]]
+        object["tasks"] = [["id": "t1", "title": "Read", "day": "2026-10-14", "timezone": la, "kind": "study", "duration_minutes": 45,
+                            "priority": 2, "status": "active", "revision": 2, "due_ts": 1000.0, "carried_from": "2026-10-13"]]
+        try record(try text(object))
+        var older = object
+        var oldWorkspace = older["workspace"] as! [String: Any]
+        oldWorkspace["removed_suggestion_blocks"] = nil
+        older["workspace"] = oldWorkspace
+        try record(try text(older))
+        base = object
+        // Its keys come in an order of the system's own, so they are sorted before it is recorded.
+        try record(try text(JSONSerialization.jsonObject(with: original)))
+
+        // A task: the zone it is edited in, its default deadline and the fields an edit sends.
+        func task(_ extra: [String: Any]) throws -> TodayTask {
+            var fields: [String: Any] = ["id": "travel", "title": "Study", "day": "2026-09-24", "kind": "study", "duration_minutes": 60,
+                                         "priority": 2, "status": "active", "revision": 1]
+            fields.merge(extra) { $1 }
+            return try JSONDecoder().decode(TodayTask.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        for extra: [String: Any] in [["timezone": la, "pinned_start": 1790317800.0], ["timezone": la, "due_ts": 1790285400.0],
+                                     [:], ["timezone": "Not/AZone"], ["timezone": "Asia/Tokyo"], ["day": "2026-03-08", "timezone": la]] {
+            let t = try task(extra)
+            // Without a usable zone the task is edited in this computer's, which differs from one to the next.
+            guard let named = extra["timezone"] as? String, TimeZone(identifier: named) != nil else { continue }
+            vector("TodayTask.editingTimeZone", ["self_": t], t.editingTimeZone)
+            vector("TodayTask.initialDeadline", ["self_": t, "fallback": Date(timeIntervalSince1970: 1_790_000_000)],
+                   t.initialDeadline(fallback: Date(timeIntervalSince1970: 1_790_000_000)))
+        }
+        let pinned = try task(["timezone": la, "pinned_start": 1790317800.0])
+        vector("TodayTask.editFields", ["self_": pinned, "title": "Renamed", "kind": "study", "priority": 1, "minutes": 90,
+                                        "due": Date(timeIntervalSince1970: 1790285400), "pin": Date(timeIntervalSince1970: 1790317800)],
+               pinned.editFields(title: "Renamed", kind: "study", priority: 1, minutes: 90,
+                                 due: Date(timeIntervalSince1970: 1790285400), pin: Date(timeIntervalSince1970: 1790317800)))
+
+        // Civil days: the end of a day that lasts 23 or 25 hours, and days whose midnight a clock change skips.
+        for (day, zone) in [("2026-03-08", la), ("2026-11-01", la), ("2026-09-24", "Asia/Tokyo"), ("2026-10-04", "Australia/Lord_Howe"),
+                            ("2026-04-05", "Australia/Lord_Howe"), ("2026-03-08", "America/Havana"), ("2026-11-01", "America/Havana"),
+                            ("2026-09-06", "America/Santiago"), ("2026-04-05", "America/Santiago"), ("2026-02-28", "UTC"),
+                            ("2026-02-30", "UTC"), ("2026-13-01", "UTC"), ("2026-12-31", "Pacific/Kiritimati"), ("2026-4", "UTC"),
+                            ("", "UTC"), ("2026-10-24", "Not/AZone")] {
+            vector("TodayModel.defaultDeadline", ["day": day, "zone": TimeZone(identifier: zone) ?? TimeZone(identifier: "UTC")!],
+                   TodayModel.defaultDeadline(for: day, in: TimeZone(identifier: zone) ?? TimeZone(identifier: "UTC")!))
+        }
+        for hour in [0, 1, 9, 12, 13, 18, 23, 24] {
+            for locale in ["en_US", "en_GB", "de_DE"] {
+                vector("TodayModel.workingHourLabel", ["hour": hour, "locale": Locale(identifier: locale)],
+                       TodayModel.workingHourLabel(hour, locale: Locale(identifier: locale)))
+            }
+        }
+        for minute in [0, 30, 495, 510, 720, 1050, 1410, 1439, 1440] {
+            for locale in ["en_US", "en_GB"] {
+                vector("TodayModel.workingMinuteLabel", ["minute": minute, "locale": Locale(identifier: locale)],
+                       TodayModel.workingMinuteLabel(minute, locale: Locale(identifier: locale)))
+            }
+        }
+        for failures in [0, 1, 2, 3, 4, 5, 6, 9] {
+            vector("TodayModel.retryDelay", ["failures": failures],
+                   Double(TodayModel.retryDelay(after: failures).components.seconds))
+        }
+        let late = Date(timeIntervalSince1970: 1_800_000_000)
+        for (before, minutes) in [(3600.0, 15), (600.0, 15), (0.0, 0), (60.0, 60)] {
+            vector("TodayModel.runningLateTime", ["now": late.addingTimeInterval(-before), "delayMinutes": minutes, "dayEnd": late],
+                   TodayModel.runningLateTime(now: late.addingTimeInterval(-before), delayMinutes: minutes, dayEnd: late))
+        }
+        for (open, idle) in [(true, 86_400.0), (false, 0.0), (false, 599.0), (false, 600.0), (false, 100_000.0)] {
+            vector("DayRefreshPace.interval", ["notchOpen": open, "secondsSinceInput": idle],
+                   Double(DayRefreshPace.interval(notchOpen: open, secondsSinceInput: idle).components.seconds))
+        }
+
+        // The summary the service kept.
+        let at = 1_800_043_200.0, hour = 3600.0
+        let sameDay: (Date) -> Bool = { $0.timeIntervalSince1970 > at - 12 * hour }
+        let objects: [[String: Any]] = [
+            ["text": "**Inbox — 3 emails**\n- Ann: Lunch", "composed_at": at - hour, "part_of_day": "morning"],
+            ["text": "  "], ["text": "x", "composed_at": "soon"], ["text": "x", "composed_at": 0], ["text": "x", "composed_at": -5.0],
+            ["text": "x", "composed_at": true], ["composed_at": 5.0], ["text": 4, "composed_at": 5.0]]
+        for obj in objects { vector("StoredBrief.parse", ["obj": obj, "day": "2027-01-15"], StoredBrief.parse(obj, day: "2027-01-15")) }
+        let kept = StoredBrief.parse(objects[0], day: "2027-01-15")
+        let liveNow = (text: "live", at: Date(timeIntervalSince1970: at))
+        let stale = (text: "old", at: Date(timeIntervalSince1970: at - 2 * hour))
+        let yesterday = (text: "yesterday", at: Date(timeIntervalSince1970: at - 20 * hour))
+        let tie = (text: "tie", at: Date(timeIntervalSince1970: at - hour))
+        let sameDayFunction = VectorFunction(name: "sameDay")
+        for live in [nil, liveNow, stale, yesterday, tie] {
+            for stored in [nil, kept] {
+                vector("StoredBrief.newest", ["live": live, "stored": stored, "sameDay": sameDayFunction],
+                       StoredBrief.newest(live: live, stored: stored, sameDay: sameDay))
+            }
+        }
+        for shown in [nil, liveNow, stale, (text: "live", at: liveNow.at.addingTimeInterval(1)), (text: "other", at: liveNow.at)] {
+            for live in [nil, liveNow] {
+                vector("StoredBrief.shownIsLive", ["shown": shown, "live": live], StoredBrief.shownIsLive(shown: shown, live: live))
+            }
+        }
+
+        // What a reply says apart from what changes on every read.
+        let replies = [
+            #"{"day":"2026-10-22","generated_at":1000.5,"trace_id":"abc","revision":3,"url":"a/b","name":"Zoë","nested":{"z":1,"a":[1,2.5,true,null]}}"#,
+            #"{"generated_at":1,"workspace":{"generated_at":2,"proposed_plan":{"generated_at":3,"blocks":[]},"x":1.0},"b":2,"a":"é\n\"q\""}"#,
+            #"{"workspace":"text","trace_id":null}"#, #"{"workspace":{"proposed_plan":7}}"#, "[1,2]", "not json", "{}"]
+        for reply in replies {
+            vector("TodayPlanFingerprint.of", ["data": reply], TodayPlanFingerprint.of(Data(reply.utf8)))
+        }
+
+        // The pickers' hours and the deadline field's state.
+        for including in [0, 30, 495, 510, 1410, 1415, 1440, -5, 2000] {
+            vector("TodayHoursDraft.startOptions", ["including": including], TodayHoursDraft.startOptions(including: including))
+            vector("TodayHoursDraft.endOptions", ["including": including], TodayHoursDraft.endOptions(including: including))
+        }
+        var hours = TodayHoursDraft()
+        let h0 = hours
+        hours.follow(start: 510, end: 1050)
+        vector("TodayHoursDraft.follow", ["self_": h0, "start": 510, "end": 1050], hours)
+        let h1 = hours
+        hours.follow(start: 510, end: 1440)
+        vector("TodayHoursDraft.follow", ["self_": h1, "start": 510, "end": 1440], hours)
+        let h2 = hours
+        hours.setEnd(1020)
+        vector("TodayHoursDraft.setEnd", ["self_": h2, "minute": 1020], hours)
+        let h3 = hours
+        hours.follow(start: 540, end: 1080)
+        vector("TodayHoursDraft.follow", ["self_": h3, "start": 540, "end": 1080], hours)
+        let h4 = hours
+        hours.reset()
+        vector("TodayHoursDraft.reset", ["self_": h4], hours)
+        let h5 = hours
+        hours.setStart(480)
+        vector("TodayHoursDraft.setStart", ["self_": h5, "minute": 480], hours)
+
+        var draft = TodayDeadlineDraft()
+        draft.setEnabled(true, day: "2026-09-25", zone: TimeZone(identifier: la)!)   // starts from the clock; not recorded
+        let d0 = draft
+        vector("TodayDeadlineDraft.selectedDate", ["self_": d0], d0.selectedDate)
+        draft.setEnabled(false, day: "2026-09-25", zone: TimeZone(identifier: la)!)
+        vector("TodayDeadlineDraft.setEnabled", ["self_": d0, "enabled": false, "day": "2026-09-25", "zone": TimeZone(identifier: la)!], draft)
+        let d1 = draft
+        vector("TodayDeadlineDraft.selectedDate", ["self_": d1], d1.selectedDate)
+        draft.rebaseDefault(day: "2026-09-26", zone: TimeZone(identifier: "Asia/Tokyo")!)
+        vector("TodayDeadlineDraft.rebaseDefault", ["self_": d1, "day": "2026-09-26", "zone": TimeZone(identifier: "Asia/Tokyo")!], draft)
+        let d2 = draft
+        draft.selectDate(Date(timeIntervalSince1970: 1_790_281_800))
+        vector("TodayDeadlineDraft.selectDate", ["self_": d2, "date": Date(timeIntervalSince1970: 1_790_281_800)], draft)
+        let d3 = draft
+        draft.rebaseDefault(day: "2026-09-27", zone: TimeZone(identifier: la)!)
+        vector("TodayDeadlineDraft.rebaseDefault", ["self_": d3, "day": "2026-09-27", "zone": TimeZone(identifier: la)!], draft)
+        draft.setEnabled(true, day: "2026-09-27", zone: TimeZone(identifier: la)!)
+        vector("TodayDeadlineDraft.setEnabled", ["self_": d3, "enabled": true, "day": "2026-09-27", "zone": TimeZone(identifier: la)!], draft)
+        vector("TodayDeadlineDraft.selectedDate", ["self_": draft], draft.selectedDate)
+        var reset = draft
+        let resetAnswer = reset.resetToDefault(day: "2026-09-27", zone: TimeZone(identifier: la)!)
+        vector("TodayDeadlineDraft.resetToDefault", ["self_": draft, "day": "2026-09-27", "zone": TimeZone(identifier: la)!], resetAnswer)
+        vector("TodayDeadlineDraft.resetToDefault.state", ["self_": draft, "day": "2026-09-27", "zone": TimeZone(identifier: la)!], reset)
+        var badReset = draft
+        let badAnswer = badReset.resetToDefault(day: "soon", zone: TimeZone(identifier: la)!)
+        vector("TodayDeadlineDraft.resetToDefault", ["self_": draft, "day": "soon", "zone": TimeZone(identifier: la)!], badAnswer)
+        vector("TodayDeadlineDraft.resetToDefault.state", ["self_": draft, "day": "soon", "zone": TimeZone(identifier: la)!], badReset)
+
+        // "Caught for you": the line under each record.
+        func attention(_ fields: [String: Any]) throws -> AttentionRecord {
+            var row: [String: Any] = ["source_id": "s", "state": "shadow", "decided_at": 1000.0]
+            row.merge(fields) { $1 }
+            return try JSONDecoder().decode(AttentionRecord.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        for fields: [String: Any] in [
+            [:], ["state": "created", "title": "Quad at 6PM", "undoable": true, "when": "today 6:00 PM", "quote": "meet me"],
+            ["state": "capped"], ["state": "unknown"], ["state": "failed"], ["state": "undone"], ["state": "already_on_file"],
+            ["state": "novel"], ["paired": true], ["paired": true, "effects": [:] as [String: Any]],
+            ["paired": true, "state": "partial", "effects": ["calendar": ["status": "succeeded"], "reminder": ["status": "failed"]]],
+            ["paired": true, "state": "unknown", "effects": ["calendar": ["status": "unknown"], "reminder": ["status": "succeeded"]]],
+            ["paired": true, "effects": ["reminder": ["status": "claimed"], "calendar": ["status": "already_on_file"]]],
+            ["paired": true, "effects": ["calendar": ["status": "needs_duration"], "reminder": ["status": "blocked", "error": "x"]]],
+            ["paired": true, "effects": ["other": ["status": "succeeded"]]],
+        ] {
+            let record = try attention(fields)
+            vector("AttentionRecord.label", ["self_": record], record.label)
+        }
     }
 
     @MainActor

@@ -7,6 +7,8 @@ record of the conversation.
 """
 from __future__ import annotations
 
+from service import hostplatform
+
 # The modes. The raw value is shared with the app (IdeateKind.swift) by id, so never rename one.
 KINDS = ("brainstorm", "refine", "sketch", "write")
 DEFAULT_KIND = "brainstorm"
@@ -14,7 +16,8 @@ DEFAULT_KIND = "brainstorm"
 # Every reply. Short, because Gemma follows short prompts better, and every token here is
 # prefilled on every turn. Harbor's Ask style applies: plain Markdown, never a table.
 SYSTEM_PROMPT = (
-    "You are Ideate, a creative partner inside Harbor on this Mac. You help the person "
+    "You are Ideate, a creative partner inside Harbor on this "
+    f"{'computer' if hostplatform.IS_LINUX else 'Mac'}. You help the person "
     "brainstorm, sharpen ideas, sketch things out and write first drafts.\n"
     "- Be concrete, varied and a little bold. No preamble, no filler, no praise of the question.\n"
     "- Use short Markdown: bullet lists, **bold** for the key words, a heading only when it helps. "

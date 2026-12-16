@@ -1166,9 +1166,19 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/discovery/__init__.py',
     'service/discovery/contracts.py',
     'service/discovery/store.py',
+    'service/hostplatform.py',  # which system this is, for email_tools' wording; stdlib only
     'service/inference/__init__.py',
     'service/message_content.py',
     'service/paths.py',
+    'service/providers/__init__.py',
+    'service/providers/mail/__init__.py',
+    # Which mailboxes there are, on Linux: read from a list in Harbor's folder. No provider's code.
+    'service/providers/mail/accounts.py',
+    'service/providers/mail/base.py',
+    'service/providers/mail/identity.py',  # the Day plan email's own addresses; imported by reader, effects only when called
+    'service/providers/mail/publish.py',
+    'service/providers/mail/reader.py',
+    'service/providers/mail/wording.py',  # email_tools' sentences for Linux; text only, no effects
     'service/publication_authority.py',
     'service/gmail_behavior_history.py',
     'service/gmail_source.py',
@@ -1302,6 +1312,8 @@ def audit(event, args):
     elif event in ('os.remove', 'os.rmdir', 'os.mkdir', 'os.chmod', 'os.utime', 'os.rename', 'os.link', 'os.symlink'):
         indexes = (0, 1) if event in ('os.rename', 'os.link', 'os.symlink') else (0,)
         for index in indexes:
+            if len(args) > index and isinstance(args[index], int):
+                continue  # an already-open descriptor (os.fchmod, os.utime(fd)); its path was checked at the open event
             if len(args) <= index or not inside(os.fsdecode(args[index]), ROOT):
                 deny('path mutation outside private fixture: ' + event)
     elif event == 'open' and args and isinstance(args[0], (str, bytes, os.PathLike)):
@@ -1325,7 +1337,7 @@ class ImportFence:
             deny('unapproved service import: ' + fullname)
         return None
 fence = ImportFence()
-for event, args in [('subprocess.Popen', ()), ('socket.connect', ()), ('sqlite3.connect', ('/outside/fixture.db',)), ('open', ('/outside/fixture.txt', 'w', os.O_WRONLY)), ('os.remove', ('/outside/fixture.txt', -1)), ('os.rename', (str(ROOT/'tmp'/'source'), '/outside/destination', -1, -1))]:
+for event, args in [('subprocess.Popen', ()), ('socket.connect', ()), ('sqlite3.connect', ('/outside/fixture.db',)), ('open', ('/outside/fixture.txt', 'w', os.O_WRONLY)), ('os.remove', ('/outside/fixture.txt', -1)), ('os.chmod', ('/outside/fixture.txt', 0o600, -1)), ('os.rename', (str(ROOT/'tmp'/'source'), '/outside/destination', -1, -1))]:
     try:
         audit(event, args)
     except ForbiddenEffect:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import platform
 import subprocess
 
+from service import hostplatform
 from service.tools.registry import register
 
 _TIMEOUT = 20
@@ -209,3 +210,8 @@ def window_control(action: str, app: str = "") -> str:
     return f"{said[action]} the {'front' if not app.strip() else app.strip()} window."
 
 
+# The Linux build answers to the same tool names with its own functions and wording. This
+# is the last module in service/tools/__init__.py to register one of those tools.
+if hostplatform.IS_LINUX:
+    from service.linux.desktop import tools as _linux_tools
+    _linux_tools.install()

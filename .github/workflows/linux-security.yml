@@ -1,0 +1,109 @@
+name: Linux security
+
+# The Linux build's security boundaries on a real Ubuntu: the keyring, the command
+# sandbox and the vault (linux/jail). Everything here is invented data in temporary
+# folders; nothing signs, publishes or uses secrets. No AppArmor profile is installed:
+# Ubuntu's own switch for user namespaces picks the sandbox's form.
+
+on:
+  pull_request:
+    branches: ['linux/full']
+    paths:
+      - 'service/**'
+      - 'linux/**'
+      - 'tests/**'
+      - 'build-support/requirements-linux-test.lock'
+      - '.github/workflows/linux-security.yml'
+  push:
+    branches: ['linux/full']
+    paths:
+      - 'service/**'
+      - 'linux/**'
+      - 'tests/**'
+      - 'build-support/requirements-linux-test.lock'
+      - '.github/workflows/linux-security.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-security-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  live-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as linux-build.yml
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y dbus gnome-keyring bubblewrap gocryptfs fuse3
+      - name: Tests for these parts
+        run: python -m pytest -q tests/test_linux_secrets.py tests/test_linux_secrets_bus.py tests/test_linux_secret_stores.py tests/test_linux_sandbox.py tests/test_linux_policy.py tests/test_linux_policy_choices.py tests/test_linux_vault.py tests/test_linux_vault_crashes.py tests/linux/packages/test_doctor.py
+      - name: The keyring, for real
+        run: bash linux/jail/with_test_keyring.sh python linux/jail/secrets_live_check.py --on-a-test-bus
+      # As Ubuntu 24.04 ships: bubblewrap may not start, so this is the Landlock form.
+      - name: The sandbox on Ubuntu as it ships
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          uname -r
+          dbus-run-session -- python linux/jail/jail_live_check.py landlock
+      - name: The sandbox with bubblewrap, as on a system that lets it start
+        if: success() || failure()
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          dbus-run-session -- python linux/jail/jail_live_check.py bwrap
+      - name: No sandbox at all
+        if: success() || failure()
+        run: python linux/jail/jail_live_check.py none
+      - name: The vault, for real
+        if: success() || failure()
+        run: |
+          root="$(mktemp -d "$RUNNER_TEMP/vault.XXXXXX")"
+          bash linux/jail/with_test_keyring.sh python linux/jail/vault_live_check.py --root "$root" --keyring
+
+  # systemd-run changed what it does with $ in v258; the machine above has v255.
+  newer-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned by digest: the job installs into them as root.
+        image:
+          - 'archlinux:latest@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc'
+          - 'fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as linux-build.yml
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Both forms with systemd 258 or later
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          linux/jail/newer_systemd.sh "$IMAGE" "$pythonLocation" bwrap landlock
+        env:
+          IMAGE: ${{ matrix.image }}

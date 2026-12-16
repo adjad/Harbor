@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.harbor" path="/org/gnome/shell/extensions/harbor/">
+    <key name="ask" type="as">
+      <default>["&lt;Control&gt;&lt;Alt&gt;space"]</default>
+      <summary>Ask Harbor</summary>
+    </key>
+    <key name="ask-voice" type="as">
+      <default>["&lt;Control&gt;&lt;Alt&gt;&lt;Shift&gt;space"]</default>
+      <summary>Ask Harbor by voice</summary>
+    </key>
+    <key name="look" type="as">
+      <default>["&lt;Control&gt;&lt;Alt&gt;l"]</default>
+      <summary>Show Harbor what is on screen</summary>
+    </key>
+    <key name="search" type="as">
+      <default>["&lt;Control&gt;&lt;Alt&gt;f"]</default>
+      <summary>Search with Harbor</summary>
+    </key>
+  </schema>
+</schemalist>

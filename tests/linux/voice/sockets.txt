@@ -1,0 +1,2 @@
+# voice: tests whose real branch needs what Simulation QA's sandbox refuses.
+tests/test_linux_voice_talk.py   # a stand-in far-away model on a local port, and a stand-in speech service on a Unix socket

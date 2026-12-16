@@ -1,0 +1,17 @@
+# Voice on Linux: synthetic documents, pictures and clips, stand-in converter programs, tmp_path folders.
+tests/test_linux_readers.py
+tests/test_linux_voice_ocr.py
+tests/test_linux_voice_packs.py
+# Ask by voice and read aloud: numbers and names as words, how words sound, the end of a question, sound
+# files, a stand-in speech process, microphone, player and speech service; tmp_path as the home folder.
+tests/test_linux_voice_spoken.py
+tests/test_linux_voice_g2p.py
+tests/test_linux_voice_audio.py
+tests/test_linux_voice_engine.py
+tests/test_linux_voice_talk.py
+# Meetings: a stand-in microphone, speaker, speech model and notifier; tmp_path as the home folder.
+tests/test_linux_voice_meeting.py
+# The real models on a pretend microphone and speakers, run by linux-voice.yml; here they skip,
+# with no PipeWire and LINUX_VOICE_MODELS unset, and download nothing.
+tests/linux/voice/test_devices.py
+tests/linux/voice/test_spoken_for_real.py

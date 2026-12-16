@@ -125,6 +125,14 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
           "no fingerprint, no Clear and no Later")
     check(NeedsYouActionsModel.failure(status: 404, detail: nil, action: .clear) == "That's no longer in Needs you.",
           "a gone row")
+    for status in [0, 200, 404, 409, 500, 502] {
+        for detail in [nil, "", "Gone."] as [String?] {
+            for action in NeedsYouRowAction.allCases {
+                vector("NeedsYouActionsModel.failure", ["status": status, "detail": detail, "action": action],
+                       NeedsYouActionsModel.failure(status: status, detail: detail, action: action))
+            }
+        }
+    }
 
     // Later: hidden until tomorrow morning, on this Mac only.
     func at(_ calendar: Calendar, _ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
@@ -137,7 +145,10 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     var weekdays = UserHours()
     weekdays.isSet = true
     weekdays.working = UserHours.Window(start: 9 * 60 + 30, end: 17 * 60)
-    let until = { (now: Date, hours: UserHours?) in NeedsYouSnooze.until(now: now, hours: hours, calendar: newYork) }
+    let until = { (now: Date, hours: UserHours?) in
+        vector("NeedsYouSnooze.until", ["now": now, "hours": hours, "calendar": weekCalendarVector(newYork)],
+               NeedsYouSnooze.until(now: now, hours: hours, calendar: newYork))
+    }
     // Wednesday 4 March 2026, 15:00.
     check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), nil)) == [3, 5, 8, 0], "hours unknown: 8:00 tomorrow")
     check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), weekdays)) == [3, 5, 9, 30],
@@ -179,6 +190,30 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     check(NeedsYouSnooze.isInside(23 * 60, lateQuiet.quiet) && NeedsYouSnooze.isInside(0, lateQuiet.quiet)
           && !NeedsYouSnooze.isInside(9 * 60, lateQuiet.quiet) && !NeedsYouSnooze.isInside(22 * 60, lateQuiet.quiet),
           "inside a window that wraps midnight, its end not included")
+    for window in [lateQuiet.quiet, UserHours.Window(start: 9 * 60, end: 17 * 60), UserHours.Window(start: 0, end: 0)] {
+        for minute in [0, 539, 540, 1019, 1020, 1319, 1320, 1380, 1439] {
+            vector("NeedsYouSnooze.isInside", ["minute": minute, "window": window], NeedsYouSnooze.isInside(minute, window))
+        }
+    }
+    let everyHours: [UserHours?] = [nil, weekdays, unset, sundays, nights, lateQuiet, quietOff, dayQuiet, toMidnight, quietEarlyWork]
+    for hours in everyHours {
+        for weekday in 0...6 {
+            vector("NeedsYouSnooze.morningMinute", ["hours": hours, "weekday": weekday],
+                   NeedsYouSnooze.morningMinute(hours: hours, weekday: weekday))
+        }
+    }
+    // 2026-03-04 15:00 local, then the hours at each of those, in two other zones.
+    for hours in everyHours {
+        for (zone, first) in [("Asia/Kolkata", 1), ("Pacific/Auckland", 2), ("America/Sao_Paulo", 1)] {
+            var other = Calendar(identifier: .gregorian)
+            other.timeZone = TimeZone(identifier: zone)!
+            other.firstWeekday = first
+            for moment in [at(other, 2026, 3, 4, 15), at(other, 2026, 3, 8, 3, 30), at(other, 2026, 12, 31, 23, 59)] {
+                vector("NeedsYouSnooze.until", ["now": moment, "hours": hours, "calendar": weekCalendarVector(other)],
+                       NeedsYouSnooze.until(now: moment, hours: hours, calendar: other))
+            }
+        }
+    }
     // After midnight, "tomorrow" is the coming morning.
     check(wall(newYork, until(at(newYork, 2026, 3, 5, 0, 30), weekdays)) == [3, 5, 9, 30], "00:30: this morning")
     check(wall(newYork, until(at(newYork, 2026, 3, 5, 3, 59), nil)) == [3, 5, 8, 0], "03:59: this morning")
@@ -200,12 +235,14 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     var santiago = Calendar(identifier: .gregorian)
     santiago.timeZone = TimeZone(identifier: "America/Santiago")!
     let skipEve = at(santiago, 2026, 9, 5, 15)
-    let skip = NeedsYouSnooze.until(now: skipEve, hours: nil, calendar: santiago)
+    let skip = vector("NeedsYouSnooze.until", ["now": skipEve, "hours": nil, "calendar": weekCalendarVector(santiago)],
+                      NeedsYouSnooze.until(now: skipEve, hours: nil, calendar: santiago))
     check(wall(santiago, skip) == [9, 6, 8, 0], "a day with no midnight: \(wall(santiago, skip))")
     var midnightStart = weekdays
     midnightStart.workingDays = Set(0...6)
     midnightStart.working = UserHours.Window(start: 0, end: 8 * 60)
-    let gap = NeedsYouSnooze.until(now: skipEve, hours: midnightStart, calendar: santiago)
+    let gap = vector("NeedsYouSnooze.until", ["now": skipEve, "hours": midnightStart, "calendar": weekCalendarVector(santiago)],
+                     NeedsYouSnooze.until(now: skipEve, hours: midnightStart, calendar: santiago))
     check(gap > skipEve && santiago.component(.day, from: gap) == 6 && santiago.component(.hour, from: gap) <= 1,
           "a start that doesn't exist that day moves to the first time that does: \(wall(santiago, gap))")
 
@@ -213,6 +250,23 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     let t = Date(timeIntervalSince1970: 1_000)
     check(NeedsYouSnooze.isSnoozed("a", in: ["a": 1_001], now: t) && !NeedsYouSnooze.isSnoozed("a", in: ["a": 1_000], now: t)
           && !NeedsYouSnooze.isSnoozed("b", in: ["a": 1_001], now: t), "snoozed only until its time")
+    for (key, until) in [("a", 1_001.0), ("a", 1_000.0), ("a", 999.5), ("b", 1_001.0)] {
+        vector("NeedsYouSnooze.isSnoozed", ["key": key, "snoozed": ["a": until], "now": t],
+               NeedsYouSnooze.isSnoozed(key, in: ["a": until], now: t))
+    }
+    vector("NeedsYouSnooze.isSnoozed", ["key": "a", "snoozed": [String: Double](), "now": t],
+           NeedsYouSnooze.isSnoozed("a", in: [:], now: t))
+    vector("NeedsYouSnooze.pruned", ["snoozed": ["a": 999.0, "b": 1_000.0, "c": 1_001.0], "now": t],
+           NeedsYouSnooze.pruned(["a": 999, "b": 1_000, "c": 1_001], now: t))
+    let oldKeys: [String: Double] = [
+        "later:assistant/needs_you/reminders:a9@29800000": 5_000, "later:assistant/needs_you/reminders:a9@29800001": 6_000,
+        "later:assistant/proactive/todos/todo:b@29800000": 5_000, "email:x#y": 7_000, "later:assistant/needs_you/no-stamp": 1,
+        "later-id:assistant/needs_you/reminders:a9": 4_000,
+    ]
+    vector("NeedsYouSnooze.carriedOver", ["snoozed": oldKeys], NeedsYouSnooze.carriedOver(oldKeys))
+    vector("NeedsYouSnooze.carriedOver", ["snoozed": [String: Double]()], NeedsYouSnooze.carriedOver([:]))
+    vector("NeedsYouSnooze.carriedKey", ["route": NeedsYouRow.needsYouRoute, "id": "reminders:a9"],
+           NeedsYouSnooze.carriedKey(route: NeedsYouRow.needsYouRoute, id: "reminders:a9"))
     check(NeedsYouSnooze.pruned(["a": 999, "b": 1_000, "c": 1_001], now: t) == ["c": 1_001], "pruning drops the ones back")
 
     // The model: Later reads the hours, posts nothing, hides the row, keeps it.
@@ -376,6 +430,42 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
           && NeedsYouRow.laterKey(route: NeedsYouRow.todoRoute, id: "todo:a", stamp: 120)
           != NeedsYouRow.laterKey(route: NeedsYouRow.threadRoute, id: "todo:a", stamp: 120),
           "an undated to-do keys on its id alone; routes stay apart")
+
+    // Linux vectors for the rows' own rules.
+    for row in [reminder, mail, todo, thread, bare, topRow, listRow, asked, untied] {
+        vector("NeedsYouRow.actions", ["self_": row], row.actions)
+        vector("NeedsYouRow.dismissalKey", ["self_": row], row.dismissalKey)
+        vector("NeedsYouRow.snoozeKey", ["self_": row], row.snoozeKey)
+        for action in NeedsYouRowAction.allCases {
+            vector("NeedsYouRow.help", ["self_": row, "action": action], row.help(action))
+        }
+        for moment in [nil, stamp, 90.0, -61.0, Double.nan, Double.infinity] as [Double?] {
+            vector("NeedsYouRow.laterTied", ["self_": row, "to": moment], row.laterTied(to: moment))
+        }
+    }
+    for (route, id, moment) in [(NeedsYouRow.todoRoute, "todo:a", nil), (NeedsYouRow.threadRoute, "thread:t1", 1_788_000_000.0),
+                                (NeedsYouRow.needsYouRoute, "reminders:a1", 59.9), (NeedsYouRow.todoRoute, "todo:z", -0.5),
+                                (NeedsYouRow.todoRoute, "todo:z", Double.nan)] as [(String, String, Double?)] {
+        vector("NeedsYouRow.laterKey", ["route": route, "id": id, "stamp": moment], NeedsYouRow.laterKey(route: route, id: id, stamp: moment))
+    }
+    let hoursSamples: [[String: Any]] = [
+        [:],
+        ["working": ["start_minute": 570, "end_minute": 1020, "days": [0, 1, 2, 3, 4]], "is_set": true],
+        ["working": ["start_minute": 1440, "end_minute": 60, "days": [9, -1, 6, true, 2.7, "x"]],
+         "quiet": ["start_minute": 0, "end_minute": 0], "offer_moves": false, "brief_times": [600, 60, 600, 5000, -1, 0],
+         "max_brief_times": 3],
+        ["working": ["start_minute": true, "end_minute": 20], "quiet": "x", "max_brief_times": 0, "brief_times": [], "is_set": 7],
+        ["working": ["start_minute": 570.9, "end_minute": 1021, "days": []], "quiet": ["start_minute": 1441, "end_minute": 5],
+         "offer_moves": "no", "is_set": 1, "max_brief_times": 12],
+        ["quiet": ["start_minute": 23 * 60, "end_minute": 9 * 60], "is_set": false, "brief_times": [480, 780]],
+        ["offer_moves": 0, "is_set": 0.0, "working": ["start_minute": 60, "end_minute": 120, "days": [3.0, 3.9, 4]]],
+    ]
+    for sample in hoursSamples {
+        let text = String(decoding: try! JSONSerialization.data(withJSONObject: sample, options: [.sortedKeys]), as: UTF8.self)
+        let hours = UserHours(json: sample)
+        vector("UserHours.fromJSON", ["json": text], hours)
+        vector("UserHours.quietIsOff", ["self_": hours], hours.quietIsOff)
+    }
 
     // The legacy Top 3: hidden rows leave before the cut, so the next candidate fills in.
     let picked = (1...4).map { n in

@@ -162,9 +162,16 @@ def _wrong_account_path(path: str) -> str | None:
     to a different one is the kind of guess that, on move_path or write_file,
     would act on a file the user never named.
     """
+    from service import hostplatform
     p = (path or "").strip()
-    if not p.startswith("/Users/"):
+    # On Linux a guess is spelled either way: /home/<name>, or the Mac's /Users/<name>.
+    if not p.startswith(("/Users/", "/home/") if hostplatform.IS_LINUX else "/Users/"):
         return None
+    if hostplatform.IS_LINUX:
+        home = str(Path.home())
+        # A home kept deeper than usual (/home/team/name), or a real shared folder in /home.
+        if p == home or p.startswith(home + "/") or Path(*Path(p).parts[:3]).is_dir():
+            return None
     parts = p.split("/")                      # ['', 'Users', '<account>', ...]
     if len(parts) < 3 or not parts[2]:
         return None
@@ -217,6 +224,7 @@ def _wrong_account_path(path: str) -> str | None:
 )
 def run_shell(cmd: str) -> str:
     from service.router.model_led import BuiltinCompletion
+    undone: list[str] = []              # said even when the command failed or ran out of time
     try:
         from service.safety.policy import Tier, decide
 
@@ -231,8 +239,9 @@ def run_shell(cmd: str) -> str:
             return _run_plain_delete(cmd, targets)
         note = ""
         if decision.shell_argv is not None:
-            p = subprocess.run(
-                decision.shell_argv, shell=False, capture_output=True, text=True,
+            argv = _contained_read(decision.shell_argv)
+            p, note = _run_and_settle(
+                argv, shell=False, capture_output=True, text=True,
                 timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         else:
@@ -242,19 +251,44 @@ def run_shell(cmd: str) -> str:
             # Harbor's own folder: the policy above reads the command's text, and a name built
             # at run time is not in the text.
             argv, contained = shell_sandbox.contain(["/bin/sh", "-c", cmd])
-            p = subprocess.run(argv, shell=False, capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL,
-                               timeout=120, cwd=str(Path.home()), env=child_environment())
-            note = shell_sandbox.explain(contained, p.returncode, p.stderr)
+            with shell_sandbox.watched(undone):
+                p, trouble = _run_and_settle(argv, shell=False, capture_output=True, text=True,
+                                             stdin=subprocess.DEVNULL,
+                                             timeout=120, cwd=str(Path.home()), env=child_environment())
+            note = "\n".join([*filter(None, [trouble or shell_sandbox.explain(contained, p.returncode, p.stderr)]),
+                              *undone])
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
         out = _clip(out.strip() or f"(exit {p.returncode}, no output)")
         return BuiltinCompletion(out + ("\n" + note if note else ""),
                                  tool_name="run_shell", completion_code=p.returncode,
                                  phase="read" if decision.shell_argv is not None else "mutation")
     except subprocess.TimeoutExpired:
-        return "(command timed out after 120s)"
+        return "\n".join(["(command timed out after 120s)", *undone])
     except Exception as e:  # noqa: BLE001
-        return f"(error running command: {e})"
+        return "\n".join([f"(error running command: {e})", *undone])
+
+
+def _run_and_settle(argv, **kwargs) -> tuple[subprocess.CompletedProcess, str]:
+    """subprocess.run for what shell_sandbox.contain() gave, and a sentence when the sandbox
+    can't say that it ran. Proof that nothing ran raises GuardUnavailable."""
+    from service.safety import shell_sandbox
+    try:
+        done = subprocess.run(argv, **shell_sandbox.given(argv), **kwargs)
+    finally:
+        trouble = shell_sandbox.settle(argv)
+    if trouble and shell_sandbox.nothing_ran(trouble):
+        raise shell_sandbox.GuardUnavailable(trouble)
+    return done, trouble
+
+
+def _contained_read(argv) -> list[str]:
+    """One of the fixed read-only commands (policy.read_only_shell_argv), which a Mac runs as
+    it is. On Linux nothing the model asks for runs outside the sandbox."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return argv
+    from service.safety import shell_sandbox
+    return shell_sandbox.contain(list(argv), read_only=True)[0]
 
 
 def _run_plain_delete(cmd: str, judged) -> str:
@@ -281,12 +315,12 @@ def _run_plain_delete(cmd: str, judged) -> str:
     argv, _ = again
     from service.safety import shell_sandbox
     argv, contained = shell_sandbox.contain(list(argv))     # the same write guard as any command
-    p = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=120,
-                       cwd=str(Path.home()), stdin=subprocess.DEVNULL,
-                       env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+    p, trouble = _run_and_settle(argv, shell=False, capture_output=True, text=True, timeout=120,
+                                 cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                                 env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
     out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
     out = _clip(out.strip() or f"(exit {p.returncode}, no output)")
-    if note := shell_sandbox.explain(contained, p.returncode, p.stderr):
+    if note := trouble or shell_sandbox.explain(contained, p.returncode, p.stderr):
         out += "\n" + note
     return BuiltinCompletion(out, tool_name="run_shell", completion_code=p.returncode, phase="mutation")
 
@@ -304,11 +338,11 @@ def _run_private_shell_read(cmd: str) -> str:
     if decision.tier is Tier.DENY:
         return f"(error: blocked by safety policy: {decision.reason})"
     try:
-        p = subprocess.run(argv, shell=False, capture_output=True, text=True,
-                           timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
-                           env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+        p, note = _run_and_settle(_contained_read(argv), shell=False, capture_output=True, text=True,
+                                  timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                                  env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
-        return BuiltinCompletion(_clip(out.strip() or f"(exit {p.returncode}, no output)"),
+        return BuiltinCompletion(_clip(out.strip() or f"(exit {p.returncode}, no output)") + ("\n" + note if note else ""),
                                  tool_name="run_shell", completion_code=p.returncode, phase="read")
     except subprocess.TimeoutExpired:
         return "(command timed out after 120s)"
@@ -490,6 +524,22 @@ def _too_large_message(p: Path, size: int) -> str:
             "as a document. Tell the user this plainly; do not retry.)")
 
 
+def _read_in_the_sandbox(p: Path, size: int, *, pdf: bool) -> str:
+    """Linux: no document is taken apart in Harbor's own process, whoever it is from."""
+    from service import document_extract, documents
+    if size > document_extract.LARGE_DOCUMENT_BYTES:
+        return _too_large_message(p, size)
+    try:
+        with p.open("rb") as handle:
+            data = handle.read(document_extract.LARGE_DOCUMENT_BYTES + 1)
+        text, cut = documents.read_contained("document.pdf" if pdf else p.name, data)
+    except ValueError as error:
+        return f"(couldn't read {p}: {error})"
+    except OSError as error:
+        return f"(error reading {p}: {error})"
+    return _clip(text + ("\n\n[the rest of this document was too long to read]" if cut else ""))
+
+
 _STRUCTURED_READERS = {
     ".docx": _read_docx,
     ".xlsx": _read_xlsx,
@@ -574,6 +624,9 @@ def _read_file_page(path: str, offset: int, limit: int) -> str:
         return f"(error reading {p}: {e})"
     head = raw[:8192]
 
+    from service import hostplatform
+    if hostplatform.IS_LINUX and (p.suffix.lower() in (".pdf", *_STRUCTURED_READERS) or head.startswith(b"%PDF-")):
+        return _read_in_the_sandbox(p, size, pdf=head.startswith(b"%PDF-"))
     if p.suffix.lower() == ".pdf" or head.startswith(b"%PDF-"):
         if size > _MAX_DOCUMENT_BYTES:
             return _too_large_message(p, size)

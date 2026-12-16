@@ -1,0 +1,2 @@
+# Files in service/ that start a threading.Timer, with why a test's teardown need not wait (scripts/linux_part_lists.py).
+service/phone_gateway/linux_setup.py: the sweep of a pairing code no phone scanned, 605 s after it is shown; every test that pairs replaces it or threading.Timer (tests/test_linux_phone_gateway.py), so none is left running

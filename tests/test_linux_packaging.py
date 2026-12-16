@@ -6,7 +6,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -18,8 +20,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux" / "packaging"))
 import build_tarball  # noqa: E402
+import build_native  # noqa: E402
+import engine_files  # noqa: E402  (build_tarball put its folder on the path)
 import check_python_licences as licence_check  # noqa: E402
 from harbor_shell import lock as shell_lock  # noqa: E402  (build_tarball put linux/ on the path)
+from harbor_shell.surface import gnome  # noqa: E402
 
 BUILD_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
@@ -48,6 +53,18 @@ PYTHON_LICENSE = b"Invented PSF licence text.\n" + b"x" * 5000 + b"\nInvented la
 JSON_LICENSE = b"Invented JSON for Modern C++ licence.\n"
 
 
+def _engine_entries(left_out: set[str] = set(), extra: tuple = ()) -> list[tuple]:
+    """llama.cpp's archive for this processor, by every name engine_files.py knows."""
+    names = engine_files.NEEDED | engine_files.PROCESSORS["x86_64"] | engine_files.LEFT_OUT
+    texts = {"LICENSE": (b"MIT License\n\nCopyright (c) invented\n", 0o644)}
+    entries = []
+    for name in sorted(names - left_out):
+        real = next((other for other in sorted(names) if other.startswith(name + ".") and other[len(name) + 1:][:1].isdigit()), None)
+        data, extra_field = (None, real) if real else texts.get(name, (b"\x7fELF invented\n", 0o755))
+        entries.append((f"llama-b12977/{name}", data, extra_field))
+    return entries + list(extra)
+
+
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     python = _tar(tmp_path / "python.tar.gz", [
@@ -55,12 +72,7 @@ def inputs(tmp_path, monkeypatch):
         ("python/bin/python3", None, "python3.13"),
         ("python/lib/python3.13/LICENSE.txt", PYTHON_LICENSE, 0o644),
     ])
-    engine = _tar(tmp_path / "engine.tar.gz", [
-        ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755),
-        ("llama-b12977/libllama.so.1.1.1", b"\x7fELF invented lib\n", 0o755),
-        ("llama-b12977/libllama.so.1", None, "libllama.so.1.1.1"),
-        ("llama-b12977/LICENSE", b"MIT License\n\nCopyright (c) invented\n", 0o644),
-    ])
+    engine = _tar(tmp_path / "engine.tar.gz", _engine_entries())
     doc = json.loads((ROOT / "linux" / "engine.lock.json").read_text())
     _pin(doc, "python", "x86_64", python)
     _pin(doc, "engine", "x86_64", engine)
@@ -96,6 +108,115 @@ def _build(inputs, out: Path, **overrides):
     return build_tarball.build(**values)
 
 
+def test_the_shell_package_tree_ships_with_its_data_files_and_without_development_ones(tmp_path):
+    shell = tmp_path / "harbor_shell"
+    ships = {"cli.py", "pages/__init__.py", "pages/day/__init__.py", "pages/day/view.py", "pages/day/look.css",
+             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py",
+             "pages/day/parts/preview.py"}
+    stays = {"pages/day/preview.py", "pages/day/fixtures/day.json", "pages/day/tests/test_day.py",
+             "pages/day/__pycache__/view.cpython-312.pyc", "kit/fake.py", "kit/gallery.py", "kit/preview.py",
+             "kit/shot.py", "kit/notes.txt"}
+    for name in ships | stays:
+        (shell / name).parent.mkdir(parents=True, exist_ok=True)
+        (shell / name).write_text(name)
+    (shell / "kit" / "link.py").symlink_to(shell / "cli.py")
+    out = tmp_path / "out"
+    build_tarball.copy_shell(out, shell)
+    assert {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()} == ships
+    assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
+
+
+NATIVE_PARTS = ("harbor-wl-helper", "layer-shell/libgtk4-layer-shell.so.0",
+                "layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib", "licenses/gtk4-layer-shell.txt",
+                "licenses/wayland.txt")
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    """Compiled parts, and a repository that names exactly these."""
+    files, sums = tmp_path / "native", tmp_path / "sums"
+    sums.mkdir()
+    for name in NATIVE_PARTS:
+        (files / name).parent.mkdir(parents=True, exist_ok=True)
+        (files / name).write_text(name)
+    (sums / "SHA256SUMS.x86_64").write_text(build_native.written(build_native.sums(files)))
+    monkeypatch.setattr(build_native.check, "__defaults__", (sums,))
+    return files
+
+
+def test_the_compiled_parts_ship_with_their_notices(inputs, tmp_path, native):
+    tarball, _ = _build(inputs, tmp_path / "dist", native=native)
+    with tarfile.open(tarball) as tar:
+        top = "harbor-linux-9.8.7-x86_64"
+        assert tar.getmember(f"{top}/lib/harbor/harbor-wl-helper").mode == 0o755
+        tar.getmember(f"{top}/lib/harbor/layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib")
+        tar.getmember(f"{top}/share/doc/harbor/native-licenses/wayland.txt")
+        assert "gtk4-layer-shell 1.3.0" in tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "changed", "link", "no sums"])
+def test_compiled_parts_the_repository_does_not_name_stop_the_build(inputs, tmp_path, native, change):
+    helper = native / "harbor-wl-helper"
+    if change == "missing":
+        (native / "licenses" / "wayland.txt").unlink()
+    elif change == "extra":
+        (native / "harbor-other").write_text("")
+    elif change == "changed":
+        helper.write_text("other bytes")
+    elif change == "link":
+        helper.unlink()
+        helper.symlink_to("/bin/sh")
+    else:
+        (tmp_path / "sums" / "SHA256SUMS.x86_64").unlink()
+    with pytest.raises(build_tarball.BuildError):
+        _build(inputs, tmp_path / "dist", native=native)
+    assert not list((tmp_path / "dist").glob("*.tar.xz"))
+
+
+def test_everything_the_compiled_parts_are_made_from_is_pinned(tmp_path, monkeypatch):
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    assert re.fullmatch(r"ubuntu@sha256:[0-9a-f]{64}", pins["image"])
+    assert re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", pins["snapshot"])
+    pin = pins["gtk4-layer-shell"]
+    assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]) and re.search(r"/[0-9a-f]{40}\.tar\.gz$", pin["url"])
+    monkeypatch.setattr(build_native.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(b"something else"))
+    with pytest.raises(build_native.NativeError, match="not the pinned source"):
+        build_native.source(pin, tmp_path / "source")
+    assert not (tmp_path / "source").exists()
+
+
+def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):
+    import ast
+
+    out = tmp_path / "harbor_shell"
+    build_tarball.copy_shell(out)
+    here = {(".".join(p.relative_to(tmp_path).with_suffix("").parts)).removesuffix(".__init__")
+            for p in out.rglob("*.py")}
+    names = {}
+    for path in out.rglob("*.py"):
+        inside = path.relative_to(tmp_path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                wanted = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join(inside.parts[:-node.level]) if node.level else ""
+                module = ".".join(part for part in (base, node.module) if part)
+                # "from .kit import tokens" names a module; "from .client import Client" does not.
+                folder = ROOT / "linux" / module.replace(".", "/")
+                wanted = [module] + [f"{module}.{a.name}" for a in node.names
+                                     if (folder / f"{a.name}.py").is_file() or (folder / a.name).is_dir()]
+            else:
+                continue
+            for name in wanted:
+                # Search is offered only where this is (pages/search/__init__.py); once it is, it must ship.
+                if name == "harbor_shell.desktop.document" and not (ROOT / "linux/harbor_shell/desktop").is_dir():
+                    continue
+                if name.split(".")[0] == "harbor_shell" and name not in here:
+                    names.setdefault(str(inside), set()).add(name)
+    assert names == {}
+
+
 def test_layout_and_metadata(inputs, tmp_path):
     tarball, digest = _build(inputs, tmp_path / "dist")
     assert tarball.name == "harbor-linux-9.8.7-x86_64.tar.xz"
@@ -110,10 +231,20 @@ def test_layout_and_metadata(inputs, tmp_path):
                      "lib/harbor/backend/service/config/models.yaml", "lib/harbor/build-info.json",
                      "lib/harbor/python/bin/python3.13", "lib/harbor/site-packages/fastapi/__init__.py",
                      "lib/harbor/engine/llama-server", "lib/harbor/engine/libllama.so.1.1.1",
-                     "share/harbor/engine.lock.json", "share/applications/harbor.desktop",
+                     "share/harbor/engine.lock.json", "lib/harbor/shell/harbor_doctor/__main__.py",
+                     "share/applications/com.harbor.assistant.desktop",
+                     "share/dbus-1/services/com.harbor.assistant.service",
+                     "share/metainfo/com.harbor.assistant.metainfo.xml",
+                     "share/icons/hicolor/256x256/apps/com.harbor.assistant.png",
+                     "share/icons/hicolor/scalable/apps/com.harbor.assistant.svg",
+                     "share/icons/hicolor/symbolic/apps/com.harbor.assistant-symbolic.svg",
                      "share/doc/harbor/LICENSE", "share/doc/harbor/THIRD-PARTY-NOTICES.md",
                      "share/doc/harbor/requirements-linux-runtime.lock", "share/doc/harbor/README.md"):
             assert f"{top}/{path}" in members, path
+        shell = f"{top}/lib/harbor/shell/harbor_shell"
+        for path in ("kit/__init__.py", "kit/widgets.py", "pages/__init__.py"):
+            assert f"{shell}/{path}" in members, path
+        assert not {f"{shell}/kit/{name}.py" for name in ("fake", "gallery", "preview", "shot")} & set(members)
         assert members[f"{top}/bin/harbor"].mode == 0o755
         assert members[f"{top}/lib/harbor/engine/llama-server"].mode == 0o755
         assert members[f"{top}/lib/harbor/backend/service/main.py"].mode == 0o644
@@ -170,10 +301,11 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     with pytest.raises(build_tarball.BuildError, match="pins b99999"):
         build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
-    # A link that leads nowhere is not the same as no file: it is refused, not named upstream.
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is missing or changed"):
+        _build(inputs, tmp_path / "missing")
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").symlink_to("nothing-here")
-    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is missing or changed"):
         build_tarball.llama_vendored_licences("b12977", inputs["llama_licenses"])
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
@@ -192,30 +324,93 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (copied / "LICENSE.tcl.txt").symlink_to("kept.txt")       # the right text behind a link
     with pytest.raises(build_tarball.BuildError, match="LICENSE.tcl.txt is missing or changed"):
         build_tarball.python_component_licences(pin, copied)
-    engine = _tar(tmp_path / "engine-no-licence.tar.gz", [
-        ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755)])
+    with pytest.raises(build_tarball.BuildError, match="the engine archive lacks LICENSE"):
+        _build_with_engine(inputs, tmp_path, _engine_entries({"LICENSE"}))
+
+
+def _build_with_engine(inputs, tmp_path, entries):
+    engine = _tar(tmp_path / "other-engine.tar.gz", entries)
     doc = copy.deepcopy(inputs["doc"])
     _pin(doc, "engine", "x86_64", engine)
-    with pytest.raises(build_tarball.BuildError, match="no LICENSE"):
-        _build(inputs, tmp_path / "no-licence", engine_archive=engine, lock=shell_lock.validate(doc))
+    return _build(inputs, tmp_path / "other-engine", engine_archive=engine, lock=shell_lock.validate(doc))
+
+
+# Written out on its own: what a package may hold of llama.cpp. Not llama-connect, not ggml-rpc-server.
+ENGINE_FILES = """LICENSE llama-server libllama-server-impl.so
+    libllama-common.so.1 libllama-common.so.1.1.1 libllama.so.1 libllama.so.1.1.1 libmtmd.so.1 libmtmd.so.1.1.1
+    libggml.so.1 libggml.so.1.2.0 libggml-base.so.1 libggml-base.so.1.2.0""".split()
+ENGINE_PROCESSOR_FILES = {
+    "x86_64": """x64 sse42 sandybridge ivybridge piledriver haswell alderlake skylakex cannonlake cascadelake icelake
+        cooperlake zen4 sapphirerapids""".split(),
+    "aarch64": "armv8.0_1 armv8.2_1 armv8.2_2 armv8.2_3 armv8.6_1 armv8.6_2 armv9.2_1 armv9.2_2".split(),
+}
+
+
+def test_the_package_holds_the_engines_server_and_none_of_its_other_programs(inputs, tmp_path):
+    tarball, _ = _build(inputs, tmp_path / "dist")
+    folder = "harbor-linux-9.8.7-x86_64/lib/harbor/engine/"
+    with tarfile.open(tarball) as tar:
+        held = {name.removeprefix(folder) for name in tar.getnames() if name.startswith(folder)}
+    assert held == {*ENGINE_FILES, *(f"libggml-cpu-{name}.so" for name in ENGINE_PROCESSOR_FILES["x86_64"])}
+    for arch, names in ENGINE_PROCESSOR_FILES.items():
+        assert engine_files.NEEDED | engine_files.PROCESSORS[arch] == {
+            *ENGINE_FILES, *(f"libggml-cpu-{name}.so" for name in names)}
+    assert engine_files.GRAPHICS == {"libggml-vulkan.so"}
+    assert {"llama-connect", "ggml-rpc-server", "libggml-rpc.so"} <= engine_files.LEFT_OUT
+
+
+def test_the_engine_names_come_from_the_nvidia_engines_list(tmp_path):
+    source = engine_files.CUDA.read_text(encoding="utf-8")
+    assert "_NEEDED = {" in source and "libggml-cuda.so" in source
+    assert engine_files.NEEDED | engine_files.PROCESSORS["x86_64"] == engine_files._cuda_needed() - {"libggml-cuda.so"}
+    invented = tmp_path / "cuda.py"
+    invented.write_text('_OTHER = 1\n_NEEDED = {"a", *(f"b-{n}" for n in ("x", "y"))}\n')
+    assert engine_files._cuda_needed(invented) == {"a", "b-x", "b-y"}
+    invented.write_text('_NEEDED = set(open("/invented").read().split())\n')
+    with pytest.raises(ValueError, match="no longer a plain set of names"):
+        engine_files._cuda_needed(invented)
+    invented.write_text('_NEEDED = {"a", 1}\n')
+    with pytest.raises(ValueError, match="not a set of names"):
+        engine_files._cuda_needed(invented)
+    invented.write_text('NEEDED = {"a"}\n')
+    with pytest.raises(ValueError, match="has no _NEEDED"):
+        engine_files._cuda_needed(invented)
+
+
+def test_an_engine_file_nobody_looked_at_or_a_missing_one_stops_the_build(inputs, tmp_path):
+    with pytest.raises(build_tarball.BuildError, match="has llama-invented, which engine_files.py does not know"):
+        _build_with_engine(inputs, tmp_path, _engine_entries(extra=(("llama-b12977/llama-invented", b"new", 0o755),)))
+    with pytest.raises(build_tarball.BuildError, match="lacks libggml-cpu-x64.so"):
+        _build_with_engine(inputs, tmp_path, _engine_entries({"libggml-cpu-x64.so"}))
+
+
+def test_only_the_sandbox_itself_ships_of_its_folder(tmp_path):
+    folder = tmp_path / "jail"
+    (folder / "apparmor").mkdir(parents=True)
+    for name in ("harbor_jail.py", "jail_live_check.py", "with_test_keyring.sh", "apparmor/profile"):
+        (folder / name).write_text("invented\n")
+    build_tarball.copy_jail(tmp_path / "lib", folder)
+    assert [str(p.relative_to(tmp_path / "lib")) for p in (tmp_path / "lib").rglob("*") if p.is_file()] == ["jail/harbor_jail.py"]
+
+
+def test_a_package_is_never_built_without_the_compiled_parts(capsys):
+    with pytest.raises(SystemExit):
+        build_tarball.main(["--arch", "x86_64", "--commit", "a" * 40, "--out", "unused"])
+    assert "--native" in capsys.readouterr().err
 
 
 def test_the_pinned_engine_has_its_licence_pins_and_every_vendored_file_is_here_and_matches():
-    """The real pins, for the engine tag engine.lock.json pins. Every pinned file is in the
-    repository: one that differs from its pin raises here, and one that is missing fails here,
-    so the package carries each text in full and never falls back to naming its address."""
+    """The real pins, for the engine tag engine.lock.json pins."""
     tag = json.loads((ROOT / "linux" / "engine.lock.json").read_text())["engine"]["tag"]
     found = build_tarball.llama_vendored_licences(tag)
-    assert set(found) == set(build_tarball.LLAMA_VENDORED_LICENSES[tag])
-    missing = sorted(name for name, text in found.items() if text is None)
-    assert not missing, f"not in linux/packaging/llama.cpp-licenses: {missing}"
+    assert set(found) == set(os.listdir(build_tarball.LLAMA_LICENSE_SOURCE)) == {
+        "LICENSE-cpp-httplib", "LICENSE-jsonhpp", "LICENSE-rotate-bits", "LICENSE-sgemm", "LICENSE-yarn"}
+    assert b"Copyright (c) 2017 yhirose" in found["LICENSE-cpp-httplib"]
     notices = build_tarball.third_party_notices(
         shell_lock.validate(json.loads((ROOT / "linux" / "engine.lock.json").read_text())),
         "engine licence", "python licence", found, [])
     for name, text in found.items():
         assert text.decode().strip() in notices
-        assert build_tarball.llama_licence_url(tag, name) not in notices
-    assert "not carried in this package" not in notices
 
 
 def test_the_pinned_python_has_its_licence_set_and_the_folder_holds_exactly_that_set():
@@ -291,17 +486,52 @@ def test_harbor_does_not_import_the_module_that_uses_berkeley_db():
     assert found == []
 
 
-def test_a_pinned_licence_that_is_not_vendored_is_named_with_its_address(inputs, tmp_path, capsys):
-    (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
-    archive, _ = _build(inputs, tmp_path / "absent")
-    assert "LICENSE-jsonhpp is not in the repository" in capsys.readouterr().err
-    with tarfile.open(archive) as tar:
-        names = tar.getnames()
-        top = names[0].split("/")[0]
-        assert not any(n.endswith("llama.cpp/LICENSE-jsonhpp") for n in names)
-        notices = tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
-    assert build_tarball.llama_licence_url("b12977", "LICENSE-jsonhpp") in notices
-    assert "not carried in this package" in notices
+@pytest.fixture
+def checkout(tmp_path):
+    repo = tmp_path / "checkout"
+    for name in ("linux/harbor_shell/a.py", "service/main.py", "build-support/toolchain.json", "LICENSE", "docs/x.md"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n")
+    (repo / ".gitignore").write_text("*.png\n__pycache__/\n")
+    return repo, lambda: _commit(repo)
+
+
+def _commit(repo):
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_only_what_the_named_commit_holds_is_packaged(checkout):
+    repo, commit = checkout
+    head = commit()
+    build_tarball.check_checkout(repo, head)
+    (repo / "linux/harbor_shell/__pycache__").mkdir()
+    (repo / "linux/harbor_shell/__pycache__/a.pyc").write_bytes(b"x")
+    (repo / "docs/x.md").write_text("not shipped\n")
+    build_tarball.check_checkout(repo, head)
+    with pytest.raises(build_tarball.BuildError, match="not the commit checked out"):
+        build_tarball.check_checkout(repo, "a" * 40)
+    for name, text in (("linux/harbor_shell/new.py", "x"), ("linux/harbor_shell/ignored.png", "x"), ("service/main.py", "y")):
+        before = (repo / name).read_text() if (repo / name).exists() else None
+        (repo / name).write_text(text)
+        with pytest.raises(build_tarball.BuildError, match=name):
+            build_tarball.check_checkout(repo, head)
+        (repo / name).unlink() if before is None else (repo / name).write_text(before)
+    (repo / "service/main.py").unlink()
+    with pytest.raises(build_tarball.BuildError, match="service/main.py"):
+        build_tarball.check_checkout(repo, head)
+
+
+@pytest.mark.parametrize("name", ["service/.env", "linux/harbor_shell/.notes/a.py"])
+def test_a_tracked_file_with_a_hidden_name_stops_the_build(checkout, name):
+    repo, commit = checkout
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_text("x")
+    with pytest.raises(build_tarball.BuildError, match="begins with a dot"):
+        build_tarball.check_checkout(repo, commit())
 
 
 def test_build_is_reproducible(inputs, tmp_path):
@@ -453,168 +683,481 @@ def test_packaged_command_ignores_the_working_directory(inputs, tmp_path):
     assert result.stdout.strip() == "9.8.7"
 
 
-def _uninstall(home: Path) -> subprocess.CompletedProcess:
-    script = ROOT / "linux" / "packaging" / "install.sh"
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run(["sh", str(script), "--uninstall"], capture_output=True, text=True,
-                          env=env, timeout=30)
+# -- the per-user installer --------------------------------------------------------------------
+
+APP = "com.harbor.assistant"
 
 
-def test_uninstall_removes_only_links_into_a_harbor_package(tmp_path):
-    reason = _shell_tools_refusal(tmp_path)
-    if reason:
-        pytest.skip(reason)
-    home = tmp_path / "home"
-    bin_dir = home / ".local" / "bin"
-    bin_dir.mkdir(parents=True)
-    link = bin_dir / "harbor"
-
-    package = tmp_path / "harbor-linux-1.0-x86_64"
-    (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
-    (package / "bin").mkdir()
-    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
-    link.symlink_to(package / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert not link.is_symlink()
-
-    other = tmp_path / "other" / "bin"
-    other.mkdir(parents=True)
-    (other / "harbor").write_text("#!/bin/sh\n")
-    link.symlink_to(other / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert link.is_symlink()
-    link.unlink()
-
-    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert not link.is_symlink()
-
-    link.symlink_to(tmp_path / "gone" / "elsewhere" / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert link.is_symlink()
-
-
-def _fake_package(parent: Path, name: str) -> Path:
+def _fake_package(parent: Path, name: str = "harbor-linux-2.0-x86_64", commit: str = "b" * 40) -> Path:
     package = parent / name
+    version = name.split("-")[2]
     (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
+    (package / "lib" / "harbor" / "build-info.json").write_text(
+        json.dumps({"arch": "x86_64", "commit": commit, "version": version}, indent=2))
     (package / "bin").mkdir()
-    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
+    (package / "bin" / "harbor").write_text("#!/bin/sh\necho \"ran $*\"\n")
     (package / "bin" / "harbor").chmod(0o755)
-    (package / "share" / "applications").mkdir(parents=True)
-    (package / "share" / "applications" / "harbor.desktop").write_text(
-        "[Desktop Entry]\nExec=@EXEC@\nIcon=@ICON@\nX-Harbor-Linux=true\n")
+    build_tarball.copy_desktop_files(package / "share", version, BUILD_TIME)
     shutil.copy(ROOT / "linux" / "packaging" / "install.sh", package / "install.sh")
     return package
 
 
-def _install(package: Path, home: Path) -> subprocess.CompletedProcess:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run(["sh", str(package / "install.sh")], capture_output=True, text=True,
-                          env=env, timeout=30)
+class _Home:
+    def __init__(self, folder: Path):
+        self.path = folder / "home"
+        (self.path / ".local" / "bin").mkdir(parents=True)
+        self.data = self.path / ".local" / "share"
+        self.link = self.path / ".local" / "bin" / "harbor"
+        self.current = self.data / "harbor" / "current"
+        self.desktop = self.data / "applications" / f"{APP}.desktop"
+        # The installer asks for Linux; these tests also run on a Mac.
+        tools = folder / "tools"
+        tools.mkdir()
+        (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
+        (tools / "uname").chmod(0o755)
+        # What a desktop's update-desktop-database does: it writes the cache into the folder it is
+        # given. Here on every machine, so a computer's own copy never decides what a test sees.
+        (tools / "update-desktop-database").write_text(
+            '#!/bin/sh\nfor folder; do :; done\n[ -z "${MENU_LOG:-}" ] || echo "$folder" >> "$MENU_LOG"\n'
+            'printf \'[MIME Cache]\\n\' > "$folder/mimeinfo.cache"\n')
+        (tools / "update-desktop-database").chmod(0o755)
+        if shutil.which("flock") is None:       # a Mac has none; the same lock on the same open folder
+            (tools / "flock").write_text(f"""#!{sys.executable}
+import fcntl, sys, time
+end = time.time() + float(sys.argv[2])
+while True:
+    try:
+        sys.exit(fcntl.flock(int(sys.argv[3]), fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        if time.time() > end:
+            sys.exit(1)
+        time.sleep(0.02)
+""")
+            (tools / "flock").chmod(0o755)
+        self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "HOME": str(self.path)}
+
+    def run(self, package: Path, *args: str, umask: str = "0002", **env: str) -> subprocess.CompletedProcess:
+        # Under a desktop login's umask, 0002 on Ubuntu, unless a test asks for another.
+        return subprocess.run(["sh", "-c", f'umask {umask} && exec sh "$0" "$@"', str(package / "install.sh"), *args],
+                              capture_output=True, text=True, env={**self.env, **env}, timeout=60)
+
+    def versions(self) -> list[str]:
+        folder = self.data / "harbor" / "versions"
+        return sorted(os.listdir(folder)) if folder.is_dir() else []
+
+    def left(self) -> list[str]:
+        return sorted(str(p.relative_to(self.path)) for p in self.path.rglob("*") if not p.is_dir() or p.is_symlink())
 
 
 @pytest.fixture
-def install_home(tmp_path):
+def home(tmp_path):
     reason = _shell_tools_refusal(tmp_path)
     if reason:
         pytest.skip(reason)
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    return home
+    return _Home(tmp_path)
 
 
-def test_first_install_links_the_command_and_writes_the_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path / "My Apps", "harbor-linux-2.0-x86_64")
-    result = _install(package, install_home)
+def test_install_copies_harbor_and_the_unpacked_folder_can_go(home, tmp_path):
+    package = _fake_package(tmp_path / "My Downloads")
+    result = home.run(package)
     assert result.returncode == 0, result.stderr
-    link = install_home / ".local" / "bin" / "harbor"
-    assert link.resolve() == (package / "bin" / "harbor").resolve()
-    assert (install_home / ".local" / "share" / "applications" / "harbor.desktop").is_file()
+    shutil.rmtree(package)
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert subprocess.run([home.link, "hello"], capture_output=True, text=True).stdout == "ran hello\n"
+    assert f'Exec="{home.current}/bin/harbor" window' in home.desktop.read_text()
+    assert (home.data / "icons" / "hicolor" / "48x48" / "apps" / f"{APP}.png").is_file()
+    # It ends with what this computer still needs.
+    assert "ran doctor --brief" in result.stdout
 
 
-def test_install_refuses_a_link_to_an_unrelated_program(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    other = tmp_path / "elsewhere" / "bin"
-    other.mkdir(parents=True)
-    (other / "harbor").write_text("#!/bin/sh\n")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(other / "harbor")
-    result = _install(package, install_home)
-    assert result.returncode != 0
-    assert str(link) in result.stderr and str(other / "harbor") in result.stderr
-    assert "remove it and run this again" in result.stderr
-    assert os.readlink(link) == str(other / "harbor")
-    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
+@pytest.mark.parametrize("umask", ["0002", "0022", "0077"])
+def test_harbors_folder_is_closed_to_other_accounts_whatever_the_umask(home, tmp_path, umask):
+    store = home.data / "harbor"
+    bin_mode = stat.S_IMODE(home.link.parent.stat().st_mode)
+    assert home.run(_fake_package(tmp_path), umask=umask).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+    assert stat.S_IMODE(home.link.parent.stat().st_mode) == bin_mode, "~/.local/bin is shared and keeps its mode"
 
 
-def test_install_refuses_another_programs_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
-    desktop.parent.mkdir(parents=True)
-    foreign = "[Desktop Entry]\nName=Harbor Charts\nExec=/opt/charts/run\n"
-    desktop.write_text(foreign)
-    result = _install(package, install_home)
+def test_a_linked_folder_is_left_as_it_is_and_said_so(home, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    home.data.mkdir(parents=True, exist_ok=True)
+    (home.data / "harbor").symlink_to(elsewhere)
+    result = home.run(_fake_package(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "is a link, so its access is left as it is" in result.stderr
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755
+
+
+def test_an_update_closes_a_folder_an_older_install_left_open(home, tmp_path):
+    store = home.data / "harbor"
+    store.mkdir(parents=True)
+    store.chmod(0o775)
+    assert home.run(_fake_package(tmp_path)).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+
+
+def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
+    for index, version in enumerate(("1.0", "2.0", "3.0")):
+        package = _fake_package(tmp_path / version, f"harbor-linux-{version}-x86_64", "abc"[index] * 40)
+        assert home.run(package).returncode == 0
+    assert home.versions() == ["2.0-bbbbbbbb", "3.0-cccccccc"]
+    assert os.readlink(home.current) == "versions/3.0-cccccccc"
+
+
+def test_installs_and_removals_at_the_same_time_take_turns(home, tmp_path):
+    """Without the lock, two versions at once could each remove what the other had just put in use."""
+    packages = [_fake_package(tmp_path / str(n), f"harbor-linux-{n}.0-x86_64", "abc"[n] * 40) for n in range(3)]
+
+    def together(*runs) -> None:
+        started = [subprocess.Popen(["sh", str(package / "install.sh"), *args], env=home.env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) for package, *args in runs]
+        for one in started:
+            _, said = one.communicate(timeout=120)
+            assert one.returncode == 0, said
+
+    for _ in range(8):
+        together(*((package,) for package in packages))
+        assert subprocess.run([home.link, "x"], capture_output=True, text=True).stdout == "ran x\n"
+        assert len(home.versions()) == 2 and home.current.resolve().name in home.versions()
+    for _ in range(4):
+        together((packages[0],), (packages[1], "--uninstall"))
+        assert home.link.exists() == home.desktop.exists() == bool(home.versions()) == home.current.is_symlink()
+    assert home.run(packages[0], "--uninstall").returncode == 0
+    assert home.left() == []
+
+
+@pytest.mark.parametrize("args", [(), ("--uninstall",)])
+def test_an_install_that_cannot_have_its_turn_changes_nothing(home, tmp_path, args):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    before = home.left()
+    flock = Path(home.env["PATH"].split(os.pathsep)[0]) / "flock"
+    flock.write_text("#!/bin/sh\nexit 1\n")
+    flock.chmod(0o755)
+    result = home.run(package, *args)
+    assert result.returncode == 1 and "still running" in result.stderr
+    assert home.left() == before
+    flock.write_text("#!/bin/sh\nexit 71\n")       # a network folder that has no locks
+    result = home.run(package, *args)
+    assert result.returncode == 0 and "Could not lock" in result.stderr
+
+
+def test_installing_the_same_version_twice_keeps_the_one_before_it(home, tmp_path):
+    old = _fake_package(tmp_path / "1", "harbor-linux-1.0-x86_64", "a" * 40)
+    new = _fake_package(tmp_path / "2", "harbor-linux-2.0-x86_64", "b" * 40)
+    for package in (old, new, new, new):
+        assert home.run(package).returncode == 0
+    assert home.versions() == ["1.0-aaaaaaaa", "2.0-bbbbbbbb"]
+
+
+def test_a_reinstall_that_cannot_finish_leaves_the_version_that_was_there(home, tmp_path):
+    package = _fake_package(tmp_path / "new")
+    assert home.run(package).returncode == 0
+    tools = Path(home.env["PATH"].split(os.pathsep)[0])
+    (tools / "mv").write_text('#!/bin/sh\ncase "$*" in *.partial-*) echo "disk full" >&2; exit 1 ;; esac\nexec /bin/mv "$@"\n')
+    (tools / "mv").chmod(0o755)
+    result = home.run(package)
+    assert result.returncode == 1 and "the one before is back" in result.stderr
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert subprocess.run([home.link, "x"], capture_output=True, text=True).stdout == "ran x\n"
+
+
+def test_what_a_killed_install_left_is_put_back_or_cleared(home, tmp_path):
+    """A process number above any a system gives out, so none of these installs is still running."""
+    old = _fake_package(tmp_path / "1", "harbor-linux-1.0-x86_64", "a" * 40)
+    new = _fake_package(tmp_path / "2", "harbor-linux-2.0-x86_64", "b" * 40)
+    assert home.run(old).returncode == 0
+    versions = home.data / "harbor" / "versions"
+
+    def killed() -> None:
+        (versions / "1.0-aaaaaaaa").rename(versions / ".replaced-99999999")
+        (versions / ".partial-99999999").mkdir()
+
+    killed()
+    assert home.run(new).returncode == 0
+    assert home.versions() == ["1.0-aaaaaaaa", "2.0-bbbbbbbb"]
+    killed()
+    running = versions / f".partial-{os.getpid()}"
+    running.mkdir()
+    assert home.run(new, "--uninstall").returncode == 0
+    assert home.versions() == [running.name]        # another install, still at work
+
+
+def test_installing_the_same_version_again_repairs_it(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    (home.current / "bin" / "harbor").write_text("broken")
+    assert home.run(package).returncode == 0
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert "ran" in subprocess.run([home.link], capture_output=True, text=True).stdout
+    # From inside the installed copy: the links are refreshed and the copy stays.
+    home.link.unlink()
+    assert home.run(home.current.resolve()).returncode == 0
+    assert home.link.exists() and home.versions() == ["2.0-bbbbbbbb"]
+
+
+def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
+    package = _fake_package(tmp_path)
+    (home.path / ".moe").mkdir()
+    (home.path / ".moe" / "kept.db").write_text("data")
+    (home.path / ".moe.harbor-lock").write_text("")      # One Harbor per data folder; kept too.
+    other = home.data / "icons" / "hicolor" / "48x48" / "apps" / "other.png"
+    other.parent.mkdir(parents=True)
+    other.write_text("someone else's")
+    assert home.run(package).returncode == 0
+    assert f'Exec="{home.current}/bin/harbor" window --hidden' in (
+        home.data / "dbus-1" / "services" / f"{APP}.service").read_text()
+    # What the card itself writes when somebody turns on starting at login.
+    from harbor_shell.card import autostart
+    assert autostart.set_enabled(True, {**home.env, "PATH": str(home.link.parent), "XDG_CURRENT_DESKTOP": "GNOME"}) == ""
+    assert (home.path / ".config" / "autostart" / f"{APP}.desktop").is_file()
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe.harbor-lock", ".moe/kept.db"]
+
+
+def test_uninstall_takes_away_the_menu_cache_the_install_made(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    assert home.run(package).returncode == 0 and cache.is_file()
+    assert home.run(package).returncode == 0, "an update keeps the record"
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not cache.exists() and not log.exists()
+    assert home.left() == []
+
+
+def test_uninstall_keeps_a_menu_cache_that_was_there_and_makes_it_again(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("the desktop's own\n")
+    assert home.run(package).returncode == 0
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert cache.is_file() and log.read_text() == f"{cache.parent}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache"]
+
+
+@pytest.mark.parametrize("where", ["other.desktop", "wine/Programs/notepad.desktop"])
+def test_uninstall_makes_the_cache_again_when_another_entry_came_since(home, tmp_path, where):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    applications = home.data / "applications"
+    other = applications / where
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text("[Desktop Entry]\nName=Other\n")
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert (applications / "mimeinfo.cache").is_file() and log.read_text() == f"{applications}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache", f".local/share/applications/{where}"]
+
+
+def test_uninstall_with_nothing_installed_makes_no_cache(home, tmp_path):
+    log = tmp_path / "menu.log"
+    (home.data / "applications").mkdir(parents=True)
+    assert home.run(_fake_package(tmp_path), "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not log.exists() and home.left() == []
+
+
+def _login_entry(home, command: str) -> Path:
+    entry = home.path / ".config" / "autostart" / f"{APP}.desktop"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(f'[Desktop Entry]\nTryExec={command}\nExec="{command}" window --hidden\nX-Harbor-Linux=true\n')
+    return entry
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_uninstall_leaves_the_login_entry_of_a_harbor_installed_for_everyone(home, tmp_path, installed):
+    package = _fake_package(tmp_path)
+    if installed:
+        assert home.run(package).returncode == 0
+    entry = _login_entry(home, "/usr/bin/harbor")
+    assert home.run(package, "--uninstall").returncode == 0
+    assert entry.is_file()
+
+
+@pytest.mark.parametrize("command", ["link", "current", "bare", "link already gone"])
+def test_uninstall_removes_the_login_entry_that_starts_this_install(home, tmp_path, command):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    entry = _login_entry(home, {"current": f"{home.current}/bin/harbor", "bare": "harbor"}.get(command, str(home.link)))
+    if command == "link already gone":
+        home.link.unlink()
+    assert home.run(package, "--uninstall").returncode == 0
+    assert not entry.exists()
+
+
+def test_uninstall_leaves_the_login_entry_of_another_program_at_the_same_command(home, tmp_path):
+    home.link.symlink_to(tmp_path / "gone" / "bin" / "harbor")
+    entry = _login_entry(home, str(home.link))
+    assert home.run(_fake_package(tmp_path), "--uninstall").returncode == 0
+    assert entry.is_file()
+
+
+def test_uninstall_says_what_stays_and_how_to_remove_it(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    assert "extension" not in home.run(package, "--uninstall").stdout
+    # A copy where the shell does not put it, under another data folder, is named, not deleted.
+    other = tmp_path / "other-data"
+    assert home.run(package, XDG_DATA_HOME=str(other)).returncode == 0
+    (other / "gnome-shell" / "extensions" / gnome.UUID).mkdir(parents=True)
+    (home.path / ".config" / "harbor").mkdir(parents=True)
+    said = home.run(package, "--uninstall", XDG_DATA_HOME=str(other)).stdout
+    assert f"gnome-extensions uninstall {gnome.UUID}" in said
+    assert (other / "gnome-shell" / "extensions" / gnome.UUID).is_dir()
+    assert f"  {home.path}/.moe\n" in said and f"  {home.path}/.config/harbor\n" in said
+    assert f"  {home.path}/.moe.harbor-lock (empty;" in said
+
+
+def _extension_copy(home) -> Path:
+    copy = home.data / "gnome-shell" / "extensions" / gnome.UUID
+    copy.mkdir(parents=True)
+    (copy / "metadata.json").write_text(json.dumps({"uuid": gnome.UUID}))
+    return copy
+
+
+def _with_gnome_module(package: Path, text: "str | None" = None) -> Path:
+    surface = package / "lib" / "harbor" / "shell" / "harbor_shell" / "surface"
+    surface.mkdir(parents=True)
+    (surface.parent / "__init__.py").write_text("")
+    (surface / "__init__.py").write_text("")
+    if text is None:
+        shutil.copy(ROOT / "linux" / "harbor_shell" / "surface" / "gnome.py", surface / "gnome.py")
+    else:
+        (surface / "gnome.py").write_text(text)
+    return package
+
+
+def test_uninstall_has_the_shell_remove_the_gnome_extension(home, tmp_path):
+    package = _with_gnome_module(_fake_package(tmp_path))
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not copy.exists()
+    assert "Removed Harbor's GNOME extension" in result.stdout
+    assert "gnome-extensions uninstall" not in result.stdout
+    assert (home.data / "gnome-shell" / "extensions").is_dir(), "other extensions' folder stays"
+
+
+def test_uninstall_removes_the_gnome_extension_itself_where_the_shell_cannot(home, tmp_path):
+    package = _fake_package(tmp_path)       # its shell has no GNOME module to ask
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    neighbour = copy.parent / "other@example.com"
+    neighbour.mkdir()
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not copy.exists() and neighbour.is_dir()
+    assert f"Removed {copy}" in result.stdout
+
+
+def test_uninstall_takes_a_linked_extension_away_but_not_what_it_points_at(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    mine = tmp_path / "my-own-checkout"
+    mine.mkdir()
+    (mine / "metadata.json").write_text("{}")
+    copy = home.data / "gnome-shell" / "extensions" / gnome.UUID
+    copy.parent.mkdir(parents=True)
+    copy.symlink_to(mine)
+    assert home.run(package, "--uninstall").returncode == 0
+    assert not copy.is_symlink() and (mine / "metadata.json").is_file()
+
+
+def test_uninstall_passes_on_what_the_shell_says_when_it_cannot_remove_the_extension(home, tmp_path):
+    package = _with_gnome_module(_fake_package(tmp_path),
+                                 'import sys\nsys.exit("Harbor could not delete its GNOME extension.")\n')
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0
+    assert "Harbor could not delete its GNOME extension." in result.stderr
+    assert copy.is_dir(), "the installer does not force what the shell refused"
+    assert home.versions() == []
+
+
+def test_root_is_refused_for_installing_and_for_removing(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    before = home.left()
+    tool = tmp_path / "tools" / "id"
+    tool.write_text("#!/bin/sh\necho 0\n")
+    tool.chmod(0o755)
+    for args in ((), ("--uninstall",)):
+        result = home.run(package, *args)
+        assert result.returncode == 1 and "not as root" in result.stderr
+    assert home.left() == before
+
+
+@pytest.mark.parametrize("machine", ["aarch64"])
+def test_install_refuses_the_other_processors_build(home, tmp_path, machine):
+    result = home.run(_fake_package(tmp_path), FAKE_MACHINE=machine)
+    assert result.returncode == 1 and "this is the x86_64 build, and this computer is aarch64" in result.stderr
+    assert home.left() == []
+
+
+def _stranger(folder: Path) -> Path:
+    (folder / "bin").mkdir(parents=True)
+    (folder / "bin" / "harbor").write_text("#!/bin/sh\n")
+    return folder / "bin" / "harbor"
+
+
+@pytest.mark.parametrize("target", ["elsewhere", "gone/elsewhere", "gone/my-harbor-linux-tool"])
+def test_another_programs_command_is_never_replaced_or_removed(home, tmp_path, target):
+    """Present or dangling, and even where a folder's name only contains harbor-linux-."""
+    package = _fake_package(tmp_path)
+    stray = tmp_path / target / "bin" / "harbor"
+    if not target.startswith("gone"):
+        _stranger(tmp_path / target)
+    home.link.symlink_to(stray)
+    result = home.run(package)
     assert result.returncode == 1
-    assert str(desktop) in result.stderr
-    assert desktop.read_text() == foreign
-    link = install_home / ".local" / "bin" / "harbor"
-    assert not link.exists() and not link.is_symlink()
+    assert str(home.link) in result.stderr and str(stray) in result.stderr and "not a Harbor package" in result.stderr
+    assert home.versions() == [] and not home.desktop.exists()
+    assert home.run(package, "--uninstall").returncode == 0
+    assert os.readlink(home.link) == str(stray)
 
 
-def test_install_replaces_a_previous_harbor_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
-    desktop.parent.mkdir(parents=True)
-    desktop.write_text("[Desktop Entry]\nExec=\"/old/place/bin/harbor\"\nX-Harbor-Linux=true\n")
-    result = _install(package, install_home)
+def test_another_programs_menu_entry_is_never_replaced(home, tmp_path):
+    package = _fake_package(tmp_path)
+    home.desktop.parent.mkdir(parents=True)
+    foreign = "[Desktop Entry]\nName=Harbor Charts\nExec=/opt/charts/run\n"
+    home.desktop.write_text(foreign)
+    result = home.run(package)
+    assert result.returncode == 1 and str(home.desktop) in result.stderr
+    assert home.desktop.read_text() == foreign
+    assert not home.link.is_symlink() and home.versions() == []
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_an_older_in_place_install_is_taken_over(home, tmp_path, deleted):
+    """0.2.2 and earlier linked into the unpacked folder and named the menu entry harbor.desktop."""
+    old = _fake_package(tmp_path / "old", "harbor-linux-0.2.2-x86_64", "a" * 40)
+    home.link.symlink_to(old / "bin" / "harbor")
+    before = home.data / "applications" / "harbor.desktop"
+    before.parent.mkdir(parents=True)
+    before.write_text("[Desktop Entry]\nExec=/old/bin/harbor\nX-Harbor-Linux=true\n")
+    if deleted:
+        shutil.rmtree(old)
+    result = home.run(_fake_package(tmp_path / "new"))
     assert result.returncode == 0, result.stderr
-    text = desktop.read_text()
-    assert f'Exec="{package}/bin/harbor"' in text and "/old/place" not in text
+    assert home.link.resolve().is_relative_to(home.data.resolve())
+    assert not before.exists() and home.desktop.is_file()
+    assert deleted or old.is_dir()          # the person's own folder is theirs to delete
 
 
-def test_install_replaces_a_link_to_a_previous_harbor_package(install_home, tmp_path):
-    old = _fake_package(tmp_path / "old", "harbor-linux-1.0-x86_64")
-    new = _fake_package(tmp_path / "new", "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(old / "bin" / "harbor")
-    result = _install(new, install_home)
-    assert result.returncode == 0, result.stderr
-    assert link.resolve() == (new / "bin" / "harbor").resolve()
-
-
-def test_install_replaces_a_dangling_link_left_by_a_deleted_package(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
-    result = _install(package, install_home)
-    assert result.returncode == 0, result.stderr
-    assert link.resolve() == (package / "bin" / "harbor").resolve()
-
-
-def test_install_leaves_a_dangling_link_to_something_else_alone(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    stray = tmp_path / "gone" / "elsewhere" / "bin" / "harbor"
-    link.symlink_to(stray)
-    result = _install(package, install_home)
-    assert result.returncode != 0
-    assert os.readlink(link) == str(stray)
-    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
-
-
-def test_a_dangling_link_must_name_a_harbor_package_folder_exactly(install_home, tmp_path):
-    """A folder whose name only contains harbor-linux- is someone else's."""
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    stray = tmp_path / "gone" / "my-harbor-linux-tool" / "bin" / "harbor"
-    link.symlink_to(stray)
-    result = _install(package, install_home)
-    assert result.returncode != 0 and "not a Harbor package" in result.stderr
-    assert os.readlink(link) == str(stray)
-    removed = subprocess.run(["sh", str(package / "install.sh"), "--uninstall"], text=True,
-                             capture_output=True, env={**os.environ, "HOME": str(install_home),
-                                                       "XDG_DATA_HOME": str(install_home / ".local" / "share")})
-    assert removed.returncode == 0 and os.readlink(link) == str(stray)
+def test_install_refuses_a_version_name_that_is_a_path(home, tmp_path):
+    package = _fake_package(tmp_path)
+    info = package / "lib" / "harbor" / "build-info.json"
+    info.write_text(info.read_text().replace('"2.0"', '"../../x"'))
+    assert home.run(package).returncode == 1
+    assert home.left() == []
 
 
 def test_repo_version_comes_from_the_toolchain():
@@ -720,12 +1263,12 @@ def test_smoke_tool_question_needs_the_calculator_call_and_the_product():
 
 
 def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
-    from service import hostplatform
     from service.agent import loop
+    from service.linux import wording
     phrase_list = _smoke_job()["env"]["HARBOR_FALLBACK_PHRASES"]
     for reply in (loop._ASK_GUARD_MESSAGE, loop._ASK_NOTHING_MESSAGE, loop._ASK_TOO_LONG_MESSAGE,
                   loop._EMPTY_MESSAGE, loop._TRUNCATED_MESSAGE, loop._STUCK_MESSAGE,
-                  hostplatform.LINUX_ABOUT, loop._ask_too_long_text("m", 8192, True),
+                  wording.about(), loop._ask_too_long_text("m", 8192, True),
                   loop._ask_too_long_text("m", 8192, False),
                   # What Linux says: its engine's window has no setting to raise.
                   loop._ask_too_long_text("m", 8192, True, ""), loop._ask_too_long_text("m", 8192, False, "")):

@@ -150,7 +150,9 @@ _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 # Words that don't name the fact itself: "my OLD gate code", "your gate code INSTEAD". Never a
 # pronoun: "her phone number" must not become every phone number. Dropped from both what was asked and the query, on top of the
 # memory store's own stop words (service/memory/facts.terms), which forget itself matches with.
-FORGET_FILLER = frozenset("old former previous current instead memory memories just".split())
+# Nor are the courtesies around a request ("forget my birthday pls"), which no fact is named by.
+FORGET_FILLER = frozenset("old former previous current instead memory memories just "
+                          "pls plz please thanks thank thx kindly".split())
 # Harbor's own things, not memories: "forget the reminder, I'll do it myself", "forget about the email".
 _OWN_THINGS = frozenset("email emails mail mails reminder reminders timer timers alarm alarms draft drafts "
                         "message messages text texts event events meeting meetings task tasks call calls "
@@ -246,17 +248,31 @@ def forget_words(text: str) -> frozenset[str]:
     return frozenset(t for t in terms(text or "") if t not in FORGET_FILLER)
 
 
-def forget_query_problem(query: str, named: str) -> str | None:
+def forget_query_problem(query: str, named: str, memories=None) -> str | None:
     """Why `forget(query)` is not what the person asked for, or None. The query must name every
-    word of the fact that was asked (one part of "X and Y" at a time) and nothing else: "gate
-    code" for "forget my old gate code", but never "dentist" alone for "forget that my dentist is on
-    Friday", since forget removes every memory that has all of the query's words."""
+    word of the fact that was asked (one part of "X and Y" at a time): "gate code" for "forget my
+    old gate code", but never "dentist" alone for "forget that my dentist is on Friday", since
+    forget removes every memory that has all of the query's words.
+
+    A query may also carry words of the stored fact itself ("my birthday is June 9" for "forget my
+    birthday"), but only when `memories` (words -> the texts of the active memories that have every
+    one of them) shows that exactly one memory has every word that was asked, and that this same
+    memory has every word of the query. Then the extra words cannot change what is forgotten. A
+    word in no memory, or several memories with the asked words, still refuses."""
     asked = forget_words(query)
     if not asked:
         return "its query names no fact"
     parts = [forget_words(p) for p in re.split(r"\s*,\s*|\s+and\s+", named)]
     if any(part and asked == part for part in parts):
         return None
+    wider = [part for part in parts if part and part < asked]
+    if wider and memories is not None:
+        from service.memory.facts import names_all_terms
+        for part in wider:
+            having = memories(part)
+            if len(having) == 1 and names_all_terms(" ".join(sorted(asked)), having[0]):
+                return None
+        return "its query has words beyond what the user asked to forget, and they do not pick out one memory"
     return "its query does not name exactly what the user asked to forget"
 
 

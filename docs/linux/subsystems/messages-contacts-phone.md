@@ -75,7 +75,7 @@ and uses the data but never touches Apple's stores.
 | Permission setup (FDA, Contacts, Automation) | TCC screens | "Phone link and sources" page | works |
 | Text tools with no paired phone | n/a | Hidden with a reason | hidden with a reason |
 | Text me (own-phone texts for reminders and deadlines) | Messages through the Swift app, to a number or iMessage address | KDE Connect SMS to the person's own number, when a phone is paired and the person turned it on; phone numbers only. With no paired phone the setting is shown as unavailable with the reason | works with a limit |
-| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the loopback `127.0.0.1:8765` listener, which is off by default and turned on by pairing a phone (or a developer setting) | works with a limit |
+| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the service's own phone socket (`service/linux/phone_socket.py`), open only while a phone is paired; never a port | works with a limit |
 | iPhone app against a Linux host | n/a | Same app and gateway routes; the hello field `mac_name` and the pair link keep their names | works with a limit |
 | Android client of the gateway | None | None in this repository | dropped |
 | Accuracy check tool | Reads `chat.db` | Not built | dropped |
@@ -125,14 +125,19 @@ Rules every source follows, taken from how the consumers parse the feed:
 
 ### KDE Connect SMS: read
 
-Library: `dbus-fast` (MIT, Python 3.11 or newer) on the session bus. Bus name
+Library: `jeepney` through `service/linux/bus.py`, on the session bus. Bus name
 `org.kde.kdeconnect`. The daemon object is `/modules/kdeconnect`
 (`org.kde.kdeconnect.daemon.devices(onlyReachable, onlyPaired)` lists device ids). A device is
 `/modules/kdeconnect/devices/<id>` (`org.kde.kdeconnect.device`: `isPaired()`, `loadedPlugins()`,
 `setPluginEnabled(name, enabled)`, `requestPairing()`; `isReachable` is a property). The SMS
-interfaces are on the plugin object `/modules/kdeconnect/devices/<id>/sms`
-(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is
-believed to be on the same object; check by introspection.
+interface is on the plugin object `/modules/kdeconnect/devices/<id>/sms`
+(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is on
+the device object itself (read in the upstream source; the code looks at both).
+
+The daemon announces only the newest text of a conversation. It keeps the older ones silently and
+says how many with `conversationLoaded`, after which `conversations.requestConversation(id, 0, n)`
+has it announce them. Asking for more than it holds makes a daemon thread wait without limit. It
+never announces a known text again when its state changes.
 
 1. List devices. Pick the one that is paired, reachable, and has the SMS plugin loaded (its plugin
    id is expected to be `kdeconnect_sms`; read it from `loadedPlugins()`).
@@ -198,17 +203,31 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
 
 1. Resolve the channel for the recipient. SMS goes to KDE Connect. (After v1, a Signal recipient goes to
    `signal-cli` when that is set up.)
-2. Normalise the number with `phonenumbers`.
+2. Normalise the number with `phonenumbers`. `numbers.dialable()` refuses anything under seven
+   digits (short codes and emergency numbers) and, where `phonenumbers` knows them, premium-rate
+   and short numbers. A number written locally, with no `+` or `00`, is checked for premium-rate and
+   short numbers only when the locale (`LC_ALL`, `LC_TELEPHONE` or `LANG`) gives a country;
+   otherwise only the seven-digit rule applies to it. The card shows the number exactly as
+   `dialable()` returns it. A contact name is settled on one number before the card
+   (`resolved_to`), and the approved text goes to that number even if the contact changes.
 3. Check, before calling anything that sends: the device is paired, `isReachable` is true and the
    SMS plugin is loaded. If not, return `not_attempted` with refusal `phone_unavailable`.
 4. Call `org.kde.kdeconnect.device.sms.sendSms(addresses, text, attachmentUrls, subID)` with
    `[to]`, the text, `[]` and `-1`. Upstream declares it as `QVariantList, QString, QVariantList,
-   qint64`, so the D-Bus signature is expected to be `avsavx`, with each address a string variant.
+   qint64`, so the D-Bus signature is `avsavx`. Each address is a variant holding the
+   struct `(s)`: a plain string is accepted and arrives as an empty address.
    `subID` is set only when the phone has several SIMs and the user chose a default. Check the
    signature by introspection before first use; the method is on the `sms` interface, not on
    `conversations`.
-5. Watch `conversationUpdated` and `conversationCreated` for up to 30 seconds for a new outgoing
-   message with the same text in that thread. That is the closest thing to the `chat.db`
+   Right before this call, read that person's newest texts again, so that what is already on the
+   phone is known and cannot be taken for the new one. The call goes to the unique bus name of the
+   daemon whose texts were read, and is refused when `org.kde.kdeconnect` now belongs to another
+   program: after the daemon stops, any program of the user could take the name. The name counts
+   only while the process holding it (`GetConnectionUnixProcessID`, then `/proc/<pid>/exe`) is
+   `kdeconnectd`; otherwise Harbor treats KDE Connect as not running. This stops a stray program,
+   not one that runs a copy named `kdeconnectd`.
+5. Watch `conversationUpdated` and `conversationCreated` for about 22 seconds for a new outgoing
+   message with the same text to that number, dated no earlier than the sending. That is the closest thing to the `chat.db`
    read-back. Whether the phone pushes its own sent message back to the desktop is not proven.
 
 `sendSms` returns nothing. KDE Connect raises no D-Bus error when the phone is unreachable or the
@@ -405,6 +424,11 @@ Whether `attachmentReceived` also fires for a cache hit was not checked. The no-
 rule applies to the cache root Harbor chooses. Attachments are not fetched ahead of time (battery,
 Wi-Fi, privacy).
 
+KDE Connect saves each fetched file in its own cache folder and sets no size limit there, so a large
+video someone texted is downloaded whole, and kept, when it is asked for. Harbor limits only what it
+reads: it refuses a file over `attachments.MAX_BYTES` and never copies one out of that folder. The
+folder belongs to KDE Connect; Harbor neither caps nor clears it.
+
 OCR: Tesseract inside the sandboxed reader, per [DESIGN.md](../DESIGN.md) section 6, or the local
 vision model. Attachments in RCS threads are not visible.
 
@@ -457,13 +481,33 @@ The code runs on Linux with three swaps and a service unit.
   link key is a per-launch token: each `serve` run creates it in
   `$XDG_RUNTIME_DIR/harbor/phone_gateway/gateway-link.key` (mode 0600, directory 0700) and removes
   it when it stops, so the file exists only while the gateway runs.
-- The gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with the
-  `X-Harbor-Gateway-Key` header. [DESIGN.md](../DESIGN.md) section 3 turns that TCP listener off by
-  default; pairing a phone turns it on (so does a developer setting). The gateway therefore works
-  once a phone is paired, or when the gateway is changed to speak to the service's Unix socket
-  (`$XDG_RUNTIME_DIR/harbor/backend.sock`; not designed here). The
-  service must also be running: the unit does not start it, and without it the gateway's hello
-  answers `backend.reachable: false`.
+- On a Mac the gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with
+  the `X-Harbor-Gateway-Key` header. On Linux it never uses a port. [DESIGN.md](../DESIGN.md)
+  section 3 keeps that port for developers, so a program of another account could listen there
+  and be handed the link key and the phone's questions. It uses the service's own phone socket,
+  apart from the card's (foundation, `service/linux/phone_socket.py`): `phone_socket.path()`, which
+  is `$XDG_RUNTIME_DIR/harbor-phone/phone.sock`, or `$XDG_STATE_HOME/harbor/phone/phone.sock` when
+  the first folder isn't private or isn't there. The service opens it only while
+  `local_port.set_wanted("phone", True)` holds, which the phone area asks for exactly while a phone
+  is paired (`connection.keep_port`). Harbor asks when a phone is paired or removed in Settings,
+  and looks every 2 seconds for the rest (`connection.watch_port`): a phone removed with the
+  gateway's own `revoke` in a terminal, and a code that ran out with no phone scanning it, close
+  the socket at the next look, before the sweep removes that pairing. The service makes the
+  folders 0700 and the socket 0600, refuses another account's program, and never treats a
+  connection on it as the card's.
+- `backend.default_backend()` is that path on Linux, and any other `--backend` is refused there.
+  Before every request the gateway checks the folders and the socket with `phone_socket.problem()`
+  and takes a missing folder or socket for "Harbor isn't running". After connecting, before a byte
+  is sent, it asks the kernel who is at the other end (`phone_socket.peer_uid`, `SO_PEERCRED`) and
+  hangs up unless it is this person, so a socket swapped in between the check and the connection
+  is never handed the link key. The unit carries `XDG_RUNTIME_DIR` and `XDG_STATE_HOME` as the
+  service saw them, so both look in the same place. The service must also be running: the unit
+  does not start it, and without it the gateway's hello answers `backend.reachable: false`.
+- Reset Harbor stops and removes the unit (the `phone` area's `forget()`); the paired phones go
+  with Harbor's own folder. `harbor doctor` has a "phone app" row saying how many phones are paired.
+- A phone unused for 90 days stays paired and keeps the socket open, as on a Mac: its token is
+  refused (`store.idle_expired`) and Settings shows it as needing to be paired again, but it is
+  removed only when the person removes it.
 - The gateway still refuses any bind address outside Tailscale's `100.64.0.0/10`. The pairing URL
   `harbor-pair://v1?host&ip&port&token&mac` and the rule that an approval answers once are
   unchanged. In the URL, `host` is already the MagicDNS name and `mac` is the computer name. The
@@ -573,7 +617,7 @@ These are the places where current behaviour is wrong or unsafe on Linux.
 | `service/attention/detectors.py:100` `local_timezone` | Acts only if `$TZ` or `/etc/localtime` points into a zoneinfo directory and agrees with the clock; otherwise silently does nothing | Add `timedatectl show -p Timezone --value` and `/etc/timezone` as fallbacks, validated against the clock. Keep the refusal to guess UTC. Say why it refused. (Also listed in DESIGN.md section 10.) |
 | `service/phone_gateway/qr.py`, `__main__.py`, `tailscale.py` | `xcrun swift`, `scutil`, Mac binary paths | As in "Phone gateway". |
 | `service/phone_gateway/app.py` hello payload | Field named `mac_name` (the pair link has `mac`) | Add `host_name`; keep `mac_name` and `mac`. |
-| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Needs the loopback listener on (turned on by pairing a phone; DESIGN.md section 3), or a Unix-socket client. |
+| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Never a port on Linux: the service's own phone socket (`backend.default_backend()`), with the other end's uid checked before anything is sent. |
 | `service/proactive/accuracy_check.py` | Opens `chat.db` and Mail's index; not gated | Gate on `sys.platform == "darwin"`. |
 | `app/Sources/HarborApp/CaughtForYou.swift`, `MessagesReader.swift`, `ContactsReader.swift`, `OutboundSender.swift` | Mac-only | Not ported. Behaviour is rebuilt in Python and GTK. Pure logic that overlaps (handle disambiguation, delivery outcomes) is covered by shared vectors. |
 
@@ -604,8 +648,8 @@ Open questions:
   signature was not read. Needs introspection on 23.08, 25.04, 25.12 and 26.08 with a real phone.
 - Whether the phone pushes the sent message back after `sendSms` (the read-back in "send" depends
   on it), whether a newer release reports send failures to the desktop (bug 509132 was fixed by
-  merge requests in an unnamed release), and whether `conversations` shares the `.../sms` object
-  path with `sms`.
+  merge requests in an unnamed release). If a phone announces its copy first as waiting to go out,
+  the daemon never announces that it was sent, and Harbor reports the outcome as not confirmed.
 - Whether an SMS the phone sends to its own number arrives and alerts the person (Text me depends
   on it), on the phones and carriers tried.
 - The plugin id string (`kdeconnect_sms`) and whether Android's vCard export is version 2.1 or 3.0
