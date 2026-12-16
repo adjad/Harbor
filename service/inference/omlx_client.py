@@ -508,7 +508,7 @@ def _sampling_fields(client, model: str | None = None, *,
     payload's own argument (see _default_temperature).
 
     llama-server also gets Gemma's catalog sampling, under the person's, when it serves
-    the model the Linux build ships (hostplatform.LINUX_GENERAL_MODEL). oMLX has that
+    a model the Linux build ships (service.engine.linux.chat_models). oMLX has that
     profile in its per-model settings (service/engine/profiles.py); llama-server has
     none, so without it Gemma would sample at llama-server's defaults (top-k 40). A
     model set by hand with HARBOR_ENGINE_MODEL has no profile Harbor knows, so it keeps
@@ -518,7 +518,8 @@ def _sampling_fields(client, model: str | None = None, *,
     profile: dict[str, Any] = {}
     if managed and getattr(provider, "plain_engine", False):
         from service import hostplatform
-        if model == hostplatform.LINUX_GENERAL_MODEL:
+        from service.engine.linux import chat_models
+        if model == hostplatform.LINUX_GENERAL_MODEL or model in chat_models():
             from service.setup.catalog import GEMMA_E2B_MTP
             profile = {key: value for key, value in GEMMA_E2B_MTP.engine_profile.items()
                        if key in ("temperature", "top_p", "top_k")}
@@ -691,8 +692,18 @@ class OMLXClient:
         # The managed engine and every other path keep their own, unshared, pool.
         shared = (not self.managed and self.base_url.startswith("https://")
                   and cloud_everything_active())
-        self._credential_transport = CredentialTransport(self.base_url, api_key,
-            managed=self.managed, key_loader=key_loader, shared=shared)
+        # Linux, when the service owns its engine: requests go to the engine's private
+        # socket and start it if needed (linux_transport).
+        self._owned_engine = False
+        if self._plain_engine():
+            from service.engine.linux import managed as owns_engine
+            self._owned_engine = owns_engine()
+        if self._owned_engine:
+            from .linux_transport import OwnedEngineTransport
+            self._credential_transport = OwnedEngineTransport(self.base_url)
+        else:
+            self._credential_transport = CredentialTransport(self.base_url, api_key,
+                managed=self.managed, key_loader=key_loader, shared=shared)
         self._client = guard_client(httpx.AsyncClient(
             base_url=self.base_url,
             transport=(self._credential_transport if self.managed
@@ -1099,6 +1110,13 @@ class OMLXClient:
         await response.aclose()
 
     async def health(self) -> dict[str, Any]:
+        if getattr(self, "_owned_engine", False):
+            # Started by the first question that needs it, so "healthy" is "can start".
+            import asyncio
+            from service.engine.linux import runtime
+            if not await asyncio.to_thread(runtime.current().installed):
+                raise ModelNotDownloadedError(runtime.current().progress())
+            return {"status": "ok"}
         if self._plain_engine():
             # llama-server answers /health with 503 while it loads its model, then
             # {"status": "ok"}. It may serve /health and /v1/models without the key, so a
@@ -1120,10 +1138,16 @@ class OMLXClient:
         return {"status": "ok"}
 
     async def models(self) -> list[str]:
+        if getattr(self, "_owned_engine", False):
+            return [row["id"] for row in (await self.status())["models"]]
         data = await self._readiness_mapping(self.api_prefix + "/models", self.provider.inventory_bytes)
         return [m["id"] for m in self._model_rows(data, "data", self.provider.inventory_rows)]
 
     async def status(self) -> dict[str, Any]:
+        if getattr(self, "_owned_engine", False):
+            import asyncio
+            from service.engine.linux import runtime
+            return {"models": await asyncio.to_thread(runtime.current().rows)}
         if self._plain_engine():
             # One process, one model, always resident: what it lists is what is loaded.
             return {"models": [{"id": model, "loaded": True} for model in await self.models()]}
@@ -1147,6 +1171,12 @@ class OMLXClient:
     async def unload(self, model: str) -> None:
         if not self.managed:
             raise EndpointConfigurationError("Only managed local models can be unloaded")
+        if getattr(self, "_owned_engine", False):
+            import asyncio
+            from service.engine.linux import layout, runtime
+            name = runtime.EMBED if model == layout.lock().embedding.id else runtime.CHAT
+            await asyncio.to_thread(runtime.current().unload, name)
+            return
         if self._plain_engine():
             return          # llama-server keeps its one model for as long as it runs
         with engine_epoch.operation():
@@ -1156,6 +1186,10 @@ class OMLXClient:
     async def load(self, model: str) -> None:
         if not self.managed:
             raise EndpointConfigurationError("Only managed local models can be loaded")
+        if getattr(self, "_owned_engine", False):
+            from service.engine.linux import runtime
+            await runtime.ensure_chat()
+            return
         if self._plain_engine():
             await self._served(model)
             return
@@ -1186,6 +1220,11 @@ class OMLXClient:
     async def ensure_only(self, model: str, *, settle_timeout: float = 60.0,
                           exclusive: bool = False, emit=None) -> None:
         import asyncio
+        if getattr(self, "_owned_engine", False):
+            # Its own time limits: a load that fails is tried another way, which takes longer.
+            from service.engine.linux import runtime
+            await runtime.ensure_chat(emit=emit)
+            return
         # Include status/load network waits in the total deadline.
         deadline = settle_timeout if self.managed else min(settle_timeout,
             self.target.endpoint.readiness_timeout if self.target else 5.0)

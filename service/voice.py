@@ -47,6 +47,9 @@ Rules:
   more than "Harbor keeps no recording and never sends it off the Mac" on a local
   engine, or more than "Harbor keeps no recording" in cloud-everything mode (what
   the provider keeps is the provider's policy).
+- On Linux the Ask model has no audio encoder here, so a downloaded speech model hears the
+  clip on this computer (service/linux/voice/hearing.py), in every mode: with it, sound never
+  goes to a cloud model. Without it, only the cloud rule above applies.
 - The transcript is the person's own words, so it is treated exactly like typed
   text once it reaches Ask; nothing here acts on it.
 """
@@ -186,25 +189,66 @@ CLOUD_NO_AUDIO = ("The cloud model you chose ({model}) can't hear audio. Voice n
                   "like Gemini 3.8 Flash: choose it in Settings > Models > Cloud.")
 
 
+def _linux_ears():
+    """(client, model) for Linux's downloaded speech model, or None: not Linux, or not downloaded."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return None
+    from service.linux.voice import hearing
+    return hearing.local()
+
+
+def _unavailable() -> str:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux.voice import hearing
+        return hearing.NEEDS_MODEL
+    return "Voice works only with a model on this Mac."
+
+
 def _resolve():
     """(client, model) for the Ask turn's own model, or raise VoiceUnavailable.
 
     The local managed engine, or, in cloud-everything mode, the chosen cloud model
     when it takes audio (remote_policy.REMOTE_INPUT_MODALITIES)."""
+    from service import hostplatform
     from service.config.endpoints import role_target
     from service.inference.remote_policy import remote_input_modalities, remote_only_profile, remote_parity
+    if ears := _linux_ears():
+        return ears
     profile = remote_only_profile()
     if profile is not None:
         if not remote_parity():
-            raise VoiceUnavailable("Voice works only with a model on this Mac.")
+            raise VoiceUnavailable(_unavailable())
         if "audio" not in remote_input_modalities(profile.model_id):
             raise VoiceUnavailable(CLOUD_NO_AUDIO.format(model=profile.model_id))
         from service.tools.imessage_tools import _c
         return _c(), profile.model_id
+    if hostplatform.IS_LINUX:
+        raise VoiceUnavailable(_unavailable())
     target = role_target("agent")
     if not (target.endpoint.managed and target.endpoint.name == "local"):
-        raise VoiceUnavailable("Voice works only with a model on this Mac.")
+        raise VoiceUnavailable(_unavailable())
     from service.tools.imessage_tools import _c
+    return _c(), target.model
+
+
+def writer():
+    """(client, model) that writes a meeting's notes: the Ask model, which on a Mac also heard
+    it. On Linux another model did, so this is the Ask model without needing it to hear. The
+    same privacy rule holds: a cloud model only in cloud-everything mode."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return _resolve()
+    from service.config.endpoints import role_target
+    from service.inference.remote_policy import remote_only_profile, remote_parity
+    from service.tools.imessage_tools import _c
+    profile = remote_only_profile()
+    if profile is not None and remote_parity():
+        return _c(), profile.model_id
+    target = role_target("agent")
+    if profile is not None or not (target.endpoint.managed and target.endpoint.name == "local"):
+        raise VoiceUnavailable("Writing the notes needs a chat model on this computer. The transcript is saved.")
     return _c(), target.model
 
 
@@ -213,6 +257,8 @@ def _is_cloud(client) -> bool:
 
 
 async def _require_audio(client, model: str) -> None:
+    if (ears := _linux_ears()) and client is ears[0]:
+        return
     if _is_cloud(client):
         from service.inference.remote_policy import cloud_media_allowed, remote_only_profile
         profile = remote_only_profile()
@@ -270,6 +316,9 @@ async def _transcribe(data: bytes, client, model: str | None) -> str:
 
 async def _ask_model(data: bytes, client, model: str, deadline: float) -> str:
     """Wait for a free engine, then one transcription call; both end by `deadline` (time.monotonic())."""
+    if (ears := _linux_ears()) and client is ears[0]:
+        from service.linux.voice import hearing
+        return clean_transcript(await hearing.words(data, deadline))
     from service import debug_capture
     from service import vision
     cloud = _is_cloud(client)
@@ -334,6 +383,7 @@ async def transcribe_wav(data: bytes, *, client, model: str, deadline: float) ->
         raise TimeoutError("model busy")
     if seconds < 0.2:
         return ""
+    client, model = _linux_ears() or (client, model)
     from service.inference.power_tier import CHAT, power_tier
     idle.begin_foreground()
     try:

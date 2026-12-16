@@ -97,6 +97,8 @@ async def _check_case(case):
 
     time.tzset()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from reference_platform import pin       # this child process has no conftest to do it
+    pin()
     from service.assistant import outbox
     hub_module = importlib.import_module("service.assistant.hub")
     from service.tools import assistant_tools as tools

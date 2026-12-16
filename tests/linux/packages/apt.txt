@@ -1,0 +1,3 @@
+# The desktops' own validators for the menu entry and the software-centre record.
+appstream
+desktop-file-utils

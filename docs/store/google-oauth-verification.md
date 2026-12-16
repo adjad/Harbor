@@ -61,11 +61,76 @@ the Data Access panel, which groups them itself.
 | `documents.readonly` | Sensitive | Ask reads a Google Doc the person asks about, through the Google tools helper's Docs tools. | Reading only; the Docs API's read scope is the narrowest that returns a document's content. |
 | `spreadsheets.readonly` | Sensitive | Ask reads a Google Sheet the person asks about (helper's Sheets tools). | Reading only, as above. |
 | `presentations.readonly` | Sensitive | Ask reads Google Slides the person asks about (helper's Slides tools). | Reading only, as above. |
-| `chat.messages.readonly` | Sensitive (check) | Ask reads Google Chat messages when the person asks what someone said (helper's Chat tools). | Reading only; there is no narrower read scope for message text. |
-| `chat.spaces.readonly` | Sensitive (check) | Ask lists the person's Chat spaces so it can find the conversation they mean. | Reading only; needed to find the space before reading its messages. |
+| `chat.messages.readonly` | Restricted ([Google's Chat list](https://developers.google.com/workspace/chat/authenticate-authorize), read 2026-12-11) | Ask reads Google Chat messages when the person asks what someone said (helper's Chat tools). | Reading only; there is no narrower read scope for message text. |
+| `chat.spaces.readonly` | Sensitive (same list) | Ask lists the person's Chat spaces so it can find the conversation they mean. | Reading only; needed to find the space before reading its messages. |
 | `contacts.readonly` | Sensitive | Ask looks up a person's Google contact by name (helper's Contacts tools, People API). | Reading only; the narrowest scope for the person's own contacts. |
 | `tasks.readonly` | Sensitive | Brief, Day and Ask list the person's Google Tasks; the Google tools helper's credential file carries only this Tasks scope. | Reading only. Kept separately from `tasks` so the helper can read tasks and never change them. |
 | `tasks` | Sensitive | When the person asks, Harbor adds, completes, edits and deletes their Google Tasks, with the same confirmations as Apple Reminders (`service/google_tasks_source.py`). | Changing a task needs write access, and Google Tasks has no narrower write scope. It is used only by Harbor's own code, never written into the helper's credentials, and the helper's task-writing tools are refused (`service/google_workspace.py` `TASK_READ_TOOLS`, `BLOCKED_TOOLS`). |
+
+### Linux: six of the 11, and three of its own (not live yet)
+
+Every Linux sign-in asks for six of the scopes above: `gmail.readonly`, `calendar.readonly`,
+`drive.readonly`, `contacts.readonly`, `tasks.readonly` and `tasks` (`LINUX_CONSENT_SCOPES` in
+`service/gmail_source.py`). It leaves out Docs, Sheets, Slides and the two Chat scopes: only the
+Google tools helper uses those, and it is off on Linux. The request to Google keeps all 11, because
+the Mac app uses them.
+
+The Linux build has no Apple Calendar or Mail to write through, so it changes Google itself. The
+code asks for the three below on Linux only, on top of those six. The Mac app's sign-in stays at the
+11; tests compare the exact list in the sign-in address (`tests/test_gmail_source.py`
+`test_every_consent_asks_for_read_and_workspace_scopes_in_one_go`, `tests/test_google_tasks.py`
+`test_the_consent_adds_only_the_tasks_write_scope`).
+
+| Scope | Class | Feature that uses it | Why a narrower scope will not do |
+| --- | --- | --- | --- |
+| `gmail.send` | Sensitive ([Google's Gmail list](https://developers.google.com/workspace/gmail/api/auth/scopes), read 2026-12-11) | Harbor sends a new email, a reply in its thread, or a forward when the person asks and confirms. | It can only send. `gmail.compose` also manages drafts, and `gmail.modify` and full mail access can also read and change mail. |
+| `calendar.events` | **Check** in the console; Google's page gives no class | Harbor adds, moves and cancels an event when the person asks and confirms, and writes Day's planned blocks into a calendar the person picked, if they turned that on. | `calendar.events.owned` leaves out calendars shared with the person that they may edit. `calendar` also allows changing sharing and deleting calendars. `calendar.readonly` stays needed beside it to list the calendars. |
+| `contacts` | **Check** in the console; Google's page gives no class | Harbor adds a contact, or adds a phone number or email address to one, when the person asks and confirms. It never deletes a contact or replaces a detail. | The People API has no narrower scope that can change a contact; `contacts.readonly` only reads. |
+
+On Linux the person picks one of four sign-ins (`ACCESS_SCOPES` in `service/gmail_source.py`):
+the six alone (nothing added), sending mail too (`gmail.send`), changing the calendar too
+(`calendar.events`), or all three. They can still untick
+any of them on Google's screen. Harbor goes by what was granted: without a permission the tools
+that need it say so and point to Settings, and reading goes on as before. The same is true for a
+sign-in made before these scopes existed. Harbor does not ask again by itself. Reconnecting keeps the
+write permissions an account already has; to allow less, the person removes the account and connects it
+again.
+
+On Linux Harbor reads more of the calendar than the Mac row above says: the past 365 and next 30
+days, since there is no Apple Calendar to read the rest from.
+
+**Does this change the Mac app's own verification?** Nothing is verified yet, so today there is
+nothing to lose. From Google's help pages, read on 2026-12-11:
+
+- Each new sensitive scope needs Google's approval before the app uses it. If it is used earlier, the
+  sign-ins that ask for it show the "unverified app" screen and count towards the 100-user limit
+  ([adding scopes](https://support.google.com/cloud/answer/13464018)).
+- The limit does not apply to a sign-in that asks only for approved scopes
+  ([unverified apps](https://support.google.com/cloud/answer/15549945)). So once the Mac's 11 are
+  approved, a pending Linux request should not bring the warning back on the Mac. That is our
+  reading, not something Google says about two builds that share one client.
+- A scope that is used must be on the Data Access page, or the warning shows
+  ([Data Access](https://support.google.com/cloud/answer/15549135)).
+- Only restricted scopes need the security assessment
+  ([requirements](https://support.google.com/cloud/answer/13464321)). `gmail.send` is not one.
+
+**Not confirmed:** whether Google reviews a project whose Mac and Linux builds ask for different
+scopes as one request, whether handing both in together slows the Mac's approval, and what happens
+to people already signed in while new scopes are reviewed. Ask Google's verification team before
+submitting. Handing in the 11 first and the three later keeps the two apart.
+
+Justifications for the console, one per scope:
+
+> `gmail.send`: On Linux, Harbor sends an email, reply or forward that the user asked for, after
+> showing it and getting the user's confirmation. Harbor's own code sends it from the user's
+> computer straight to Google. Harbor cannot read, change or delete mail with this scope.
+
+> `calendar.events`: On Linux, Harbor adds, moves or cancels an event that the user asked for, after
+> the user confirms. If the user turns it on, Harbor also writes the day's planned blocks into a
+> calendar they choose, and only ever changes or removes events it created there for that purpose.
+
+> `contacts`: On Linux, Harbor adds a contact, or adds a phone number or email address to an existing
+> one, when the user asks and after the user confirms. It never deletes a contact or replaces a detail.
 
 Wording for the form's "How will the scopes be used?" box (adjust to the form's length limit):
 
@@ -89,7 +154,8 @@ can open its own Google consent screen with the same OAuth client to ask for wri
 request needs them, for example to send a Gmail message or edit a Drive file. Those scopes are not
 listed in Harbor's code. A verified app may only ask for the scopes it was verified for, so before
 submitting the owner must either add each scope the helper can ask for to this table (with its
-feature and justification, which for Gmail send would add another restricted scope), or have the
+feature and justification; `gmail.send` is a sensitive scope, and anything that can also change mail is a
+restricted one), or have the
 helper's write tools refused in builds that use the built-in client. See (g).
 
 ## (c) Limited Use and how data is handled
@@ -196,17 +262,22 @@ knows, the Google Chat API serves Google Workspace accounts only, not free Gmail
 14. **Removing access.** Settings › Privacy › Disconnect & erase on the account; show the account
     gone, then show Harbor no longer listed at <https://myaccount.google.com/permissions>.
 
+For the three Linux scopes (b), record the same way on a Linux computer with the Linux build: its
+own consent screen with the `client_id` visible, then one scene each. Send a test email and show it
+in Gmail; add, move and cancel a test event and show it in Google Calendar, then turn on Day's
+blocks; add a test contact and show it in Google Contacts. Show the confirmation each time.
+
 If the helper's write scopes are added to the request (b), add a scene for each: the helper's
 consent screen, Harbor's approval card, and the result in Google.
 
 ## (e) Restricted scopes and the security assessment
 
-`gmail.readonly` and `drive.readonly` are restricted scopes. Google normally requires an annual
+`gmail.readonly`, `drive.readonly` and `chat.messages.readonly` are restricted scopes. Google normally requires an annual
 security assessment (CASA, by an authorised assessor) for apps that use them, and its policy has
 treated apps whose restricted data never leaves the user's device differently. Do not claim an
 exemption; ask Google's verification team:
 
-> Harbor is a desktop app for macOS. Data from restricted scopes (Gmail and Drive, read only) is
+> Harbor is a desktop app for macOS. Data from restricted scopes (Gmail, Drive and Chat messages, read only) is
 > fetched directly from Google's APIs to the user's Mac and stored only there. The developer runs no
 > server and never receives the data. If the user chooses to connect their own cloud AI provider
 > with their own API key, the Mac sends the data a request needs to that provider, directly, to
@@ -224,7 +295,8 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
 4. Google Auth Platform › Branding: fill in every field in (a), add the domain under Authorised
    domains, save.
 5. Google Auth Platform › Data Access: make the scope list exactly the table in (b) (no more, no
-   fewer); for each sensitive and restricted scope, paste the justification.
+   fewer); for each sensitive and restricted scope, paste the justification. Add the three Linux
+   scopes only when the Linux build is to be verified too.
 6. Google Cloud › APIs & Services: make sure every API behind the scopes is enabled (Gmail,
    Calendar, Drive, Docs, Sheets, Slides, Chat, Tasks, People), and no others are needed.
 7. Record and upload the demo video (d) as unlisted on YouTube.
@@ -249,7 +321,12 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
       (FLOW-07); Google's reviewers may ask about it.
 - [ ] **Check:** whether `calendar.events.readonly` with `calendar.calendarlist.readonly` should
       replace `calendar.readonly` (b).
-- [ ] **Check:** the class of each scope in the Data Access panel, especially the two Chat scopes.
+- [ ] **Check:** the class of each scope in the Data Access panel, especially
+      `calendar.events` and `contacts`.
+- [ ] Linux: ask Google how it treats a Mac and a Linux build that ask for different scopes, and decide
+      whether to submit the three Linux scopes with the rest or later (b).
+- [ ] Linux: sending mail and changing events and contacts tried on a test account (none of it has
+      been run against Google yet).
 - [ ] **Check:** whether the Chat scenes (d, step 10) need a Google Workspace test account.
 - [ ] The demo video (d), on a test account with invented data.
 - [ ] The security-assessment answer (e).

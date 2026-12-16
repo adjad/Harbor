@@ -497,6 +497,127 @@ def test_exact_reviewed_daily_scope_can_use_existing_fake_bridge_once(store, mon
     assert not delivery._policy_allows("me@example.test")
 
 
+def _linux_daily(store, monkeypatch):
+    """The host boundaries of a daily email on Linux, with the real preview route and two accounts."""
+    from types import SimpleNamespace
+    from service import hostplatform
+    from service.assistant import day_plan_email as delivery, daily_workspace_api as api, outbox
+    from service.providers.mail import accounts
+    from service.providers.mail.base import SEND, Account
+    import importlib
+    made = SimpleNamespace(default="me@example.test", calls=[], delivery=delivery, api=api, now=at(hour=7))
+    have = {a: Account(a, "imap", frozenset({SEND})) for a in ("me@example.test", "work@example.test")}
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(accounts, "everyone", lambda: dict(have))
+    monkeypatch.setattr(accounts, "default_sender", lambda: have.get(made.default))
+    monkeypatch.setattr(api, "email_store", lambda: store)
+    monkeypatch.setattr(api, "self_identity", lambda: identity(made.now))
+    monkeypatch.setattr(api, "email_contents", lambda *_a: dict(ready=True, subject="Plan", body="Body"))
+    monkeypatch.setattr(delivery.time, "time", lambda: made.now)
+    monkeypatch.setattr(delivery, "_policy_allows", lambda _: True)
+    monkeypatch.setattr(importlib.import_module("service.assistant.hub"), "hub", SimpleNamespace(has_subscribers=True))
+    # On Linux the service sends by itself: a send needs its executor (the mail part registers
+    # one at start), not a connected app. A caller that set up the real one (the send-path
+    # tests) keeps it; otherwise a stand-in is there, and the outbox below records the send.
+    from service.linux import executors
+    for name in ("_handlers", "_checks"):
+        monkeypatch.setattr(executors, name, dict(getattr(executors, name)))
+    if executors.handler("send_email") is None:
+        async def executor(_event):
+            raise AssertionError("the outbox stand-in carries the send")
+        executors.register("send_email", executor, calls_begin=True)
+
+    async def native(operation, payload):
+        made.calls.append(payload)
+        return dict(ok=True, status="succeeded")
+    monkeypatch.setattr(outbox, "request", native)
+
+    def preview():
+        return api.preview_email(api.Preview(recipient="me@example.test", timezone=ZONE, minute=480, day="2026-10-14"))
+
+    def fire():
+        made.now = at(hour=8)
+        return asyncio.run(deliver_due(store, identity=api.self_identity, compose=api.email_contents,
+                                       sender=delivery._approved_native_submission, policy_allows=lambda _: True, now=made.now))
+    made.preview, made.fire = preview, fire
+    return made
+
+
+def test_on_linux_it_leaves_from_the_account_the_person_reviewed(store, monkeypatch):
+    daily = _linux_daily(store, monkeypatch)
+    shown = daily.preview()
+    assert shown["account"] == "me@example.test" and "It goes out from me@example.test." in shown["explanation"]
+    assert store.enable(shown["token"], identity(daily.now), confirmed=True, now=daily.now)["account"] == "me@example.test"
+    daily.default = "work@example.test"
+    assert daily.fire() == "submitted"
+    assert daily.calls == [dict(to=["me@example.test"], cc=[], subject="Plan", body="Body", account="me@example.test")]
+
+
+def test_on_linux_one_that_cannot_start_in_time_never_starts(store, monkeypatch):
+    """Mail's own limit runs out first, through the real outbox and mail code."""
+    from types import SimpleNamespace
+    from service.assistant import outbox
+    from service.linux import executors
+    from service.providers.mail import accounts, executor
+    from service.providers.mail.base import SUCCEEDED, SendResult
+    real = outbox.request
+    daily = _linux_daily(store, monkeypatch)
+    monkeypatch.setattr(outbox, "request", real)
+    monkeypatch.setattr(executors, "_handlers", {})
+    executor.register()
+    monkeypatch.setattr(executor, "START_WITHIN_S", 0.05)
+    late = []
+
+    async def slow(_outgoing, commit):
+        await asyncio.sleep(0.3)
+        late.append(commit.begin())
+        return SendResult(SUCCEEDED)
+    monkeypatch.setattr(accounts, "provider", lambda _address: SimpleNamespace(send=slow))
+    store.enable(daily.preview()["token"], identity(daily.now), confirmed=True, now=daily.now)
+    daily.now = at(hour=8)
+
+    async def go():
+        said = await deliver_due(store, identity=daily.api.self_identity, compose=daily.api.email_contents,
+                                 sender=daily.delivery._approved_native_submission, policy_allows=lambda _: True,
+                                 now=daily.now)
+        await asyncio.sleep(0.5)
+        return said
+    assert asyncio.run(go()) == "not_attempted" and late == [False]
+    assert daily.fire() == "not_attempted" and late == [False]
+
+
+def test_on_linux_it_needs_an_account_that_can_send(store, monkeypatch):
+    from fastapi import HTTPException
+    daily = _linux_daily(store, monkeypatch)
+    daily.default = ""
+    with pytest.raises(HTTPException) as refused:
+        daily.preview()
+    assert "Choose which one" in str(refused.value.detail)
+
+
+def test_on_linux_one_turned_on_without_an_account_does_not_send(store, monkeypatch):
+    enable(store)
+    daily = _linux_daily(store, monkeypatch)
+    assert daily.fire() == "sending_account_missing_review_settings" and daily.calls == []
+
+
+def test_on_linux_the_last_check_refuses_another_account(store, monkeypatch):
+    daily = _linux_daily(store, monkeypatch)
+    config = store.enable(daily.preview()["token"], identity(daily.now), confirmed=True, now=daily.now)
+    daily.now = at(hour=8)
+    store.claim(config, "2026-10-14", at(hour=8), "Plan", "Body", now=daily.now)
+    plain = dict(to=["me@example.test"], cc=[], subject="Plan", body="Body")
+    for payload in (plain, {**plain, "account": "work@example.test"}):
+        assert asyncio.run(daily.delivery._approved_native_submission("send_email", payload))["status"] == "not_attempted"
+    assert daily.calls == []
+
+
+def test_the_mac_preview_and_settings_are_unchanged(store):
+    shown = store.preview(dict(recipient="me@example.test", timezone=ZONE, minute=480), "Plan", "Body", identity(at()), now=at())
+    assert "account" not in shown and shown["explanation"].endswith("may finish.")
+    assert "account" not in store.enable(shown["token"], identity(at()), confirmed=True, now=at())
+
+
 @pytest.mark.parametrize("case", ["namespace", "string", "mapping", "missing", "unknown", "malformed_decision", "deny", "allow", "confirm"])
 def test_policy_admission_requires_real_decision_and_enum(monkeypatch, case):
     from types import SimpleNamespace

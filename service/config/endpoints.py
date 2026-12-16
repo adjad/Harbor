@@ -85,6 +85,9 @@ class Endpoint:
             if (purpose != "inference" or self.name != "local" or not self.managed
                     or self.provider != "llama-server" or not hostplatform.IS_LINUX):
                 raise EndpointConfigurationError("The Linux engine's key is only for the Linux engine")
+            from service.engine.linux import managed
+            if managed():
+                return "in-the-transport"       # each engine has its own; linux_transport adds it
             try:
                 return hostplatform.engine_key()
             except hostplatform.EngineSettingsError as exc:
@@ -189,12 +192,19 @@ def endpoint_from_config(name: str, cfg: dict) -> Endpoint:
     return Endpoint(name, url, ref, managed, timeout, profile.name, api_prefix)
 
 
-def linux_engine_endpoint() -> Endpoint:
+def linux_engine_endpoint(role: str = "") -> Endpoint:
     """The Linux build's managed `local` endpoint: the llama-server the launcher started,
     at HARBOR_ENGINE_URL, with the key from HARBOR_ENGINE_KEY_FILE. It stays managed so
     the model-led Ask path, the fast and router roles and the background folds run as on
     a Mac; the client speaks plain OpenAI-compatible HTTP to it (providers.plain_engine)."""
     from service import hostplatform
+    from service.engine.linux import managed
+    if managed():
+        # The service owns the engine: an address for the transport to recognise, where
+        # nothing listens (service/engine/linux/runtime.py).
+        from service.engine.linux.runtime import CHAT_URL, EMBED_URL
+        return Endpoint("local", EMBED_URL if role == "embedding" else CHAT_URL, LINUX_ENGINE_CREDENTIAL, True,
+                        10.0, "llama-server", "/v1")
     try:
         url = hostplatform.engine_url()
         hostplatform.engine_key_file()
@@ -203,11 +213,11 @@ def linux_engine_endpoint() -> Endpoint:
     return Endpoint("local", url, LINUX_ENGINE_CREDENTIAL, True, 10.0, "llama-server", "/v1")
 
 
-def endpoint(name: str = "local") -> Endpoint:
+def endpoint(name: str = "local", role: str = "") -> Endpoint:
     from service import hostplatform
     if name == "local" and hostplatform.IS_LINUX:
         # Configuration never moves the Linux engine: only the launcher's address counts.
-        return linux_engine_endpoint()
+        return linux_engine_endpoint(role)
     from service.config import models_config, omlx_base_url
     cfg = models_config().get("inference", {}).get("endpoints", {}).get(name)
     if cfg is None:
@@ -226,7 +236,7 @@ def role_target(role: str) -> Target:
     binding = cfg.get("inference", {}).get("bindings", {}).get(role, {})
     if not isinstance(binding, dict):
         raise EndpointConfigurationError(f"Invalid binding for {role}")
-    ep = endpoint(str(binding.get("endpoint", "local")))
+    ep = endpoint(str(binding.get("endpoint", "local")), role)
     if not ep.managed and role in {"embedding", "reranker"}:
         raise EndpointConfigurationError("Unmanaged endpoints support generation roles only")
     # Fast summaries, deterministic routing and native tool helpers remain local.
@@ -262,7 +272,7 @@ def local_role_target(role: str) -> Target:
     from service.config import _local_role_model, model_context_window
 
     model = _local_role_model(role)
-    return Target(role, endpoint("local"), model,
+    return Target(role, endpoint("local", role), model,
                   context_window=model_context_window(model))
 
 

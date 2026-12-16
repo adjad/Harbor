@@ -1,0 +1,3 @@
+# Threads the voice part starts by name, and why the teardown guard leaves them alone.
+harbor-ocr-feed: hands a picture to Tesseract in the reader child; writes no file
+voice-worker-input: reads the speech process's stdin, in that process only; writes no file

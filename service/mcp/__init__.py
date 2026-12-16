@@ -39,14 +39,13 @@ import asyncio
 import json
 import os
 import shutil
-import stat
 from pathlib import Path
 
+from service import mcp_file
 from service.identity import NEVER_INHERITED as _NEVER_INHERITED
-from service.paths import MOE_DIR
 from service.tools.registry import REGISTRY, Tool
 
-CONFIG_PATH = MOE_DIR / "mcp.json"
+CONFIG_PATH = mcp_file.CONFIG_PATH
 
 # A server that hasn't answered `initialize` in this long is treated as broken
 # rather than retried forever — a wrong command in mcp.json shouldn't leave a
@@ -59,32 +58,14 @@ _MAX_RESULT_CHARS = 8000
 PROTOCOL_VERSION = "2024-11-05"
 
 
-_CONFIG_LIMIT_BYTES = 1024 * 1024
-
-
 def _read_owned_config(path: Path) -> str | None:
-    """mcp.json's text, or None when it is absent or not safe to act on.
+    """mcp.json's text, or None when it is absent or not safe to act on (service/mcp_file.py)."""
+    return mcp_file.owned(path)[0]
 
-    Every server in it is a command Harbor runs, so the file must be the person's own:
-    a regular file (not a symlink, which could point anywhere), owned by this user,
-    and writable by no one else (group or world write would let another account
-    choose the commands). Harbor itself writes it 0600 (service/google_workspace.py)."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:                       # absent, or a symlink (ELOOP)
-        return None
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or info.st_size > _CONFIG_LIMIT_BYTES):
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read(_CONFIG_LIMIT_BYTES + 1)
-        if len(data) > _CONFIG_LIMIT_BYTES:
-            return None
-        return data.decode("utf-8")
-    finally:
-        os.close(fd)
+
+def config_problem() -> str:
+    """Why the servers in mcp.json, or some of them, can't be started, or "" (service/mcp_file.py)."""
+    return mcp_file.problem(CONFIG_PATH)
 
 
 class MCPServer:

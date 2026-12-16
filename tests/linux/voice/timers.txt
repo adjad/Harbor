@@ -1,0 +1,2 @@
+# Files of the voice part that start a threading.Timer, and why.
+service/attachment_child.py: ends a Tesseract that takes too long, in the reader child; writes no file

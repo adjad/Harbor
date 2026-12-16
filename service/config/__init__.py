@@ -800,6 +800,14 @@ _NON_CHAT_ROLES = frozenset({"embedding", "reranker"})
 def _local_role_model(role: str) -> str:
     """Resolve only the local roster, ignoring any active remote binding."""
     from service import hostplatform
+    from service.engine.linux import managed
+    if managed():
+        # The service's own engine: whichever of its models suits this computer.
+        from service.engine.linux import layout, runtime
+        if role == "embedding":
+            return layout.lock().embedding.id
+        if role not in _NON_CHAT_ROLES:
+            return runtime.current().model()[0]
     if hostplatform.IS_LINUX and role not in _NON_CHAT_ROLES:
         # The roster names oMLX model folders, which do not exist on Linux: every chat
         # role is the one model the launcher's llama-server serves.
@@ -824,12 +832,11 @@ def role_to_model(role: str) -> str:
 
 
 def _with_linux_model(models: list[str]) -> list[str]:
-    """`models` plus the Linux build's Gemma 4 E2B id on Linux: it follows the same
+    """`models` plus, on Linux, the Gemma 4 ids that build runs: they follow the same
     template rules as the Mac's Gemma 4 E4B/E2B entries in models.yaml."""
-    from service import hostplatform
-    if hostplatform.IS_LINUX and hostplatform.LINUX_GENERAL_MODEL not in models:
-        return [*models, hostplatform.LINUX_GENERAL_MODEL]
-    return models
+    from service.engine.linux import chat_models
+    extra = [model for model in chat_models() if model not in models]
+    return [*models, *extra] if extra else models
 
 
 def tool_capable_models() -> list[str]:
@@ -870,6 +877,12 @@ def model_context_window(model: str) -> int:
     (HARBOR_ENGINE_CONTEXT); there is no oMLX settings file there.
     """
     from service import hostplatform
+    from service.engine.linux import managed
+    if managed():
+        from service.engine.linux import layout, runtime
+        if model == layout.lock().embedding.id:
+            return layout.lock().embedding.context
+        return runtime.current().model()[1]
     if hostplatform.IS_LINUX:
         try:
             if model == hostplatform.engine_model():

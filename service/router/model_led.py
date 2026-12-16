@@ -54,7 +54,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 READ_CATEGORIES = frozenset({
     "fs_read", "screen", "assistant_read", "email_read", "messages_read",
     "notes_read", "browser_history_read", "web_read", "mcp_read", "system_read", "compute",
-    "chats_read",
+    "chats_read", "browser_read",
 })
 PRIVATE_EGRESS_TOOLS = frozenset({
     "web_search", "web_fetch", "http_request", "run_shell", "run_applescript",
@@ -168,6 +168,10 @@ EFFECT_RECEIPTS = {
     "create_note": ("created the ",), "append_note": ("added it to ",),
     "write_document": ("created ",), "spreadsheet_ops": ("created ",),
     "screen_capture": ("saved ",),
+    # Linux only (service/linux/desktop/tools.py).
+    "set_level": ("volume set to ", "brightness set to "),
+    "media_control": ("playing ", "paused ", "skipped ", "went back "),
+    "lock_or_sleep": ("locked ", "asked "),
     "study_make": ("made ",),
 }
 _PERSONAL_COMMUNICATION = re.compile(
@@ -218,6 +222,7 @@ def opaque_effect(category: str) -> bool:
             "app_control", "clipboard", "calendar_write", "reminders_write",
             "email_draft", "email_triage", "messages_draft", "scheduled_send",
             "timer_write", "network_active", "harbor_admin", "chats_send",
+            "browser_action",
         })
 
 
@@ -546,7 +551,8 @@ class CapabilityCatalog:
                 lines.append(f"{family}: {FAMILIES[family]}. Tools: {', '.join(names)}")
         from service import hostplatform
         if hostplatform.IS_LINUX:
-            lines.append(hostplatform.LINUX_INDEX_NOTE)
+            from service.linux import wording
+            lines.append(wording.index_note())
         result = "\n".join(lines)
         if len(result.encode("utf-8")) > MAX_INDEX_BYTES:
             raise SelectionError("Capability index exceeds its bounded context budget")

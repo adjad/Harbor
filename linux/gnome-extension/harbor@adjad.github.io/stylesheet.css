@@ -1,0 +1,14 @@
+.harbor-panel-box { spacing: 4px; }
+.harbor-icon { icon-size: 16px; }
+.harbor-count { font-weight: bold; font-size: 0.9em; }
+.harbor-dot {
+  width: 7px; height: 7px; border-radius: 4px;
+  background-color: #62a0ea; margin: 0 2px;
+}
+.harbor-state-ready .harbor-dot { background-color: #57e389; }
+.harbor-state-working .harbor-dot { background-color: #62a0ea; }
+.harbor-state-recording .harbor-dot { background-color: #e5484d; }
+.harbor-state-due .harbor-count { color: #f8e45c; }
+.harbor-state-setup .harbor-count { color: #ffbe6f; }
+.harbor-state-downloading .harbor-count { color: #99c1f1; }
+.harbor-state-none .harbor-icon { opacity: 200; }

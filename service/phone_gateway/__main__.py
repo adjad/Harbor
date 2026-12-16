@@ -2,21 +2,37 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import socket
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from service import gateway_link
+from service import gateway_link, hostplatform
 
 from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import qr as qrmod
 from . import tailscale
+from .backend import default_backend, linux_problem, parse_backend
 from .store import DeviceStore, StoreError, idle_expired, new_token, state_dir
 
 
+def _linux_pretty_name() -> str:
+    binary = shutil.which("hostnamectl") or "/usr/bin/hostnamectl"
+    try:
+        out = subprocess.run([binary, "--pretty"], capture_output=True, text=True,
+                             timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return " ".join("".join(c for c in out if c.isprintable() or c.isspace()).split())
+
+
 def _computer_name() -> str:
+    if hostplatform.IS_LINUX:
+        # The "pretty" name is what the person chose ("Hollis's laptop"); the plain
+        # host name is the fallback.
+        return _linux_pretty_name() or socket.gethostname()
     try:
         out = subprocess.run(["/usr/sbin/scutil", "--get", "ComputerName"], capture_output=True,
                              text=True, timeout=5, check=False).stdout.strip()
@@ -45,7 +61,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     link_key = ""
     sock = None
+    if problem := linux_problem():
+        return _err(problem)
+    args.backend = args.backend or default_backend()
     try:
+        parse_backend(args.backend)     # before an address is opened or a link key is written
         host = tailscale.resolve_bind_host(args.host)
         # Take the port first: a run that cannot bind (another gateway holds it) must
         # not replace that gateway's link key.
@@ -72,8 +92,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_pair(args: argparse.Namespace) -> int:
+    if problem := linux_problem():
+        return _err(problem)
     ip = tailscale.tailscale_ipv4()
     if ip is None:
+        if hostplatform.IS_LINUX:
+            return _err(tailscale.status().message)
         return _err("no Tailscale IPv4 address; start Tailscale before pairing.")
     host = tailscale.magicdns_name() or ip
     try:
@@ -88,7 +112,12 @@ def cmd_pair(args: argparse.Namespace) -> int:
     if art:
         print(art)
     else:
-        print("(QR code unavailable: Swift toolchain not found. Use the link below.)")
+        if not hostplatform.IS_LINUX:
+            print("(QR code unavailable: Swift toolchain not found. Use the link below.)")
+        elif args.no_qr:
+            print("(QR code skipped. Use the link below.)")
+        else:
+            print(f"({qrmod.unavailable_reason()} Use the link below.)")
     print(f"\n{url}\n")
     print("This link contains the device's secret and is shown only once. "
           f"Revoke it with: python -m service.phone_gateway revoke {device['id']}")
@@ -131,7 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="run the gateway on the Tailscale address")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--host", default=None, help="127.0.0.1 or ::1 only (tests/debugging)")
-    serve.add_argument("--backend", default=DEFAULT_BACKEND, help="loopback backend URL")
+    serve.add_argument("--backend", default=None if hostplatform.IS_LINUX else DEFAULT_BACKEND,
+                       help="Harbor's phone socket, unix:/absolute/path (the default)" if hostplatform.IS_LINUX
+                       else "loopback backend URL")
     serve.add_argument("--model", action="append", default=[], metavar="DIR",
                        help="model bundle directory to offer the phone (repeatable)")
     serve.set_defaults(func=cmd_serve)

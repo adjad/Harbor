@@ -1,0 +1,2 @@
+harbor-dbus-signals: passes D-Bus signals to a callback that writes no file
+harbor-app-wait: waits for an app Harbor opened to end; writes no file

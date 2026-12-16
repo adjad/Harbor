@@ -39,7 +39,9 @@ IS_INTEL_MAC = intel_mac()
 LINUX_GENERAL_MODEL = "gemma-4-E2B-it-qat-q4_0"
 LINUX_DEFAULT_CONTEXT = 16384
 
-# Tools a Linux Harbor cannot make do their job yet. They are marked unavailable at
+# Tools a Linux Harbor cannot make do their job yet: the fallback for a tool that no
+# feature file names (service/linux/features; a tool one names takes its state from there,
+# so nobody edits this list to turn a tool on). They are marked unavailable at
 # startup (hide_mac_only_tools), so the model is never offered them, and a request that
 # can only be met by one is answered with its reason, which is therefore a whole sentence.
 # Three kinds are here:
@@ -67,7 +69,7 @@ _NO_STUDY = "The Study tab " + _NOT_YET
 MAC_ONLY_TOOLS = {
     "open_app": _NEEDS_MACOS,
     "quit_app": _NEEDS_MACOS,
-    "run_applescript": _NEEDS_MACOS,
+    "run_applescript": "AppleScript runs only on a Mac, so the Linux build of Harbor can't run it.",
     "find_files": _NEEDS_MACOS,
     "text_to_speech": _NEEDS_MACOS,
     "clipboard_read": _NEEDS_MACOS,
@@ -149,56 +151,75 @@ MAC_ONLY_TOOLS = {
     "study_make": _NO_STUDY,
     "study_slides": _NO_STUDY,
 }
-
-# Said to the model with its list of tools, so a question about something the Linux build
-# lacks gets "not available yet" and not an invented inbox or calendar.
-LINUX_INDEX_NOTE = (
-    "This is Harbor's Linux build. Not available here yet: mail, messages, contacts, calendar, "
-    "reminders, timers, notes, browser history, the day brief, skills and controlling apps or "
-    "settings. If asked for one of these, say it is not available in the Linux build yet. "
-    "Never invent emails, events, reminders or messages, and never claim to have sent, "
-    "scheduled or changed one.")
-
-# The fixed answer to "who are you", "what can you do", "is my data private" and "how do I
-# use you" on Linux. The macOS answers (service/harbor_about.py) describe the Mac app.
-LINUX_ABOUT = (
-    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp. "
-    "What you ask stays here unless it needs a lookup; then only what the web search, page, "
-    "weather, stock, place or route lookup needs goes out.\n\n"
-    "Here I can answer questions, search and read the web, check the weather and stock prices, "
-    "look up places and drive times, do arithmetic and unit and time-zone conversions, read and "
-    "write files and documents in your home folder, and remember things you ask me to keep.\n\n"
-    "Not in the Linux build yet: mail, messages, contacts, calendar, reminders, timers, notes, "
-    "the Brief and Day views, skills, and controlling apps or settings.\n\n"
-    "Ask with `harbor ask \"your question\"`, or open the window with `harbor window`.")
-
-LINUX_NO_SWITCHES = ("I can't change that myself, and the Linux build has no settings screen yet. "
-                     "Nothing was changed.")
-
+# Dropped on Linux for good. No feature file may name these.
+DROPPED_TOOLS = frozenset({"run_applescript"})
+# Registered only on Linux (the desktop part's tools), so the Mac's tool list stays as it is.
+LINUX_ONLY_TOOLS = frozenset({"set_level", "media_control", "lock_or_sleep"})
 
 def mac_only_reason(tool_name: str) -> str:
-    """Why `tool_name` is unavailable on this host, or "" (always "" on macOS)."""
-    return MAC_ONLY_TOOLS.get(tool_name, "") if IS_LINUX else ""
+    """Why `tool_name` is unavailable on this machine now, or "" (always "" on macOS)."""
+    if not IS_LINUX:
+        return ""
+    from service.linux import capabilities
+    return capabilities.reason(tool_name)
+
+
+# The shared sentences that name a Mac or its apps, as they read on Linux. First match wins,
+# so the longer ones come first. An area with words of its own keeps them in its own file.
+_LINUX_WORDS = tuple((re.compile(mac), linux) for mac, linux in (
+    (r"Accounts in Apple Mail that Harbor reads", "Mail accounts that Harbor reads"),
+    (r"Your addresses in Apple Mail", "Your addresses"),
+    (r", and Apple Mail's addresses\b", ""),
+    (r"suggest Apple Maps \(open_app 'Maps'\)", "suggest a maps website"),
+    (r"/Users/<name>/", "/home/<name>/"),
+    (r"\bin Keychain Access under\b", "in your keyring under"),
+    (r"\bfrom its notch\b", "from its card"),
+    # The agent's rules (service/agent/loop.py SYSTEM).
+    (r"calendar changes, AppleScript, and", "calendar changes, and"),
+    (r"it writes to macOS Calendar and syncs to their devices", "it goes into their calendar"),
+    (r", mirrored to Apple Reminders\b", ""),
+    (r"\bHarbor or Reminders\.app reminder\b", "Harbor reminder"),
+    (r"\bReminders\.app items\b", "reminders"),
+    (r"\bNEVER script Calendar\.app via run_shell/osascript\b", "NEVER read the calendar through run_shell"),
+    (r"\bdirectly in the Reminders app\b", "directly"),
+    (r"\brun_shell/osascript to check Reminders\.app", "run_shell to check reminders"),
+    (r"\ba real iMessage/SMS\b", "a real text message"),
+    (r"\bto get at Mail\.app\b", "to get at mail"),
+    (r"'iMessage', ", ""),
+    (r"'I'm on a Mac'", "'I'm on a laptop'"),
+    (r"\bFor a Mac how-to\b", "For a computer how-to"),
+    (r"\b(the user's|[Yy]our|[Tt]his) Mac\b", r"\1 computer"),
+))
+
+
+def say(text: str) -> str:
+    """`text`, a sentence or prompt written for a Mac, as this computer should hear it.
+    Unchanged on macOS."""
+    if IS_LINUX:
+        for mac, linux in _LINUX_WORDS:
+            text = mac.sub(linux, text)
+    return text
+
+
+def personal_source(scope: str = "") -> bool:
+    """Whether a question about the person's own `scope` (calendar, mail, messages; any of
+    them with no scope) has a source to be read from. Always true on macOS."""
+    if not IS_LINUX:
+        return True
+    from service.linux import wording
+    return wording.personal_source(scope)
 
 
 def hide_mac_only_tools() -> list[str]:
-    """On Linux, mark each tool in MAC_ONLY_TOOLS unavailable, so it is never offered,
-    routed or dispatched (service/tools/registry.py). The service's startup calls this;
-    on macOS it does nothing. Returns the names it hid."""
+    """On Linux, mark each tool this machine can't run unavailable, so it is never
+    offered, routed or dispatched (service/tools/registry.py). The service's startup calls
+    this; on macOS it does nothing. Returns the names it hid."""
     if not IS_LINUX:
         return []
     import service.skills.tools  # noqa: F401 - registers use_skill
     import service.tools  # noqa: F401 - registers every built-in tool
-    from service.tools.registry import REGISTRY
-    hidden = []
-    for name, reason in MAC_ONLY_TOOLS.items():
-        tool = REGISTRY.get(name)
-        # The Linux reason replaces any other (a switch that is off says "turn it on in
-        # Settings", which Linux does not have).
-        if tool is not None and tool.unavailable_reason != reason:
-            tool.unavailable_reason = reason
-            hidden.append(name)
-    return hidden
+    from service.linux import capabilities
+    return capabilities.apply()
 
 
 # --------------------------------------------------------------------------

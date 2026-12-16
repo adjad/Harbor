@@ -78,6 +78,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 
+from service.providers.mail import wording
+
 router = APIRouter(prefix="/assistant/email_reply", tags=["email"])
 
 # How long a drafted envelope stays sendable. Long enough to edit a reply,
@@ -392,6 +394,13 @@ def send_identity(row_or_ref: dict) -> tuple[str, str] | None:
     """
     account = str(row_or_ref.get("account") or "").strip()
     account_id = str(row_or_ref.get("account_id") or "").strip()
+    if wording.linux():
+        # Harbor sends from its own accounts there, each known by its address.
+        from service.providers.mail import accounts
+        from service.providers.mail.base import SEND
+        found = accounts.everyone().get(account.lower())
+        can = found is not None and not found.auth_expired and SEND in found.capabilities
+        return (found.address, found.address) if can else None
     natives = [n for n in _native_accounts() if isinstance(n, dict)]
     if account_id:
         for n in natives:
@@ -410,6 +419,9 @@ def send_identity(row_or_ref: dict) -> tuple[str, str] | None:
 
 
 def _is_gmail_link(account: str) -> bool:
+    if wording.linux():
+        from service.providers.mail import accounts
+        return account.strip().lower() in accounts.google()
     return account.strip().lower() in _external_accounts()
 
 
@@ -652,6 +664,12 @@ def _predicted_envelope(ref: dict, row: dict, identity: tuple[str, str]) -> dict
             "to": [sender], "cc": [], "bcc": [], "subject": _reply_subject(str(row.get("subject") or ""))}
 
 
+def _no_link_on_linux(out: dict, gmail: bool) -> None:
+    """A message:// link opens nothing on Linux, so there is no link and no label for it."""
+    if wording.linux() and not gmail:
+        out.update(open_url="", open_label="")
+
+
 def _envelope_view(ref: dict, row: dict) -> dict:
     """Who/what the reply goes to and whether Harbor can send it; no model, no Mail."""
     sender, _odd = _reply_recipient(row)
@@ -668,12 +686,14 @@ def _envelope_view(ref: dict, row: dict) -> dict:
         out.update(reason=("This Google account is linked read-only, so Harbor can't send from it."
                            if gmail else "Harbor can't send from this account."),
                    open_url=open_url(ref, gmail=gmail),
-                   open_label="Open in Gmail" if gmail else "Open in Mail")
+                   open_label="Open in Gmail" if gmail else wording.pick("Open in Mail", ""))
+        _no_link_on_linux(out, gmail)
         return out
-    out.update(open_url=open_url(ref, gmail=False), open_label="Open in Mail")
+    out.update(open_url=open_url(ref, gmail=False), open_label=wording.pick("Open in Mail", ""))
+    _no_link_on_linux(out, False)
     predicted = _predicted_envelope(ref, row, identity)
     if predicted is None:
-        out["reason"] = _UNSURE_SENDER
+        out["reason"] = wording.pick(_UNSURE_SENDER, _UNSURE_SENDER.removesuffix(" Open it in Mail."))
         return out
     out.update(account=identity[0], to=predicted["to"], cc=[], subject=predicted["subject"],
                envelope=seal_envelope(predicted, verified=False),
@@ -798,7 +818,9 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
     if payload is None:
         return refuse(f"envelope_{why}", {
             "expired": "This draft expired. Draft the reply again before sending.",
-            "spent": "This reply was already sent (or attempted). Check Mail before sending again.",
+            "spent": wording.pick("This reply was already sent (or attempted). Check Mail before sending again.",
+                                  "This reply was already sent (or attempted). "
+                                  f"Check your Sent mail before sending again. {wording.MAY_HAVE_GONE}"),
         }.get(why, "This reply can't be verified. Draft it again before sending."))
     if text is None:
         return refuse("invalid_body", "The reply must be text.")
@@ -819,17 +841,21 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
         try:
             prepared, problem = await _prepare(args)
         except Exception as exc:  # noqa: BLE001 — Mail never got a send request
-            prepared, problem = None, f"Mail couldn't prepare this reply ({type(exc).__name__}). Nothing was sent."
+            prepared, problem = None, (f"{wording.pick('Mail', 'Harbor')} couldn't prepare this reply "
+                                       f"({type(exc).__name__}). Nothing was sent.")
         if prepared is None:
-            return refuse("prepare_failed", problem or "Mail couldn't prepare this reply. Nothing was sent.")
+            return refuse("prepare_failed", problem or f"{wording.pick('Mail', 'Harbor')} couldn't prepare "
+                                                       "this reply. Nothing was sent.")
         fresh = prepared["expected_reply"]
         if not _same_thread(fresh, env):
-            return refuse("envelope_changed", "That email changed in Mail. Nothing was sent. Draft it again.")
+            return refuse("envelope_changed", wording.pick("That email changed in Mail. Nothing was sent. Draft it again.",
+                                                            "That email changed. Nothing was sent. Draft it again."))
         if not _same_recipients(fresh, env):
             if payload["verified"]:
                 # Includes a BCC Mail added that the user never saw.
                 return refuse("envelope_changed",
-                              "The recipients changed in Mail. Nothing was sent. Draft it again.",
+                              wording.pick("The recipients changed in Mail. Nothing was sent. Draft it again.",
+                                           "The recipients changed. Nothing was sent. Draft it again."),
                               mail_to=fresh["to"], mail_cc=fresh["cc"], mail_bcc=fresh["bcc"])
             # The user saw a prediction; Mail's real reply differs. Show the
             # real one — To, CC and BCC in full — and ask for a fresh tap.
@@ -837,17 +863,20 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
                 token = seal_envelope({k: fresh[k] for k in _FROZEN_FIELDS},
                                       verified=True, reply_all=payload["reply_all"])
             except ValueError:
-                return refuse("envelope_changed", "Mail's reply can't be shown here. Nothing was sent.")
+                return refuse("envelope_changed", wording.pick("Mail's reply can't be shown here. Nothing was sent.",
+                                                            "The reply can't be shown here. Nothing was sent."))
             _audit_attempt("confirm", "recipients_changed", env, text,
                            mail_to=fresh["to"], mail_cc=fresh["cc"], mail_bcc=fresh["bcc"])
             everyone = fresh["to"] + fresh["cc"] + fresh["bcc"]
             return {"ok": False, "status": "confirm", "error": "recipients_changed",
-                    "result": f"Mail will send this to {', '.join(everyone)}. Tap Send to confirm.",
+                    "result": f"{wording.pick('Mail', 'Harbor')} will send this to {', '.join(everyone)}. "
+                              "Tap Send to confirm.",
                     "to": list(fresh["to"]), "cc": list(fresh["cc"]), "bcc": list(fresh["bcc"]),
                     "subject": fresh["subject"], "envelope": token,
                     "expires_at": time.time() + ENVELOPE_TTL_S}
         if list(fresh["bcc"]) != list(env["bcc"]):
-            return refuse("envelope_changed", "Mail added a BCC you didn't see. Nothing was sent.")
+            return refuse("envelope_changed", wording.pick("Mail added a BCC you didn't see. Nothing was sent.",
+                                                         "A BCC you didn't see was added. Nothing was sent."))
         _spent[nonce] = payload["exp"]   # from here on Mail may send: never twice
         try:
             result = await _reply(prepared)
@@ -873,7 +902,8 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
     if not_attempted:
         return {"ok": False, "status": "refused", "error": "not_attempted", "result": result.strip("()")}
     return {"ok": False, "status": "unknown", "error": "unconfirmed",
-            "result": "Mail didn't confirm the reply. Check Mail before trying again."}
+            "result": wording.pick("Mail didn't confirm the reply. Check Mail before trying again.",
+                                   f"Harbor couldn't confirm the reply. {wording.CHECK_SENT}. {wording.MAY_HAVE_GONE}")}
 
 
 # --- routes --------------------------------------------------------------------------

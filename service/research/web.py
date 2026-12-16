@@ -777,6 +777,14 @@ class _ReadableHTML(HTMLParser):
 
 
 def _extract_pdf(data: bytes) -> tuple[str, str]:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # A stranger's file: read in the sandbox, or not at all (service/linux/sandbox.py).
+        from service import documents
+        try:
+            return "", documents.read_contained("page.pdf", data)[0][:_MAX_TEXT_CHARS]
+        except ValueError as exc:
+            raise WebError(f"could not read PDF: {exc}") from None
     try:
         reader = PdfReader(io.BytesIO(data))
         title = str((reader.metadata or {}).get("/Title") or "")

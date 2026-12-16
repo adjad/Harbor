@@ -71,6 +71,13 @@ def _late_window(label: str, c: dict, when: float) -> float:
     created = c.get("created_at")
     if isinstance(created, (int, float)) and not isinstance(created, bool) and created <= when:
         return DUE_EXPIRY_S
+    from service import hostplatform
+    if hostplatform.IS_LINUX and c.get("source") == "reminders":
+        # A repeating reminder that moved on while the computer slept has a new row here;
+        # the reminder itself was there before its time.
+        from service.providers.tasks.store import reminders
+        if reminders.owed(str(c.get("source_id") or ""), when):
+            return DUE_EXPIRY_S
     return _GRACE
 
 
@@ -97,6 +104,9 @@ def _from_routine(store, c: dict) -> bool:
 
 def _native_alarm_covers(store, c: dict) -> bool:
     """Harbor wrote this reminder (or its twin) to Apple Reminders with an alarm at this time."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return False        # Harbor keeps the reminder itself, so its alert is the only one
     ids = [c["id"]] + list(c.get("duplicate_ids") or [])
     for cid in ids:
         row = c if cid == c["id"] else store.get(cid)

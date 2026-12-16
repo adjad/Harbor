@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Harbor</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/32.png" alt="" width="24" height="24">
+    <h1>Harbor</h1>
+    <p id="state" role="status">Checking…</p>
+  </header>
+
+  <form id="unpaired" hidden>
+    <label for="code">Type the code Harbor shows</label>
+    <p id="how">In Harbor, choose Connect a browser to get a code.</p>
+    <input id="code" name="code" aria-describedby="how said" autocomplete="off" autocapitalize="characters"
+      spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX" required>
+    <button class="main">Connect</button>
+  </form>
+
+  <section id="away" hidden>
+    <p>Open Harbor and this browser connects by itself.</p>
+    <p>If you removed this browser in Harbor, disconnect it here too, then connect it again.</p>
+  </section>
+
+  <section id="site" hidden>
+    <h2 id="host"></h2>
+    <p id="about"></p>
+    <button id="allow" class="main" type="button" hidden>Allow on this site</button>
+    <button id="share" type="button" hidden>Share this page</button>
+    <button id="stop" type="button" hidden>Stop on this site</button>
+  </section>
+
+  <p id="said" role="alert"></p>
+
+  <footer id="paired" hidden>
+    <button id="forget" class="plain" type="button">Disconnect</button>
+  </footer>
+
+  <script src="shared/private-filter.js"></script>
+  <script src="address.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

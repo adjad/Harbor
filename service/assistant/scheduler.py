@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import hostplatform, idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -346,6 +346,29 @@ async def _poll_codex() -> None:
         await hub.publish(event)
 
 
+def _may_run_unasked() -> bool:
+    """Whether the check-in and the Daily Summary may run with nobody asking. On a Mac only
+    while the app is connected, because only the app reads the sources. On Linux the service
+    reads them itself, and what it publishes waits in the store for the next card: one from an
+    earlier day is dropped there (quiet_hold.stale)."""
+    return hostplatform.IS_LINUX or hub.has_subscribers
+
+
+def _saving_power() -> bool:
+    """On Linux with no window open, the Daily Summary waits while the computer runs on its
+    battery or has power-saver on: nobody is there to read it yet, and it is still due, so it
+    runs once the computer is plugged in or a window opens. A reading that fails counts as
+    plugged in (service/linux/signals.power). Never on a Mac, where the app is the gate."""
+    if not hostplatform.IS_LINUX or hub.has_subscribers:
+        return False
+    try:
+        from service.linux import signals
+        on_ac, _percent, power_saver = signals.power()
+    except Exception:  # noqa: BLE001 — no reading counts as plugged in
+        return False
+    return bool(power_saver) or not on_ac
+
+
 async def _checkin_tick(now: float | None = None) -> None:
     from service.assistant import checkin
     from service.attention.detectors import local_timezone
@@ -353,7 +376,7 @@ async def _checkin_tick(now: float | None = None) -> None:
     zone = local_timezone() or "UTC"
     day = checkin.local_day(now, zone)
     checkin.carry_forward(assistant_store, day, zone, now=now)
-    if not checkin.is_due(now, zone) or not hub.has_subscribers or idle.foreground_busy():
+    if not checkin.is_due(now, zone) or not _may_run_unasked() or idle.foreground_busy():
         return
     record = checkin.day_record(day)
     if record.get("completed_at") is not None or record.get("notified_at") is not None:
@@ -409,6 +432,16 @@ async def _stop_scheduled_sends() -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
+async def _can_send(channel: str) -> bool:
+    """Linux: whether a send of this kind could go out at this moment. Mail asks its executor
+    (an account it could use); a text also asks the phone, since a scheduled text waits for it."""
+    from service.linux import executors
+    if channel == "email":
+        return executors.ready(hub, "send_email")
+    from service.providers.messages import source
+    return executors.ready(hub, "send_message") and await source.can_text_now()
+
+
 async def _fire_scheduled_sends_quietly() -> None:
     try:
         await _fire_scheduled_sends()
@@ -428,7 +461,7 @@ async def _fire_scheduled_sends() -> None:
     not outlive a switch to View-only: a send due in that mode fails, and the
     user is told.
     """
-    from service.assistant.outbound_queue import outbound_queue
+    from service.assistant.outbound_queue import outbound_queue, sender_of
     from service.assistant.outbox import app_connected, request as app_request
     from service.safety import read_only
 
@@ -465,9 +498,17 @@ async def _fire_scheduled_sends() -> None:
     # (outbound_queue._STALE_AFTER_S), so leave it pending, unclaimed, and try
     # again next tick. sweep_stale above retires it as missed if the app never
     # comes. app_connected allows for the app's routine reconnect.
-    if rows and not await app_connected():
+    if hostplatform.IS_LINUX:
+        # Each kind has its own way out here: a phone that is out of reach holds only the
+        # texts, and a mail account that isn't connected only the mail.
+        ready = {channel: await _can_send(channel) for channel in {row["channel"] for row in rows}}
+        rows = [row for row in rows if ready[row["channel"]]]
+    elif rows and not await app_connected():
         return
+    held: set[str] = set()          # Linux: kinds whose way out was lost during this pass
     for row in rows:
+        if row["channel"] in held:
+            continue                # in order: a later one never overtakes the one put back
         if not outbound_queue.claim(row["id"]):
             continue
         if read_only():
@@ -483,10 +524,21 @@ async def _fire_scheduled_sends() -> None:
                 "error": error,
             })
             continue
+        if row["channel"] == "email" and hostplatform.IS_LINUX and not sender_of(row):
+            # Never the default account of the moment: its card named none.
+            error = "Harbor didn't know which account to send this from, so nothing was sent"
+            outbound_queue.mark(row["id"], "failed", error)
+            await hub.publish({
+                "type": "scheduled_send_result",
+                "ok": False, "channel": row["channel"], "display": row["display"],
+                "error": error,
+            })
+            continue
         if row["channel"] == "email":
             res = await app_request("send_email", {
                 "to": [row["recipient"]], "cc": [],
                 "subject": row["subject"] or "", "body": row["body"],
+                **({"account": account} if (account := sender_of(row)) else {}),
             })
         else:
             res = await app_request("send_message",
@@ -495,11 +547,15 @@ async def _fire_scheduled_sends() -> None:
         # Only the host can say this: the send never reached publication.
         not_started = (res.get("ok") is False and res.get("status") == "not_attempted"
                        and res.get("dispatch_started") is False)
-        if not_started and not await app_connected(0):
+        if not_started and not (await _can_send(row["channel"]) if hostplatform.IS_LINUX
+                                else await app_connected(0)):
             # The app dropped between the check above and this send. Nothing
             # was dispatched, so the row goes back to pending for the next
             # tick. The rest of this pass would only meet the same absence.
             outbound_queue.release(row["id"])
+            if hostplatform.IS_LINUX:
+                held.add(row["channel"])
+                continue
             break
         # Messages accepting a text is not the text going out: the app reads
         # its row back and says which, as send_message reports it. Raised
@@ -765,17 +821,19 @@ def _start_daily_brief() -> asyncio.Task | None:
     """Start the due Daily Summary run in the background, at most one at a time.
 
     Never while the user is waiting on a turn or still chatting, and never before
-    the app is connected: only the app can read Calendar, Reminders, Mail and
-    Messages, so a run without it could only hold back, and would spend a retry
+    the app is connected (on a Mac): only the app can read Calendar, Reminders, Mail
+    and Messages, so a run without it could only hold back, and would spend a retry
     doing so."""
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     slot = _pending_slot(datetime.now())
     if slot is None:
         return None
+    if _saving_power():
+        return None   # not an attempt: the run is still due once plugged in or a window opens
     if _awaiting_first_permission(time.time()):
         return None   # not an attempt: the run is still due once the grace ends
     if _held_for_chat():
@@ -852,10 +910,10 @@ def _start_day_one_recompose() -> asyncio.Task | None:
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     pending = _pending_recompose(datetime.now())
-    if pending is None or _held_for_chat():
+    if pending is None or _held_for_chat() or _saving_power():
         return None
     _brief_task = asyncio.get_running_loop().create_task(_run_daily_brief(*pending))
     return _brief_task

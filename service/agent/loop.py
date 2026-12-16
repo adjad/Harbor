@@ -162,7 +162,8 @@ _EFFECT_TARGET_ARGS = {
 }
 # Optimistic-concurrency tokens: they change after every write, so they never
 # make a second call a different action.
-_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply", "prepared"})
+_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply",
+                                   "expected_forward", "prepared"})
 
 
 def _effect_duplicate_key(tool: str, args: dict) -> str:
@@ -747,7 +748,7 @@ def _parse_args(raw: str) -> dict:
         return {}
 
 
-_CALENDAR_BATCH_STALE_MESSAGE = (
+_CALENDAR_BATCH_STALE_MESSAGE = _host.say(
     "Your Mac's clock or time zone changed while I was waiting, so I didn't change "
     "your calendar. Ask me again and I'll set it up with the new times."
 )
@@ -1580,9 +1581,9 @@ def build_system(offered: set[str], *, planner: bool = False) -> str:
     # question, which contradicts the plan step's "fewest calls" rule and is
     # the measured over-collection shape (LFM2.5-24B, "whats on my todo list":
     # 7 calls, 5 outside what the question needed).
-    return "\n".join(text for named, text in _blocks()
-                     if (not named or (named & offered))
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if (not named or (named & offered))
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 
 def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = False) -> str:
@@ -1594,9 +1595,9 @@ def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = Fal
     engine has cached for this turn and re-prefills everything, so the rules
     for newly loaded tools travel with the discovery receipt instead and the
     system message stays exactly as step 0 sent it."""
-    return "\n".join(text for named, text in _blocks()
-                     if named and (named & offered) and not (named & sent)
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if named and (named & offered) and not (named & sent)
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 def explicit_skill_named(text: str) -> bool:
     """Whether `text` names an enabled skill as @name or $name, as a word of its
@@ -2091,13 +2092,17 @@ def mark_attachment_turn(tool_name: str, args: dict) -> None:
     mark_picture_turn()
 
 
-async def settle_save_card(tier, name: str, args: dict) -> tuple[dict, str | None]:
-    """Settle ONE attachment before its card: (args to show, None), or (args, the
+async def settle_save_card(tier, name: str, args: dict, client=None) -> tuple[dict, str | None]:
+    """Settle ONE attachment, or one action in the browser, before its card: (args to show, None), or (args, the
     typed not-done result when no file can be settled, so no card is shown).
     Every path that can raise a confirmation card calls this beside it."""
     if tier is Tier.CONFIRM and name == "save_email_attachment":
         from service.tools.attachment_actions import prepare_save_args
         return await prepare_save_args(args)
+    if tier is Tier.CONFIRM and name == "browser_action":
+        from service.browser.link import tools, turn
+        with turn.running(get_tool(name), client):
+            return await tools.settle(args)
     return args, None
 
 
@@ -2286,6 +2291,22 @@ def _access_notes_scoped(function):
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
 
+def _lock_request_scoped(function):
+    """A request to lock or sleep the computer counts for its own turn only: forgotten when
+    the turn starts and when it ends, however it ends (policy.note_lock_asked)."""
+    @wraps(function)
+    async def wrapped(*args, **kwargs):
+        from service.safety import policy
+        policy.forget_lock_asked()
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            policy.forget_lock_asked()
+    wrapped.forgets_lock_request = True
+    return wrapped
+
+
+@_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
 async def run_agent(
@@ -3032,7 +3053,8 @@ async def run_agent(
             # sizes itself to it instead of being head-cut mid-email.
             from service.model_only import ask_result_limit, tool_result_budget
             result_cap = ask_result_limit(tool.name) if ask_quality else _MAX_TOOL_RESULT_CHARS
-            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap):
+            from service.browser.link.turn import running
+            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap), running(tool, client):
                 if private_shell_read_only:
                     result = await run_tool(tool, args, private_shell_read_only=True)
                 else:
@@ -3051,7 +3073,8 @@ async def run_agent(
             # message draft, an outbound-unknown marker) are str subclasses,
             # and str() would reduce them to text no receipt check accepts.
             outcome = classify_tool_outcome(tool.name, result)
-            from service.tools.registry import not_delivered_receipt, not_done_receipt, not_sent_receipt
+            from service.tools.registry import (browser_unknown_receipt, not_delivered_receipt,
+                                                not_done_receipt, not_sent_receipt)
             refusal = ({"not_sent": True} if not_sent_receipt(tool, result)
                        else {"not_done": True} if not_done_receipt(tool, result)
                        else {"not_delivered": True} if not_delivered_receipt(tool, result) else None)
@@ -3069,6 +3092,8 @@ async def run_agent(
                 verified = trusted_effect_receipt(tool, outcome, result)
                 if not finish_effect(claim, verified):
                     return "(error: Action was attempted but its durable receipt could not be recorded. Do not retry.)"
+                if browser_unknown_receipt(tool, result):
+                    return result           # kept typed: the claim above stays unverified
                 if not verified:
                     return "(error: Action did not return a verified completion receipt; do not retry.)\n" + str(result)
         if tool.name == "plan_meeting" and isinstance(result, str):
@@ -3245,7 +3270,8 @@ async def run_agent(
             own_text = harbor_about.own_answer(own_kind)
         if own_text and _host.IS_LINUX:
             # The fixed answers describe the Mac app (the notch, its Settings, its hotkeys).
-            own_text = _host.LINUX_NO_SWITCHES if own_kind == "switch" else _host.LINUX_ABOUT
+            from service.linux import wording as _wording
+            own_text = _wording.NO_SWITCHES if own_kind == "switch" else _wording.about()
         if own_text:
             audit("ask_own_answer", kind=own_kind)
             await emit({"type": "text", "text": own_text})
@@ -3268,6 +3294,10 @@ async def run_agent(
     from service.router.menu import forget_pick
     forget_picked = forget_pick(guard_prompt, forget_choices)
     forget_pick_used = [False]      # the pick runs on the turn's first forget call only
+    from service.router.menu import forget_request, forget_words
+    forget_named = forget_request(guard_prompt, guard_reply_before)
+    # The words that name the fact, courtesies and fillers dropped: "forget it thanks" names none.
+    forget_named_words = forget_words(forget_named) if forget_named is not None else frozenset()
     forget_held = forget_picked is None and not asks_to_forget(guard_prompt, guard_reply_before)
     if forget_held:
         forbidden_tools = frozenset(forbidden_tools) | {"forget"}
@@ -3500,6 +3530,18 @@ async def run_agent(
         discovery = DiscoveryState()
         capability_catalog = fresh_capability_catalog()
         tools = list(discovery.preload(model_led_preload, capability_catalog))
+        if forget_named_words and "forget" in capability_catalog.tools and "forget" not in tools:
+            # The person named a fact to forget in this very message (menu.forget_request): offer
+            # forget itself, with its query, not a name-only stub whose first call only loads it.
+            # It stays selected through later discovery, and counts against the same schema
+            # budget; past it, forget stays a stub as before. No other tool's offer changes.
+            from service.router import model_led as _model_led
+            picked = (*discovery.selected, "forget")
+            if (len(picked) <= _model_led.max_schemas() and len(json.dumps(
+                    [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
+                    <= _model_led.max_schema_bytes()):
+                tools.append("forget")
+                discovery.selected = picked
         schemas, stub_names = model_led_offer(capability_catalog, tools)
     else:
         schemas = [s for s in _admit(tool_schemas(tools))
@@ -3721,6 +3763,14 @@ async def run_agent(
     attempted_tools: set[str] = set()
     tool_outcomes: list[tuple[str, object]] = []
     fresh_personal_evidence = False
+
+    def has_personal_source() -> bool:
+        """The source this question is about can be read here. Always true on a Mac."""
+        if not _host.IS_LINUX:
+            return True
+        from service.router.model_led import fresh_personal_obligation
+        scope = fresh_personal_scope or fresh_personal_obligation(memory_query, "")
+        return _host.personal_source(scope.get("scope", ""))
     completed_effects: dict[str, str] = {}
     # The words this turn's successful writes carried (a text's body, a
     # reminder's title), for model_only.own_switch_claim.
@@ -3904,7 +3954,9 @@ async def run_agent(
     def _stopped_text(stopped_tool, result) -> str:
         """What the person reads when a write stops the turn. A proven refusal
         says what is needed to go on; nothing else may imply that nothing happened."""
-        from service.tools.registry import not_done_receipt, not_sent_receipt
+        from service.tools.registry import browser_unknown_receipt, not_done_receipt, not_sent_receipt
+        if browser_unknown_receipt(stopped_tool, result):
+            return result.question
         if not_sent_receipt(stopped_tool, result):
             return "I haven't sent anything. " + (result.question or _user_facing_failure(result))
         if not_done_receipt(stopped_tool, result):
@@ -3990,8 +4042,8 @@ async def run_agent(
         from service.agent.verification import verify_delivery_claims
         text = verify_delivery_claims(text, tool_outcomes)
         if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
-                and not test_mode and not _host.IS_LINUX):
-            # Linux has no personal source to check, so its plain "isn't available in the
+                and not test_mode and has_personal_source()):
+            # A Linux computer may have no such source to check: then its plain "isn't available in the
             # Linux build yet" stands instead of a question about which source to use.
             # Preserve reference history, but refuse to promote an old answer,
             # memory or unrelated public search into a current personal fact.
@@ -4257,7 +4309,7 @@ async def run_agent(
                     **({"test_mode": True} if test_mode else {})})
         _save_stopped = None
         if not test_mode:
-            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args)
+            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args, client)
         if test_mode:
             # Same contract as the loop's own dry run: report what WOULD happen,
             # execute nothing (see _TEST_MODE_STUB / the endpoint docstring).
@@ -5500,7 +5552,7 @@ async def run_agent(
                         and not _ask_capability_prompt and not test_mode
                         and not pure_writing(memory_query)
                         and (((asks_personal_data(memory_query) or fresh_personal_scope)
-                              and not _host.IS_LINUX) or stalled)
+                              and has_personal_source()) or stalled)
                         and not _ask_personal_source_ran()
                         and (web_only or not _ask_short_question(text))):
                     # Personal data answered with no tool at all, or from a
@@ -5511,7 +5563,7 @@ async def run_agent(
                     from service.model_only import _DEVICE_STATE, harbor_self_question
                     ask_reprompt_personal = bool(
                         (asks_personal_data(memory_query) or fresh_personal_scope)
-                        and not _host.IS_LINUX
+                        and has_personal_source()
                         and not _DEVICE_STATE.search(memory_query)
                         and not harbor_self_question(memory_query))
                     ask_expect_tool = True
@@ -5963,6 +6015,9 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            if _host.IS_LINUX:
+                from service.linux import dirs as _dirs
+                args = _dirs.in_args(name, args)
             args = _schedule_title_clean(name, args, last_user_text)
             if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
                 _draft_name, _draft_args = _draft_swap
@@ -6482,11 +6537,11 @@ async def run_agent(
                 # approve), and an email is bound to the one saved address.
                 _no_recipient = None
                 if dec.tier is Tier.CONFIRM:
-                    from service.tools.action_tools import prepare_send_recipient
-                    args, _no_recipient = prepare_send_recipient(tool, args)
+                    from service.tools.action_tools import settle_send
+                    args, _no_recipient = await settle_send(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
-                args, _save_stopped = await settle_save_card(dec.tier, name, args)
+                args, _save_stopped = await settle_save_card(dec.tier, name, args, client)
 
                 if dec.tier is Tier.DENY:
                     result = f"BLOCKED by safety policy: {dec.reason}"

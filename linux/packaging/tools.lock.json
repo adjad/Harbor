@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "nfpm": {
+    "version": "2.49.1",
+    "license": "MIT",
+    "base_url": "https://github.com/goreleaser/nfpm/releases/download/v2.49.1/",
+    "assets": {
+      "x86_64": {"name": "nfpm_2.49.1_Linux_x86_64.tar.gz", "size": 8049667,
+                 "sha256": "381db5efc5b65219f14b91aae0493577191ac399d1108abd5d1387a6ff900dd6"},
+      "aarch64": {"name": "nfpm_2.49.1_Linux_arm64.tar.gz", "size": 7263484,
+                  "sha256": "c28f963b7fca909f4cd26d2b3b0103bd091dcf528850e82bda9beb6ffd610a6d"}
+    }
+  }
+}
