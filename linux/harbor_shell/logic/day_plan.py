@@ -1024,9 +1024,9 @@ class DayPlanDiskCache:
 
 
 class TodayPlanFingerprint:
-    """What a plan reply says, without the fields the service changes on every read (when it was built
-    and the read's trace id), so a read that brings nothing new is known as such and not published
-    again."""
+    """What a plan reply says, without the fields that can change with nothing new in it (when it was
+    built, the read's trace id, and the marker of what it was built from), so a read that brings
+    nothing new is known as such and not published again."""
 
     @staticmethod
     def of(data: str | bytes) -> Optional[str]:
@@ -1046,6 +1046,7 @@ class TodayPlanFingerprint:
         reply = dict(reply)
         reply.pop("generated_at", None)
         reply.pop("trace_id", None)
+        reply.pop("marker", None)
         workspace = reply.get("workspace")
         if isinstance(workspace, dict):
             workspace = dict(workspace)
