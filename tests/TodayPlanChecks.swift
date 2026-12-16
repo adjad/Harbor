@@ -76,8 +76,8 @@ struct TodayPlanChecks {
     static func query(_ request: URLRequest, _ name: String) -> String {
         URLComponents(url: request.url!, resolvingAgainstBaseURL: true)!.queryItems!.first { $0.name == name }!.value!
     }
-    static func planData(day: String, zone: String, blocks: [String] = []) throws -> Data {
-        let payload: [String: Any] = [
+    static func planData(day: String, zone: String, blocks: [String] = [], marker: String? = nil) throws -> Data {
+        var payload: [String: Any] = [
             "day": day, "timezone": zone, "generated_at": 1000,
             "revision": 3, "provisional": false, "warnings": [], "tasks": [],
             "blocks": blocks.enumerated().map { index, title in
@@ -87,6 +87,7 @@ struct TodayPlanChecks {
             "sources": ["calendar": ["ready": true, "last_sync": 1000, "reason": "Up to date"]],
             "preferences": ["start_minute": 540, "end_minute": 1080, "not_before": NSNull()]
         ]
+        if let marker { payload["marker"] = marker }
         return try JSONSerialization.data(withJSONObject: payload)
     }
     static func response(_ request: URLRequest) -> HTTPURLResponse {
@@ -611,6 +612,509 @@ struct TodayPlanChecks {
         model.refreshSoon()
         await Task.yield()
         check(reads == 5 && gate.count == 0, "A stopped loop does not read again")
+    }
+
+    // MARK: Cheap "did the Day change?" question before a full read
+
+    /// Everything the background loop asks of the service, with invented data. The
+    /// full read and the cheap question are told apart by path, so a check can say
+    /// how many of each a cycle made and what they carried.
+    @MainActor
+    final class DayRig {
+        enum Reply { case answer(Int, String), timeout }
+        static let noChange = Reply.answer(200, #"{"changed":false}"#)
+        static let change = Reply.answer(200, #"{"changed":true}"#)
+
+        var now: Date
+        var zone: TimeZone
+        var marker: String? = "m1"
+        var blocks = ["Invented standup"]
+        var fullStatus = 200
+        var reply = DayRig.noChange
+        var holdNextQuestion = false
+        var fullReads = 0, upcomingReads = 0, cycles = 0, published = 0
+        var questions: [URLRequest] = []
+        var fulls: [URLRequest] = []
+        var naps: [Duration] = []
+        let questionGate = NapGate(), sleepGate = NapGate(), retryGate = NapGate()
+        var model: TodayModel!
+        private var watcher: AnyCancellable?
+
+        init(start: String = "2026-10-28T18:00:00Z", zone zoneName: String = "America/Los_Angeles") {
+            now = TodayPlanChecks.instant(start)
+            zone = TimeZone(identifier: zoneName)!
+            model = TodayModel(now: { [unowned self] in self.now },
+                               timeZoneProvider: { [unowned self] in self.zone },
+                               transport: { [unowned self] request in try await self.serve(request) })
+        }
+
+        private func serve(_ request: URLRequest) async throws -> (Data, URLResponse) {
+            func http(_ status: Int) -> HTTPURLResponse {
+                HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            }
+            switch request.url!.path {
+            case "/assistant/today":
+                fullReads += 1
+                fulls.append(request)
+                if fullStatus != 200 { return (Data(#"{"detail":"Invented outage"}"#.utf8), http(fullStatus)) }
+                return (try TodayPlanChecks.planData(day: TodayPlanChecks.query(request, "day"),
+                                                     zone: TodayPlanChecks.query(request, "timezone"),
+                                                     blocks: blocks, marker: marker), http(200))
+            case "/assistant/today/changed":
+                questions.append(request)
+                if holdNextQuestion {
+                    holdNextQuestion = false
+                    try await questionGate.wait()
+                }
+                switch reply {
+                case .answer(let status, let body): return (Data(body.utf8), http(status))
+                case .timeout: throw URLError(.timedOut)
+                }
+            case "/assistant/upcoming":
+                upcomingReads += 1
+                return (Data(#"{"commitments":[]}"#.utf8), http(200))
+            default:
+                return (Data("{}".utf8), http(404))
+            }
+        }
+
+        /// Starts the loop and waits for its first cycle (a full read: nothing is shown yet).
+        func start() async {
+            model.retrySleep = { [retryGate] _ in try await retryGate.wait() }
+            watcher = model.$plan.dropFirst().sink { [unowned self] _ in self.published += 1 }
+            model.startBackgroundRefresh(sleep: { [unowned self] nap in
+                self.naps.append(nap)
+                try await self.sleepGate.wait()
+            }, afterRefresh: { [unowned self] in self.cycles += 1 })
+            await TodayPlanChecks.waitFor("The first cycle finishes and the loop waits") {
+                self.cycles == 1 && self.sleepGate.count == 1
+            }
+        }
+
+        /// The first full read, then one ordinary cycle that asks and is told "unchanged".
+        func warm() async {
+            await start()
+            await cycle()
+            TodayPlanChecks.check(questions.count == 1 && fullReads == 1, "A warm rig has asked once and read once")
+        }
+
+        func stop() { model.stopBackgroundRefresh() }
+
+        /// The tick: time passes, the wait ends, and the cycle that follows finishes.
+        func cycle(_ advance: TimeInterval = 30) async {
+            now = now.addingTimeInterval(advance)
+            let target = cycles + 1
+            sleepGate.release()
+            await TodayPlanChecks.waitFor("A cycle runs and the loop waits again") {
+                self.cycles == target && self.sleepGate.count == 1
+            }
+        }
+
+        /// Asks for a read the way the app does (several asks in one go land in one cycle).
+        func wake(_ calls: [Bool], advance: TimeInterval = 20, ifOlderThan age: TimeInterval = 0) async {
+            now = now.addingTimeInterval(advance)
+            let target = cycles + 1
+            for onlyIfChanged in calls { model.refreshSoon(ifOlderThan: age, onlyIfChanged: onlyIfChanged) }
+            await TodayPlanChecks.waitFor("The wake runs one cycle and the loop waits again") {
+                self.cycles == target && self.sleepGate.count == 1
+            }
+        }
+
+        var counts: (questions: Int, fulls: Int) { (questions.count, fullReads) }
+    }
+
+    @MainActor
+    static func dayMarkerFingerprintChecks() throws {
+        let day = "2026-10-28", zone = "America/Los_Angeles"
+        let first = try planData(day: day, zone: zone, blocks: ["Invented standup"], marker: "m1")
+        let newMarker = try planData(day: day, zone: zone, blocks: ["Invented standup"], marker: "m2")
+        let noMarker = try planData(day: day, zone: zone, blocks: ["Invented standup"])
+        let newBlock = try planData(day: day, zone: zone, blocks: ["Invented standup", "Invented lunch"], marker: "m1")
+        check(TodayPlanFingerprint.of(first) != nil)
+        check(TodayPlanFingerprint.of(first) == TodayPlanFingerprint.of(newMarker),
+              "A new marker alone is not a new plan")
+        check(TodayPlanFingerprint.of(first) == TodayPlanFingerprint.of(noMarker),
+              "A reply without a marker is the same plan as one with it")
+        check(TodayPlanFingerprint.of(first) != TodayPlanFingerprint.of(newBlock), "A new block still is")
+        check(DayRefreshPace.fullRead == 300 && DayRefreshPace.wakeFloor == 10
+              && DayRefreshPace.active == .seconds(30) && DayRefreshPace.away == .seconds(300),
+              "The cadences are unchanged and a whole read is due every five minutes")
+    }
+
+    /// The whole read every five minutes holds when the pace slows to five minutes
+    /// between looks; opening the notch reads even just after a question; and the
+    /// labels that count minutes are still drawn again every two.
+    @MainActor
+    static func dayFullReadDueChecks() async throws {
+        let rig = DayRig()
+        defer { rig.stop() }
+        await rig.start()
+        rig.model.startBackgroundRefresh(cadence: { DayRefreshPace.away })
+        await rig.cycle(30)
+        check(rig.questions.count == 1 && rig.published == 1 && rig.naps.last == .seconds(270),
+              "Away from the Mac, the next look comes when the whole read is due")
+        await rig.cycle(270)
+        check(rig.questions.count == 1 && rig.fullReads == 2 && rig.naps.last == .seconds(300),
+              "Five minutes after the last whole read, never ten")
+
+        await rig.cycle(60)
+        let published = rig.published
+        check(rig.questions.count == 2 && rig.fullReads == 2)
+        rig.now = rig.now.addingTimeInterval(2)
+        await rig.wake([false], advance: 0, ifOlderThan: DayRefreshPace.wakeFloor)
+        check(rig.questions.count == 2 && rig.fullReads == 3, "The notch opening just after a question reads the day")
+        check(rig.published == published, "The same plan is not published again a minute later")
+        await rig.cycle(125)
+        check(rig.questions.count == 3 && rig.fullReads == 3 && rig.published == published + 1,
+              "Unchanged, a plan drawn over two minutes ago is drawn again")
+    }
+
+    /// The loop's cheap question: what it asks, which answers skip the full read,
+    /// and that nothing else about a cycle changes.
+    @MainActor
+    static func dayChangedQuestionChecks() async throws {
+        let rig = DayRig()
+        defer { rig.stop() }
+        await rig.start()
+        check(rig.questions.isEmpty && rig.fullReads == 1 && rig.upcomingReads == 1,
+              "With nothing shown there is nothing to ask about: the first cycle reads the whole day")
+        let shown = rig.model.plan
+        check(shown?.blocks.first?.title == "Invented standup" && rig.published == 1)
+
+        // The question carries the shown day and zone and the marker of the read that built it.
+        await rig.cycle()
+        check(rig.questions.count == 1 && rig.fullReads == 1, "The next cycle asks, and an answer of false ends it there")
+        let ask = rig.questions[0]
+        check(ask.httpMethod == "GET" && ask.url!.path == "/assistant/today/changed")
+        check(query(ask, "day") == "2026-10-28" && query(ask, "timezone") == "America/Los_Angeles"
+              && query(ask, "since") == "m1", "The question names the day, the zone and the marker it holds")
+        check(URLComponents(url: ask.url!, resolvingAgainstBaseURL: true)!.queryItems!.count == 3,
+              "Nothing else rides along")
+        check(rig.published == 1 && rig.model.plan?.generated_at == shown?.generated_at
+              && rig.model.plan?.blocks.first?.title == "Invented standup", "The plan on screen is not touched or published again")
+        check(rig.model.lastRefreshed == rig.now, "Unchanged still counts as refreshed now")
+        check(rig.model.error.isEmpty && rig.model.transientFailures == 0 && rig.model.failingSince == nil)
+        check(rig.upcomingReads == 1 && rig.cycles == 2, "The other work still runs, on its own two-minute rhythm")
+
+        // The Brief's two-minute read does not depend on the day being read in full.
+        await rig.cycle(95)
+        check(rig.questions.count == 2 && rig.fullReads == 1 && rig.upcomingReads == 2 && rig.cycles == 3,
+              "A cycle that only asked still reads the Brief when it is due, and still runs afterRefresh")
+
+        // Just under five minutes after the full read began: still the question. At five: no question.
+        rig.marker = "m2"
+        await rig.cycle(174)   // 299 s after the first full read began
+        check(rig.questions.count == 3 && rig.fullReads == 1, "299 s after the last full read, the question is still asked")
+        await rig.cycle(1)     // 300 s
+        check(rig.questions.count == 3 && rig.fullReads == 2, "300 s after the last full read, the whole day is read with no question")
+        check(rig.naps == [.seconds(30), .seconds(30), .seconds(30), .seconds(10), .seconds(30)],
+              "Waits stay at 30 s, but for the one the whole read falls due in")
+
+        try await dayFullReadDueChecks()
+
+        // Anything but a plain "no" leads to the full read in the same cycle, and the marker it brings is
+        // the one the next question carries, even when the plan itself came out the same.
+        let variants: [(String, DayRig.Reply)] = [
+            ("true", DayRig.change),
+            ("404 from an older service", .answer(404, #"{"detail":"Not Found"}"#)),
+            ("500", .answer(500, #"{"detail":"Invented outage"}"#)),
+            ("503 with no body", .answer(503, "")),
+            ("timeout", .timeout),
+            ("not JSON", .answer(200, "not json")),
+            ("empty body", .answer(200, "")),
+            ("an empty object", .answer(200, "{}")),
+            ("changed null", .answer(200, #"{"changed":null}"#)),
+            ("changed 0", .answer(200, #"{"changed":0}"#)),
+            ("changed \"false\"", .answer(200, #"{"changed":"false"}"#)),
+            ("changed [false]", .answer(200, #"{"changed":[false]}"#)),
+            ("false on a 201", .answer(201, #"{"changed":false}"#)),
+            ("false on a 202", .answer(202, #"{"changed":false}"#)),
+            ("false on a 204", .answer(204, #"{"changed":false}"#)),
+        ]
+        var served = "m2"
+        let publishedBefore = rig.published
+        for (index, variant) in variants.enumerated() {
+            let before = rig.counts
+            rig.reply = variant.1
+            rig.marker = "v\(index)"
+            await rig.cycle(5)
+            check(rig.questions.count == before.questions + 1 && rig.fullReads == before.fulls + 1,
+                  "Asked once, then the whole day was read in that cycle: \(variant.0)")
+            check(query(rig.questions.last!, "since") == served, "The question holds the last marker served: \(variant.0)")
+            check(rig.model.error.isEmpty && rig.model.transientFailures == 0 && rig.model.failingSince == nil,
+                  "A failed question is not a failed day: \(variant.0)")
+            check(rig.model.lastRefreshed == rig.now, "The full read refreshed: \(variant.0)")
+            served = "v\(index)"
+        }
+        check(rig.published == publishedBefore, "Reads that brought the same plan with new markers published nothing")
+        rig.reply = DayRig.noChange
+        let before = rig.counts
+        await rig.cycle(5)
+        check(rig.questions.count == before.questions + 1 && rig.fullReads == before.fulls
+              && query(rig.questions.last!, "since") == served, "After all that the next question uses the newest marker and ends at false")
+
+        // Direct calls are always whole reads, and ask nothing.
+        let direct = rig.counts
+        await rig.model.refresh()
+        await rig.model.refresh(afterMutation: true)
+        check(rig.questions.count == direct.questions && rig.fullReads == direct.fulls + 2,
+              "refresh() and refresh(afterMutation:) are full reads with no question")
+        rig.stop()
+    }
+
+    /// Cases where the loop must not even ask, because the marker could not speak for the Day shown.
+    @MainActor
+    static func dayChangedSkipChecks() async throws {
+        // An older service sends no marker: never asked, whether it never had one or lost it.
+        let old = DayRig()
+        defer { old.stop() }
+        old.marker = nil
+        await old.start()
+        await old.cycle()
+        await old.cycle()
+        check(old.questions.isEmpty && old.fullReads == 3, "No marker, no question: every cycle reads the day")
+        old.stop()
+
+        let lost = DayRig()
+        defer { lost.stop() }
+        await lost.warm()
+        lost.marker = nil
+        await lost.model.refresh()
+        let lostBefore = lost.counts
+        await lost.cycle(5)
+        check(lost.questions.count == lostBefore.questions && lost.fullReads == lostBefore.fulls + 1,
+              "A plan whose reply had no marker is not asked about")
+        lost.stop()
+
+        // The zone changed: the marker belongs to the old zone.
+        let moved = DayRig()
+        defer { moved.stop() }
+        await moved.warm()
+        moved.zone = TimeZone(identifier: "America/Denver")!
+        var before = moved.counts
+        await moved.cycle(5)
+        check(moved.questions.count == before.questions && moved.fullReads == before.fulls + 1
+              && query(moved.fulls.last!, "timezone") == "America/Denver", "A new zone reads in full, with no question")
+        before = moved.counts
+        await moved.cycle(5)
+        check(moved.questions.count == before.questions + 1 && query(moved.questions.last!, "timezone") == "America/Denver"
+              && query(moved.questions.last!, "since") == "m1" && moved.fullReads == before.fulls,
+              "Then the new zone's marker is asked about")
+        moved.stop()
+
+        // A kept day is on screen at once after a pick, but the marker is for the day before it.
+        let picked = DayRig()
+        defer { picked.stop() }
+        await picked.warm()
+        await picked.model.prefetchDays(["2026-10-29"])
+        picked.model.selectDate(instant("2026-10-29T19:00:00Z"))
+        check(picked.model.currentPlan?.day == "2026-10-29", "The picked day is shown from its kept read")
+        before = picked.counts
+        await picked.cycle(5)
+        check(picked.questions.count == before.questions && picked.fullReads == before.fulls + 1
+              && query(picked.fulls.last!, "day") == "2026-10-29", "A picked day is read in full, with no question")
+        before = picked.counts
+        await picked.cycle(5)
+        check(picked.questions.count == before.questions + 1 && query(picked.questions.last!, "day") == "2026-10-29",
+              "Afterwards the question names the picked day")
+        picked.stop()
+
+        // The day turned over by the clock, a few seconds after a question.
+        let midnight = DayRig(start: "2026-10-28T06:59:00Z")
+        defer { midnight.stop() }
+        await midnight.warm()
+        check(query(midnight.questions[0], "day") == "2026-10-27")
+        before = midnight.counts
+        await midnight.cycle(31)
+        check(midnight.questions.count == before.questions && midnight.fullReads == before.fulls + 1
+              && query(midnight.fulls.last!, "day") == "2026-10-28", "After midnight the new day is read in full, with no question")
+        midnight.stop()
+
+        // Planner details being captured: the reply is a debug one, so every cycle is a full read.
+        let capture = DayRig()
+        defer { capture.stop() }
+        await capture.warm()
+        capture.model.capturePlannerDetails = true
+        before = capture.counts
+        await capture.cycle(5)
+        await capture.cycle(5)
+        check(capture.questions.count == before.questions && capture.fullReads == before.fulls + 2
+              && capture.fulls.suffix(2).allSatisfy { query($0, "debug") == "true" },
+              "While planner details are captured the loop reads in full and asks nothing")
+        capture.stop()
+
+        // The last read failed, or is being retried: the plan on screen is not known to be current.
+        let failing = DayRig()
+        defer { failing.stop() }
+        await failing.warm()
+        failing.reply = DayRig.change
+        failing.fullStatus = 500
+        before = failing.counts
+        await failing.cycle(5)
+        check(failing.questions.count == before.questions + 1 && failing.fullReads == before.fulls + 1
+              && failing.model.transientFailures == 1 && failing.model.plan != nil,
+              "A true answer leads to a read that fails quietly; the plan stays")
+        failing.fullStatus = 200
+        before = failing.counts
+        await failing.cycle(5)
+        check(failing.questions.count == before.questions && failing.fullReads == before.fulls + 1,
+              "While a failed read is being retried the loop reads in full, without asking")
+        check(failing.model.transientFailures == 0 && failing.model.failingSince == nil && failing.model.error.isEmpty,
+              "That read clears the failure state")
+        failing.reply = DayRig.noChange
+        before = failing.counts
+        await failing.cycle(5)
+        check(failing.questions.count == before.questions + 1 && failing.fullReads == before.fulls, "Then it asks again")
+
+        failing.reply = DayRig.change
+        failing.fullStatus = 400
+        await failing.cycle(5)
+        check(!failing.model.error.isEmpty && failing.model.plan == nil, "A refused read shows its error")
+        failing.fullStatus = 200
+        before = failing.counts
+        await failing.cycle(5)
+        check(failing.questions.count == before.questions && failing.fullReads == before.fulls + 1
+              && failing.model.error.isEmpty && failing.model.plan != nil, "And the next cycle reads in full")
+        failing.stop()
+    }
+
+    /// refreshSoon: the notch opening reads in full; the service's "changed" event asks first;
+    /// both pending means the full read.
+    @MainActor
+    static func dayChangedWakeChecks() async throws {
+        let rig = DayRig()
+        defer { rig.stop() }
+        await rig.warm()
+        var before = rig.counts
+        await rig.wake([false])
+        check(rig.questions.count == before.questions && rig.fullReads == before.fulls + 1,
+              "The notch opening (the default) reads in full, with no question")
+
+        before = rig.counts
+        await rig.wake([true])
+        check(rig.questions.count == before.questions + 1 && rig.fullReads == before.fulls,
+              "A \"changed\" event asks first, and on false reads nothing more")
+
+        before = rig.counts
+        await rig.wake([true, false])
+        check(rig.questions.count == before.questions && rig.fullReads == before.fulls + 1, "Both asked: the full read wins")
+        before = rig.counts
+        await rig.wake([false, true])
+        check(rig.questions.count == before.questions && rig.fullReads == before.fulls + 1,
+              "Both asked, in the other order: the full read still wins")
+
+        // The notch opening with the floor's age rule still reads in full; one just after a cycle began adds nothing.
+        before = rig.counts
+        await rig.wake([false], advance: 20, ifOlderThan: DayRefreshPace.wakeFloor)
+        check(rig.questions.count == before.questions && rig.fullReads == before.fulls + 1)
+        let cycles = rig.cycles
+        rig.model.refreshSoon(ifOlderThan: DayRefreshPace.wakeFloor, onlyIfChanged: true)
+        await Task.yield()
+        await Task.yield()
+        check(rig.cycles == cycles && rig.sleepGate.count == 1, "A read that just began is fresh enough for a question too")
+
+        // A full read does not linger: the cycle after it asks again.
+        before = rig.counts
+        await rig.cycle(5)
+        check(rig.questions.count == before.questions + 1 && rig.fullReads == before.fulls,
+              "A full-read request is used up by the cycle it started")
+
+        // Asked for while a question is out: not lost.
+        rig.holdNextQuestion = true
+        before = rig.counts
+        rig.now = rig.now.addingTimeInterval(30)
+        var target = rig.cycles + 1
+        rig.sleepGate.release()
+        await waitFor("The question is out") { rig.questionGate.count == 1 }
+        rig.now = rig.now.addingTimeInterval(20)
+        rig.model.refreshSoon()
+        rig.questionGate.release()
+        await waitFor("The full read asked for meanwhile happens") {
+            rig.cycles >= target && rig.fullReads == before.fulls + 1 && rig.sleepGate.count == 1
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        check(rig.fullReads == before.fulls + 1 && rig.questions.count == before.questions + 1 && rig.sleepGate.count == 1,
+              "One full read, and no second question, answers a full-read request made during a question")
+
+        // A "changed" event during a question: the answer may predate it, so it is asked about again.
+        rig.holdNextQuestion = true
+        before = rig.counts
+        rig.now = rig.now.addingTimeInterval(30)
+        target = rig.cycles + 1
+        rig.sleepGate.release()
+        await waitFor("The question is out again") { rig.questionGate.count == 1 }
+        rig.now = rig.now.addingTimeInterval(20)
+        rig.model.refreshSoon(onlyIfChanged: true)
+        rig.questionGate.release()
+        await waitFor("The event is answered by a second question") {
+            rig.questions.count == before.questions + 2 && rig.cycles >= target + 1 && rig.sleepGate.count == 1
+        }
+        check(rig.fullReads == before.fulls, "Two answers of false read nothing in full")
+        rig.stop()
+    }
+
+    /// What happens while a question is out: a change the person made, another day,
+    /// or the loop stopping.
+    @MainActor
+    static func dayChangedRaceChecks() async throws {
+        // A change made by the person: the answer to the question predates it.
+        let rig = DayRig()
+        defer { rig.stop() }
+        await rig.warm()
+        rig.holdNextQuestion = true
+        rig.now = rig.now.addingTimeInterval(30)
+        let target = rig.cycles + 1
+        rig.sleepGate.release()
+        await waitFor("The question is out") { rig.questionGate.count == 1 }
+        rig.blocks = ["Invented moved standup"]
+        rig.marker = "after-change"
+        await rig.model.refresh(afterMutation: true)
+        check(rig.model.plan?.blocks.first?.title == "Invented moved standup", "The change's read is shown")
+        let fullsAfterChange = rig.fullReads
+        rig.now = rig.now.addingTimeInterval(7)
+        rig.questionGate.release()   // the answer is "no change", true of the old plan only
+        await waitFor("The cycle ends") { rig.cycles >= target && rig.sleepGate.count == 1 }
+        check(rig.model.plan?.blocks.first?.title == "Invented moved standup",
+              "An answer that predates a change never puts the old plan back")
+        check(rig.fullReads <= fullsAfterChange + 1, "At most one more full read follows")
+        let before = rig.counts
+        await rig.cycle(5)
+        check(rig.questions.count == before.questions + 1 && query(rig.questions.last!, "since") == "after-change",
+              "The next question holds the marker of the read that followed the change")
+        rig.stop()
+
+        // Another day picked meanwhile: that day is read, not stalled by the old answer.
+        let switching = DayRig()
+        defer { switching.stop() }
+        await switching.warm()
+        switching.holdNextQuestion = true
+        switching.now = switching.now.addingTimeInterval(30)
+        let switchTarget = switching.cycles + 1
+        switching.sleepGate.release()
+        await waitFor("The question is out") { switching.questionGate.count == 1 }
+        switching.model.selectDate(instant("2026-10-29T19:00:00Z"))
+        switching.questionGate.release()
+        await waitFor("The picked day is read") {
+            switching.cycles >= switchTarget && switching.sleepGate.count == 1
+                && switching.model.plan?.day == "2026-10-29"
+        }
+        check(query(switching.fulls.last!, "day") == "2026-10-29", "The old answer did not keep the picked day from being read")
+        switching.stop()
+
+        // Stopping the loop with a question out starts nothing: no full read after it.
+        let stopping = DayRig()
+        defer { stopping.stop() }
+        await stopping.warm()
+        stopping.holdNextQuestion = true
+        stopping.now = stopping.now.addingTimeInterval(30)
+        stopping.sleepGate.release()
+        await waitFor("The question is out") { stopping.questionGate.count == 1 }
+        let fulls = stopping.fullReads
+        stopping.model.stopBackgroundRefresh()
+        await waitFor("The question ends with the loop") { stopping.questionGate.count == 0 }
+        try? await Task.sleep(for: .milliseconds(100))
+        check(stopping.fullReads == fulls && stopping.sleepGate.count == 0,
+              "A stopped loop does not turn a cancelled question into a full read")
     }
 
     @MainActor
@@ -1561,6 +2065,11 @@ struct TodayPlanChecks {
         await storedBriefChecks()
         try await refreshLifecycleChecks()
         try await backgroundPaceChecks()
+        try await dayMarkerFingerprintChecks()
+        try await dayChangedQuestionChecks()
+        try await dayChangedSkipChecks()
+        try await dayChangedWakeChecks()
+        try await dayChangedRaceChecks()
         try await storedBriefRolloverChecks()
         await studyBlockCalendarRequestChecks()
         let zone = TimeZone(identifier: "America/Los_Angeles")!

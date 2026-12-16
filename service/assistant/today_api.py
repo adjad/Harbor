@@ -178,10 +178,22 @@ def snapshot(day, timezone, *, debug=False):
 
 @router.get("")
 def today(day: str, timezone: str, debug: bool = False):
+    from service.assistant import day_changes
     try:
-        return snapshot(day, timezone, debug=debug)
+        now = time.time()
+        before = None if debug else day_changes.digest(assistant_store, day, timezone, now)
+        result = snapshot(day, timezone, debug=debug)
+        result["marker"] = day_changes.marker(before, result, now)
+        return result
     except ValueError as exc:
         fail(exc)
+
+
+@router.get("/changed")
+def today_changed(day: str, timezone: str, since: str):
+    """Whether the Day that came with the marker `since` would come out differently now."""
+    from service.assistant import day_changes
+    return {"changed": day_changes.changed(assistant_store, day, timezone, since)}
 
 
 WEEK_DAYS = 7

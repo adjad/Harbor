@@ -2438,14 +2438,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             },
         ]
-        // The service says "changed" after every source sync, even when nothing did,
-        // so with the notch closed that must not wake the slow pace; opening it reads.
+        // The service says "changed" after every source sync, even when nothing did:
+        // this asks whether anything really did before the day is read again. With the
+        // notch closed it must not wake the slow pace; opening it reads.
         dayChangeObserver = NotificationCenter.default.addObserver(
             forName: .harborAssistantChanged, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.model.collapsed else { return }
-                self.todayModel.refreshSoon()
+                self.todayModel.refreshSoon(onlyIfChanged: true)
             }
         }
     }
