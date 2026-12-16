@@ -131,11 +131,17 @@ def choose_account(email: str | None) -> dict:
     return status()
 
 
+def _not_connected() -> str:
+    """NOT_CONNECTED, or why an account that is connected can't be opened now (Linux)."""
+    return next(iter(gmail_source.unread_accounts().values()), NOT_CONNECTED)
+
+
 def status() -> dict:
     account, drive = _account()
     accounts = [email for email, _ in _with_drive()]
     if account is None:
-        return {"connected": False, "drive": False, "account": None, "accounts": [], "message": NOT_CONNECTED}
+        return {"connected": False, "drive": False, "account": None, "accounts": [],
+                "message": _not_connected()}
     return {"connected": True, "drive": drive, "account": account, "accounts": accounts,
             "message": None if drive else NO_DRIVE}
 
@@ -143,7 +149,7 @@ def status() -> dict:
 def _drive_account() -> str:
     account, drive = _account()
     if account is None:
-        raise _missing(NOT_CONNECTED)
+        raise _missing(_not_connected())
     if not drive:
         raise _missing(NO_DRIVE)
     return account
@@ -256,12 +262,12 @@ async def _bounded(work, total_s: float = TOTAL_S):
             async with _client() as http:
                 result = await asyncio.wait_for(work(http), total_s)
                 if not gmail_source.still_connected():
-                    raise _missing(NOT_CONNECTED)
+                    raise _missing(_not_connected())
                 return result
     except DriveError:
         raise
     except gmail_source.GmailError:
-        raise _logged(_missing(NOT_CONNECTED), "account") from None
+        raise _logged(_missing(_not_connected()), "account") from None
     except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
         raise _logged(DriveError(502, "google_error", TIMED_OUT), "timeout") from None
     except httpx.HTTPError:

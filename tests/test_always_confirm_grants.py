@@ -712,6 +712,8 @@ def test_every_tool_name_policy_names_is_registered(module):
                 "grants": {"manage_contacts", "send_email", "toggle_setting", "web_fetch", "run_shell"}}
     assert expected[module.__name__.rsplit(".", 1)[-1]] <= names
     # MCP and skill tools register at run time under these prefixes.
+    # These three are registered on Linux only (docs/linux/BUILD_PLAN.md).
+    names -= {"lock_or_sleep", "media_control", "set_level"}
     stale = sorted(n for n in names if n not in REGISTRY and not n.startswith(("mcp_", "skill_")))
     assert not stale, f"{module.__name__} names tools that are not registered: {stale}"
 

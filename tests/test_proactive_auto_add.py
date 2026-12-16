@@ -552,7 +552,9 @@ def test_prepare_still_has_no_send_or_write_capability():
     source = (ROOT / "service/proactive/prepare.py").read_text()
     assert not _WRITE.search(source)
     writers = sorted(p.name for p in (ROOT / "service/proactive").glob("*.py") if _WRITE.search(p.read_text()))
-    assert writers == ["autoadd.py", "executor.py"]
+    # host.py names the four calendar kinds only to choose cannot_write_reason's sentence, and writes nothing
+    # (tests/test_linux_proactive_host.py checks it imports no writer).
+    assert writers == ["autoadd.py", "executor.py", "host.py"]
 
 
 def test_the_new_test_file_is_in_the_simulation_manifest():
@@ -611,7 +613,7 @@ def test_a_clocked_deadline_is_reminded_the_morning_of_and_three_hours_before(st
 
     import service.assistant.outbox as outbox
     monkeypatch.setattr(outbox, "request", fake_request)
-    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda kind: True)
     monkeypatch.setattr(autoadd, "_reminder_problem", lambda: None, raising=False)
     from service.proactive import executor
     monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
@@ -643,7 +645,7 @@ def test_a_deadline_whose_second_alert_misses_keeps_the_first_as_harbors_with_un
 
     import service.assistant.outbox as outbox
     monkeypatch.setattr(outbox, "request", fake_request)
-    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda kind: True)
     monkeypatch.setattr(autoadd, "_reminder_problem", lambda: None, raising=False)
     monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
 

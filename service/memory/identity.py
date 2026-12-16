@@ -29,6 +29,8 @@ from __future__ import annotations
 import subprocess
 import time
 
+from service import hostplatform
+
 # The macOS full name (`id -F`) is the one identity signal available without any
 # TCC grant, any sync, or any model call — it works on a cold install before
 # Mail/Messages/Contacts have ever synced. Cached because it shells out and the
@@ -36,13 +38,22 @@ import time
 _full_name: str | None = None
 
 
+def _account_name() -> str:
+    """The full name on the Linux login account, or "". `id -F` is a macOS option."""
+    import os
+    import pwd
+    account = pwd.getpwuid(os.getuid())
+    name = account.pw_gecos.split(",")[0].strip()
+    return "" if name == account.pw_name else name       # some installers repeat the login there
+
+
 def user_name() -> str:
     """The user's real name, or "" if it can't be determined."""
     global _full_name
     if _full_name is None:
         try:
-            _full_name = subprocess.run(["id", "-F"], capture_output=True,
-                                        text=True, timeout=5).stdout.strip()
+            _full_name = _account_name() if hostplatform.IS_LINUX else subprocess.run(
+                ["id", "-F"], capture_output=True, text=True, timeout=5).stdout.strip()
         except Exception:  # noqa: BLE001 — identity is best-effort, never fatal
             _full_name = ""
     return _full_name

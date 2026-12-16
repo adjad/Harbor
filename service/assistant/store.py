@@ -1863,8 +1863,10 @@ class AssistantStore:
                     or tick - self._refresh_pruned_at >= _REFRESH_PRUNE_EVERY_S):
                 self._refresh_pruned_at = tick
                 self._prune_refresh_events()
-            return [self._event(r) for r in self._db.execute(
-                "SELECT * FROM assistant_events WHERE state='pending' ORDER BY created_at,id")]
+            # A change this service carries out itself (Linux, outbox.py) is never the app's to see.
+            return [event for event in (self._event(r) for r in self._db.execute(
+                "SELECT * FROM assistant_events WHERE state='pending' ORDER BY created_at,id"))
+                    if not event["target"].get("in_service")]
 
     def event_attempt(self, event_id: str) -> bool:
         with self._write_transaction():
@@ -2026,11 +2028,20 @@ class AssistantStore:
         """Sets ``calendar_read_only`` True on each EventKit row whose calendar this Mac
         can't change (allowsContentModifications false: a subscribed or read-only shared
         calendar), so Ask's "What should I prep for …" starter keeps to the person's own.
-        Google rows never get it: their stored False says only that Harbor can't move them
-        through EventKit, not whose calendar they are on. Unknown leaves a row unmarked."""
+        On a Mac, Google rows never get it: their stored False says only that Harbor can't
+        move them through EventKit, not whose calendar they are on. On Linux a Google row
+        gets it when its account could write at its newest read, since its stored False
+        then comes from the calendar itself. Unknown leaves a row unmarked."""
+        from service import hostplatform
         from service.google_calendar_source import PREFIX
+        if hostplatform.IS_LINUX:
+            from service.providers.calendar.google import says_read_only
+        else:
+            def says_read_only(_source_id: str) -> bool:
+                return False
         ids = [r["id"] for r in rows if r.get("source") == "calendar" and r.get("id")
-               and not str(r.get("source_id") or "").startswith(PREFIX)]
+               and (not str(r.get("source_id") or "").startswith(PREFIX)
+                    or says_read_only(str(r["source_id"])))]
         read_only: set[str] = set()
         with self._lock:
             for i in range(0, len(ids), 500):
@@ -2091,7 +2102,10 @@ class AssistantStore:
         row = matches[0]
         return {"row": {**row, "recurring": len(matches) > 1}}
 
-    def claim_calendar_action(self, event_id: str, kind: str, action_id: str, payload: dict) -> dict:
+    def claim_calendar_action(self, event_id: str, kind: str, action_id: str, payload: dict, *,
+                              expired_error: str = "action expired before native execution") -> dict:
+        """`expired_error` is the receipt's error when the action's time ran out before this
+        claim: the Mac app's own words by default; on Linux, the sentence the person sees."""
         proposed = self.calendar_payload(kind, payload)
         with self._write_transaction():
             row = self._db.execute("SELECT * FROM assistant_events WHERE id=?", (event_id,)).fetchone()
@@ -2116,7 +2130,7 @@ class AssistantStore:
             if row["state"] != "pending":
                 raise ValueError("action is not pending")
             if row["expires_at"] is None or row["expires_at"] < time.time():
-                result = {"ok": False, "status": "failed", "error": "action expired before native execution"}
+                result = {"ok": False, "status": "failed", "error": expired_error}
                 self._db.execute("UPDATE assistant_events SET result=?,state='ack',acknowledged_at=? WHERE id=?",
                                  (json.dumps(result, sort_keys=True), time.time(), event_id))
                 return {**identity, "execute": False, "recorded": True, "result": result}

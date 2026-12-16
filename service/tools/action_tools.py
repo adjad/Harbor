@@ -25,16 +25,24 @@ Mail and Messages Automation is granted to Harbor.app, not to this Python proces
 from __future__ import annotations
 
 import functools
+import json
 import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
 
+from service import hostplatform
 from service.assistant.outbox import request as app_request
-from service.platforms.base import PLATFORM_IDS, chat_app_names
+from service.providers.mail import wording
+from service.platforms.base import NO_WHATSAPP, PLATFORM_IDS, chat_app_names
+from service.platforms.base import words as chat_words
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
+
+# What the model is told a text is: there is no iMessage on Linux.
+_TEXTS = "texts (SMS)" if hostplatform.IS_LINUX else "iMessage/SMS"
+_OR_ADDRESS = "" if hostplatform.IS_LINUX else ", iMessage address,"
 
 _MAX_RESPONSE_CHARS = 3000
 _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
@@ -105,6 +113,14 @@ def _script_files_preview(args: dict) -> str:
 FORWARD_NOTE_IS_PLAIN = ("With a note, Mail sends this forward as plain text: the original's "
                          "formatting isn't kept, and an email with attachments can't be "
                          "forwarded with a note.")
+# On Linux Harbor builds the forward itself: the note goes above the original, which is kept whole.
+FORWARD_NOTE_KEPT_LINUX = "The note goes above the original, which keeps its formatting and attachments."
+
+
+def _forward_note_line() -> str:
+    return FORWARD_NOTE_KEPT_LINUX if hostplatform.IS_LINUX else FORWARD_NOTE_IS_PLAIN
+
+
 _FORWARD_NOT_FOUND = ("(Harbor couldn't find this email in the mail it has read, "
                       "so it can't show the subject or sender.)")
 
@@ -254,6 +270,9 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         return _action_preview(tool, args)
     if tool == "cancel_scheduled_send":
         return _cancel_scheduled_preview(args)
+    if tool == "browser_action":
+        from service.browser.link.tools import card
+        return card(args)
     if tool not in _OUTBOUND_PREVIEW_TOOLS:
         # Mail written through the Google tools helper: the card shows its text, with the
         # "Drafted with Harbor" line already added (service/mail_mark.py).
@@ -267,12 +286,23 @@ def confirm_preview(tool: str, args: dict) -> str | None:
             str(args.get("to", "")))) or "(no recipient given)"
         note = str(args.get("note", "")).strip()
         # The ID alone tells the user nothing: say which email this is.
-        about = _forwarded_email_lines(args.get("message_id"))
+        sealed = _sealed_forward(args) if hostplatform.IS_LINUX else None
+        about = _sealed_forward_lines(sealed) if sealed else _forwarded_email_lines(args.get("message_id"))
+        if hostplatform.IS_LINUX and sealed is None:
+            about = ["(this forward was not set up; nothing will be sent)"]
+        # What goes out: as an alias of the account, that address is the forward's From.
+        sent_as = sealed["from"] if sealed and sealed["from"].casefold() != sealed["account"].casefold() else ""
         return ("".join(f"{line}\n" for line in about)
                 + f"Forward message {args.get('message_id', '?')}\n"
-                + ("" if about else _FORWARD_NOT_FOUND + "\n") + f"To: {to}"
-                + (f"\n\nNote:\n{_clip_preview(note)}\n\n{FORWARD_NOTE_IS_PLAIN}" if note
+                + ("" if about else _FORWARD_NOT_FOUND + "\n")
+                + (f"From: {_one_line(sent_as, 200)}\n" if sent_as else "")
+                + f"To: {to}"
+                + (f"\n\nNote:\n{_clip_preview(note)}\n\n{_forward_note_line()}" if note
                    else "\n\n(no note: the original goes with its formatting and attachments)"))
+    if tool == "send_message" and hostplatform.IS_LINUX:
+        to = _linux_text_recipient(str(args.get("to", "")), _bound_handle(args)) or "(no recipient given)"
+        text = str(args.get("text", "")).strip() or "(empty)"
+        return f"To: {to}\n\n{text}"
     if tool in ("send_message", "draft_message"):
         to = _card_recipient(str(args.get("to", "")),
                              bound=_bound_handle(args) if tool == "send_message" else "",
@@ -285,6 +315,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         subject = str(args.get("subject", "")).strip() or "(no subject)"
         body = str(args.get("body", "")).strip() or "(empty)"
         header = f"To: {to}" + (f"\nCc: {cc}" if cc else "") + f"\nSubject: {subject}"
+        if tool == "send_email" and (sent_from := _bound_sender(args)):
+            header = f"From: {sent_from}\n{header}"
         return f"{header}\n\n{body}"
     if tool == "schedule_send":
         from service.tools.timeranges import BadWhen, resolve_when
@@ -323,6 +355,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
             str(args.get("body") or args.get("text") or "")
         ).strip() or "(empty)"
         header = f"Channel: {channel_label}\nTo: {to}\nDelivery time: {when}"
+        if channel == "email" and (sent_from := _bound_sender(args)):
+            header = header.replace("\nTo: ", f"\nFrom: {sent_from}\nTo: ", 1)
         if channel == "email":
             subject = _degarble(
                 str(args.get("subject", ""))
@@ -744,6 +778,14 @@ def _split_recipients(value: str) -> list[str]:
     return [p.strip() for p in re.split(r"[,;]", value or "") if p.strip()]
 
 
+def _unknown_text(lead: str, *, linux: str = "") -> str:
+    """An unknown outcome: said as it is, with where to look, and never retried automatically.
+    On Linux the place to look is the account's Sent mail, not Mail."""
+    if hostplatform.IS_LINUX:
+        return f"{linux or lead} {wording.CHECK_SENT}; do not retry automatically. {wording.MAY_HAVE_GONE}"
+    return f"{lead} Check Mail before trying again; do not retry automatically."
+
+
 def _not_sent(text: str, *, question: str = "", needs_recipient: bool = False) -> str:
     """Mark a result as proof that nothing went out (see registry._NotSentResult).
 
@@ -764,6 +806,22 @@ _NO_OWN_HANDLE_EMAIL = ("I don't know your own email address: Harbor takes it fr
 _NO_OWN_HANDLE_TEXT = ("I don't know your own number or address: Harbor has no phone number for "
                        "you, and takes your address from the accounts set up in Mail, where "
                        "none has synced yet. What number or address should I use?")
+
+
+def _no_own_handle_question(want_email: bool) -> str:
+    if want_email and hostplatform.IS_LINUX:
+        return ("I don't know your own email address: Harbor takes it from the accounts connected in "
+                f"{wording.ACCOUNTS_PLACE}, and none has synced yet. What address should I use?")
+    if hostplatform.IS_LINUX:
+        return "I don't know your own phone number. What number should I use?"
+    return _NO_OWN_HANDLE_EMAIL if want_email else _NO_OWN_HANDLE_TEXT
+
+
+def _own_address_source(want_email: bool) -> str:
+    """Where Harbor takes the person's own address from, as it reads in the model's note."""
+    if want_email and hostplatform.IS_LINUX:
+        return f"the accounts connected in {wording.ACCOUNTS_PLACE}"
+    return "the accounts set up in Mail"
 
 
 def _names_user(name: str) -> bool:
@@ -797,20 +855,42 @@ def _own_recipient(name: str, *, want_email: bool = False) -> tuple[str, str] | 
         emails = [e.strip() for e in user_emails() or [] if _EMAIL_RE.match(e.strip())]
     except Exception:  # noqa: BLE001 - no identity yet: asked for below
         emails = []
-    if not want_email:
+    if not want_email and hostplatform.IS_LINUX:
+        emails = []             # a text goes through the phone, which needs a number
+    elif not want_email:
         emails = ([e for e in emails if e.rsplit("@", 1)[-1].lower() in _APPLE_ID_DOMAINS]
                   + [e for e in emails if e.rsplit("@", 1)[-1].lower() not in _APPLE_ID_DOMAINS])
     if emails:
         return emails[0], ""
+    if not want_email and hostplatform.IS_LINUX:
+        return "", _not_sent("(NOT sent — the user asked to text themselves, but Harbor doesn't know their phone "
+                             "number. Ask the user which number to use — don't guess, and don't look their "
+                             "name up as a contact.)",
+                             question=_no_own_handle_question(False), needs_recipient=True)
     what = "email address" if want_email else "phone number or address"
     return "", _not_sent(
         (f"(NOT sent — the user asked to send this to themselves, but Harbor knows no {what} "
-         "of theirs: it has no phone number for them, and their own address comes only from "
-         "the accounts set up in Mail, where none has synced yet. Ask the user which "
+         f"of theirs: it has no phone number for them, and their own address comes only from "
+         f"{_own_address_source(want_email)}, where none has synced yet. Ask the user which "
          f"{'address' if want_email else 'number or address'} to use — don't guess, and "
          "don't look their name up as a contact.)"),
-        question=_NO_OWN_HANDLE_EMAIL if want_email else _NO_OWN_HANDLE_TEXT,
+        question=_no_own_handle_question(want_email),
         needs_recipient=True)
+
+
+def _written_to(name: str) -> str:
+    """Linux: for a name no saved contact has, ask about the addresses the person has sent mail
+    to under it, or "". Never used unasked: the name on a mail isn't a contact the person saved."""
+    from service.providers.contacts import correspondents
+    found = correspondents.find(name)[:4]
+    if not found:
+        return ""
+    listed = ", ".join(f"{c.sent_name} <{c.address}>" for c in found)
+    return _not_sent((f"(NOT sent — no saved contact matches {name!r}, but the user has emailed {listed}. "
+                      "Ask the user whether that is who they mean — do NOT use an address until they say so.)"),
+                     question=(f"I don't have a saved contact for {name}. Did you mean {listed}?" if len(found) == 1 else
+                               f"I don't have a saved contact for {name}. Which of these did you mean: {listed}?"),
+                     needs_recipient=True)
 
 
 def _resolve_recipient(name: str, *, want_email: bool = False) -> tuple[str, str]:
@@ -825,6 +905,8 @@ def _resolve_recipient(name: str, *, want_email: bool = False) -> tuple[str, str
 
     ask = "What email address should I use?" if want_email else "What number or address should I use?"
     matches = find_contacts(name)
+    if not matches and want_email and hostplatform.IS_LINUX and (asked := _written_to(name)):
+        return "", asked
     if not matches and not contacts._name_handles:
         # No contact is loaded at all, so "no saved contact for Mom" would be
         # wrong: say why the name can't be looked up (as lookup_contact does),
@@ -958,6 +1040,36 @@ def _card_recipient(to: str, *, want_email: bool = False, bound: str = "") -> st
         return to
 
 
+def _linux_text_recipient(to: str, bound: str = "") -> str:
+    """Linux: a text's recipient with the number exactly as the phone is given it
+    (numbers.dialable), so what the card shows is where the text goes. A name shows the
+    contact it matched; a number the phone won't be given says why, and that nothing is sent."""
+    from service.providers.messages.numbers import dialable
+    typed = (to or "").strip()
+    if not typed:
+        return typed
+    try:
+        if _is_handle(typed) or not re.search(r"[^\W\d_]", typed):     # a number, however written
+            handle = typed
+        elif bound:
+            handle = bound
+        else:
+            handle, problem = _resolve_recipient(typed)
+            if problem or not handle:
+                return typed
+        try:
+            number = dialable(handle)
+        except ValueError as why:
+            return f"{handle} ({why} Nothing will be sent.)"
+        who = _saved_name(handle) or ("" if _is_handle(typed) else typed)
+        label = f"{who} ({number})" if who else number
+        if who and not _is_handle(typed) and who.casefold() != typed.casefold():
+            label += f' - matched from "{typed}"'
+        return label
+    except Exception:  # noqa: BLE001 - a lookup problem leaves the card as it was
+        return typed
+
+
 def _cc_addresses(cc: str) -> tuple[list[str], str]:
     """A cc field -> (addresses, ""), or ([], explanation). A saved contact's
     NAME becomes its one email address, exactly as a name in `to` does."""
@@ -995,6 +1107,85 @@ def _self_not_invented(to: str, body: str = "") -> str:
                      and not _saved_name(r)) else r
             for r in parts]
     return ", ".join(dict.fromkeys(kept))
+
+
+# Linux: an email leaves only from an account a person was shown.
+_NO_SENDER_SHOWN = "(NOT {} — the account this email goes out from has to be shown on a card first)"
+
+
+def _bound_sender(args: dict) -> str:
+    """The account prepare_send_recipient settled this email on (Linux), or ""."""
+    from service.tools.registry import is_host_bound
+    value = args.get("sent_from")
+    return str(value) if is_host_bound(value) else ""
+
+
+def _settle_sender(args: dict, *, scheduled: bool = False) -> tuple[dict, str | None]:
+    """(args with the account this new email goes out from, problem), on Linux. The card shows
+    it, and the approved email goes out from it or not at all, whatever Settings says by then."""
+    from service.providers.mail import executor
+    from service.tools.registry import host_bound_arg
+    args = {k: v for k, v in args.items() if k != "sent_from"}
+    sender = executor.new_mail_sender()
+    if isinstance(sender, str):
+        return args, _not_sent(f"(NOT {'scheduled' if scheduled else 'sent'} — {sender})", question=sender)
+    return {**args, "sent_from": host_bound_arg(sender.address)}, None
+
+
+def _sealed_forward(args: dict) -> dict | None:
+    """The exact email a forward was settled on before its card (Linux), or None."""
+    from service.providers.mail import executor
+    from service.tools.registry import is_host_bound
+    value = args.get("expected_forward")
+    try:
+        return executor.valid_forward(json.loads(value)) if is_host_bound(value) else None
+    except ValueError:
+        return None
+
+
+def _sealed_forward_lines(sealed: dict) -> list[str]:
+    from email.utils import parsedate_to_datetime
+    date = sealed["date"]
+    try:
+        date = parsedate_to_datetime(date).astimezone().strftime("%a %b %-d, %Y %-I:%M %p")
+    except (TypeError, ValueError, OverflowError):
+        pass
+    account = sealed["account"]
+    if sealed["from"].casefold() != account.casefold():
+        account += f" (as {sealed['from']})"
+    return [f"Email: {_one_line(sealed['subject'], 160) or '(no subject)'}",
+            f"From: {_one_line(sealed['sender'], 200) or 'Unknown sender'}",
+            f"Date: {_one_line(date, 60) or 'unknown'}",
+            *([f"Attached: {_one_line(', '.join(sealed['files']), 400)}"] if sealed["files"] else []),
+            f"Account: {account}"]
+
+
+async def settle_send(tool, args: dict) -> tuple[dict, str | None]:
+    """prepare_send_recipient, and on Linux the one email a forward is about, fetched and
+    fingerprinted before its card (executor.prepare_forward). What the card shows is what goes."""
+    args, problem = prepare_send_recipient(tool, args)
+    if (problem or not hostplatform.IS_LINUX or getattr(tool, "name", "") != "forward_email"
+            or getattr(tool, "func", None) is not forward_email):
+        return args, problem
+    message_id, to = str(args.get("message_id") or "").strip(), _split_recipients(str(args.get("to") or ""))
+    if not message_id or not to:
+        return args, None  # the tool's own answers cover these
+    from service.providers.mail import executor
+    from service.tools.registry import host_bound_arg
+    sealed = await executor.prepare_forward(message_id, to, str(args.get("note") or ""))
+    if isinstance(sealed, str):
+        return args, _not_sent(f"(NOT sent — {sealed})", question=sealed)
+    return {**args, "expected_forward": host_bound_arg(json.dumps(sealed))}, None
+
+
+async def settle_mail_send(tool, args: dict) -> tuple[dict, str | None]:
+    """settle_send for a runner that has its own card (tasks, workflows), and only for what can
+    end in an email on Linux. Everything else comes back as it went in."""
+    name = getattr(tool, "name", "")
+    if not hostplatform.IS_LINUX or not (name in ("send_email", "forward_email") or (
+            name == "schedule_send" and str(args.get("channel") or "").strip().lower() == "email")):
+        return args, None
+    return await settle_send(tool, args)
 
 
 def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
@@ -1051,6 +1242,10 @@ def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
         return args, (_own_address_guard(to, tool, confirmed)
                       or (_own_address_guard(handle, tool, confirmed, to)
                           if handle else None))
+    if tool == "send_email" and hostplatform.IS_LINUX:
+        args, problem = _settle_sender(args)
+        if problem:
+            return args, problem
     resolved: list[str] = []
     for r in _split_recipients(to):
         if _EMAIL_RE.match(r):
@@ -1111,11 +1306,12 @@ def _prepare_chat(args: dict) -> tuple[dict, str | None]:
     channel_id = target[0]
     if not selection.is_selected(adapter.id, channel_id):
         reason = (f"{to!r} isn't one of the {adapter.label} chats picked for Harbor. "
-                  "Pick it in Harbor's notch › Settings › Apps first.")
+                  + chat_words("Pick it in Harbor's notch › Settings › Apps first."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     if selection.is_missing(adapter.id, channel_id):
-        reason = (f"{adapter.label} no longer lists {to!r} (shown as not found in Harbor's notch › "
-                  "Settings › Apps), so Harbor won't send to it.")
+        reason = (f"{adapter.label} no longer lists {to!r} "
+                  + chat_words("(shown as not found in Harbor's notch › Settings › Apps), "
+                               "so Harbor won't send to it."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     from service.tools.registry import host_bound_arg
     args["resolved_to"] = host_bound_arg(channel_id)
@@ -1151,7 +1347,9 @@ def _bound_chat(resolved_to) -> str:
 
 def _prepare_forward(args: dict) -> tuple[dict, str | None]:
     """forward_email's recipients bound to addresses before the card, and the
-    user's own address caught there, as send_email's are."""
+    user's own address caught there, as send_email's are. On Linux settle_send
+    then binds the email itself; a value the call arrived with is dropped here."""
+    args = {k: v for k, v in args.items() if k != "expected_forward"}
     to = str(args.get("to") or "").strip()
     resolved: list[str] = []
     for r in _split_recipients(to):
@@ -1205,6 +1403,10 @@ def _prepare_scheduled(args: dict) -> tuple[dict, str | None]:
         bound, problem = (typed, None) if _is_handle(typed) else _resolve_recipient(typed)
     if problem:
         return args, problem
+    if channel == "email" and hostplatform.IS_LINUX:
+        args, problem = _settle_sender(args, scheduled=True)
+        if problem:
+            return args, problem
     return {**args, "to": bound}, _own_address_guard(bound, "schedule_send",
                                                    bool(args.get("confirmed_self_send")), typed)
 
@@ -1236,7 +1438,7 @@ def _prepare_scheduled(args: dict) -> tuple[dict, str | None]:
 )
 @_tracked_send("send_email")
 async def send_email(to: str, subject: str, body: str, cc: str = "",
-                     confirmed_self_send: bool = False) -> str:
+                     confirmed_self_send: bool = False, sent_from: str = "") -> str:
     if (msg := _own_address_guard(to, "send_email", confirmed_self_send)):
         return msg
     # Repair the model's over-escaping only when no card showed this text. An
@@ -1286,17 +1488,21 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
                           "context, or just end the message without a signature — an "
                           "email signed '[Your Name]' is worse than one with no sign-off.)"))
 
+    account = _bound_sender({"sent_from": sent_from})
+    if hostplatform.IS_LINUX and not account:
+        return _not_sent(_NO_SENDER_SHOWN.format("sent"))
     _dispatching(f"the email to {', '.join(recipients)}")
     res = await app_request("send_email", {
         "to": recipients, "cc": copies,
         "subject": subject or "", "body": body or "",
+        **({"account": account} if account else {}),
     })
     if res.get("ok") is not True or ("status" in res and res["status"] != "succeeded"):
         if not (res.get("ok") is False and res.get("status") == "not_attempted"
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Email outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+                _unknown_text("Email outcome unknown — sending was not confirmed."),
                 operation="send_email", action_id=res.get("action_id") or "")
         return _not_sent(f"(the email was NOT sent: {res.get('error') or 'unknown error'})")
     _note_verified_send(f"the email to {', '.join(recipients)}")
@@ -1319,7 +1525,7 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
     {"type": "object",
      "properties": {
          "channel": {"type": "string", "enum": ["email", "message"],
-                     "description": "'email' for mail, 'message' for iMessage/SMS"},
+                     "description": "'email' for mail, 'message' for " + _TEXTS},
          "to": {"type": "string",
                 "description": "exactly one email address, phone number, or "
                                "contact name; use a separate schedule_send "
@@ -1339,13 +1545,18 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
     category="scheduled_send",
 )
 async def schedule_send(channel: str, to: str, when: str, body: str = "",
-                        text: str = "", subject: str = "", confirmed_self_send: bool = False) -> str:
+                        text: str = "", subject: str = "", confirmed_self_send: bool = False,
+                        sent_from: str = "") -> str:
     from service.assistant.outbound_queue import outbound_queue
     from service.tools.timeranges import BadWhen, resolve_when
 
     channel = (channel or "").strip().lower()
     if channel not in ("email", "message"):
         return _not_sent("(channel must be 'email' or 'message')")
+    if hostplatform.IS_LINUX and channel == "message":
+        from service.providers.messages import source
+        if why := source.why_not():
+            return _not_sent(f"({why})")
     recipients = _split_recipients(to)
     if len(recipients) > 1:
         return _not_sent("(NOT scheduled — schedule_send supports exactly one recipient. "
@@ -1409,8 +1620,12 @@ async def schedule_send(channel: str, to: str, when: str, body: str = "",
 
     if (msg := _own_address_guard(recipient, "schedule_send", confirmed_self_send, typed if channel == "email" else recipients[0])):
         return msg
+    account = _bound_sender({"sent_from": sent_from}) if channel == "email" else ""
+    if hostplatform.IS_LINUX and channel == "email" and not account:
+        return _not_sent(_NO_SENDER_SHOWN.format("scheduled"))
     sid = outbound_queue.add(channel=channel, recipient=recipient, body=body,
-                             when_ts=when_ts, subject=subject, display=display)
+                             when_ts=when_ts, subject=subject, display=display,
+                             **({"sender": account} if account else {}))
     pretty = when_dt.strftime("%a %b %-d at %-I:%M %p")
     return (f"Scheduled: {'email' if channel == 'email' else 'text'} to {display} "
             f"on {pretty} (id {sid}). It sends automatically — Harbor needs to be "
@@ -1488,12 +1703,15 @@ def _scheduled_time(value) -> str:
 
 
 def _scheduled_send_record(row, *, full_body: bool) -> str:
+    from service.assistant.outbound_queue import sender_of
     status = row["status"]
     note = _SCHEDULED_STATUS_NOTES.get(status, "Unrecognized stored status; no delivery outcome can be established.")
     kind = {"email": "Email", "message": "Text"}.get(row["channel"], str(row["channel"]))
     lines = [f"[{row['id']}] {kind} to {row['display'] or row['recipient']}",
              f"Recipient: {row['recipient']}", f"Scheduled: {_scheduled_time(row['when_ts'])}",
              f"Recorded status: {status or 'unrecognized'} — {note}"]
+    if sender := sender_of(row):
+        lines.insert(2, f"From: {sender}")
     if row["fired_at"] is not None:
         lines.append(f"Last recorded send attempt/outcome: {_scheduled_time(row['fired_at'])}")
     if row["subject"]:
@@ -1639,12 +1857,13 @@ async def reply_to_email(message_id: str, body: str, reply_all: bool = False,
             return _not_sent(f"(reply NOT sent: {res.get('error') or 'publication did not start'})")
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Reply outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Reply outcome unknown — sending was not confirmed."),
             operation="reply_to_email", action_id=res.get("action_id") or "")
     if res.get("accepted") is not True or not envelope_matches(res.get("reply"), expected):
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Reply outcome unknown — the bridge did not confirm the approved reply. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Reply outcome unknown — the bridge did not confirm the approved reply.",
+                          linux="Reply outcome unknown — the approved reply was not confirmed."),
             operation="reply_to_email", action_id=res.get("action_id") or "")
     _note_verified_send("the email reply to " + (", ".join(expected["to"]) or "the sender"))
     await _answered_in_brief("mail", message_id=expected["message_id"], account=expected["account"],
@@ -1691,7 +1910,10 @@ async def prepare_reply_args(args: dict) -> tuple[dict | None, str]:
             or (account and envelope["account"] != account)
             or (account_id and envelope["account_id"] != account_id)
             or not envelope["content"].startswith(body)):
-        return None, "I couldn’t verify the outgoing reply in Mail. Nothing was sent. Refresh the email or choose its account and try again."
+        return None, (
+            "I couldn’t verify the outgoing reply. Nothing was sent. Refresh the email or choose its account and try again."
+            if hostplatform.IS_LINUX else
+            "I couldn’t verify the outgoing reply in Mail. Nothing was sent. Refresh the email or choose its account and try again.")
     return {"message_id": message_id, "account": envelope["account"],
             "body": body, "reply_all": bool(args.get("reply_all")),
             "expected_reply": envelope}, ""
@@ -1745,6 +1967,10 @@ async def draft_email(to: str, subject: str, body: str, cc: str = "") -> str:
     })
     if not res.get("ok"):
         return f"(the draft was NOT created: {res.get('error') or 'unknown error'})"
+    if hostplatform.IS_LINUX:
+        # "Draft opened in mail" is how registry.classify_tool_outcome knows a draft was made.
+        return (f"Draft opened in mail, to {', '.join(resolved)} — nothing has been "
+                "sent. Tell the user it is open in their own mail app, to review and send there.")
     return (f"Draft opened in Mail to {', '.join(resolved)} — nothing has been "
             "sent. Tell the user to review it and hit send.")
 
@@ -1758,7 +1984,7 @@ async def draft_email(to: str, subject: str, body: str, cc: str = "") -> str:
     {"type": "object",
      "properties": {
          "to": {"type": "string",
-                "description": "phone number, iMessage address, or contact name"},
+                "description": f"phone number{_OR_ADDRESS} or contact name"},
          "text": {"type": "string", "description": "the message to prefill"},
      },
      "required": ["to", "text"]},
@@ -1886,7 +2112,7 @@ def _forward_confirmed(receipt, message_id: str, recipients: list[str]) -> bool:
 )
 @_tracked_send("forward_email")
 async def forward_email(message_id: str, to: str, note: str = "",
-                        confirmed_self_send: bool = False) -> str:
+                        confirmed_self_send: bool = False, expected_forward: str = "") -> str:
     message_id = (message_id or "").strip()
     if not message_id:
         return _not_sent("(no message_id — call view_emails first and use the Message-ID "
@@ -1909,22 +2135,27 @@ async def forward_email(message_id: str, to: str, note: str = "",
     note = note or ""
     if _unreviewed():  # as send_email: an approved note goes out as its card showed it
         note = _degarble(note)
+    sealed = _sealed_forward({"expected_forward": expected_forward}) if hostplatform.IS_LINUX else None
+    if hostplatform.IS_LINUX and (sealed is None or sealed["message_id"] != message_id or sealed["to"] != resolved):
+        return _not_sent("(forward NOT sent — the email to forward has to be found and shown on a card first)")
     _dispatching(f"the forward to {', '.join(_named(r) for r in resolved)}")
     res = await app_request("forward_email", {
         "message_id": message_id, "to": resolved, "body": note,
+        **({"expected_forward": sealed} if sealed else {}),
     })
     if res.get("ok") is not True or ("status" in res and res["status"] != "succeeded"):
         if not (res.get("ok") is False and res.get("status") == "not_attempted"
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Forward outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+                _unknown_text("Forward outcome unknown — sending was not confirmed."),
                 operation="forward_email", action_id=res.get("action_id") or "")
         return _not_sent(f"(the forward was NOT sent: {res.get('error') or 'unknown error'})")
     if not _forward_confirmed(res.get("forward"), message_id, resolved):
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Forward outcome unknown — Mail did not confirm this forward. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Forward outcome unknown — Mail did not confirm this forward.",
+                          linux="Forward outcome unknown — this forward was not confirmed."),
             operation="forward_email", action_id=res.get("action_id") or "")
     _note_verified_send(f"the forward to {', '.join(_named(r) for r in resolved)}")
     return f"Forwarded to {', '.join(_named(r) for r in resolved)}."
@@ -1942,7 +2173,8 @@ MESSAGE_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it 
 # person only QUIET_NOT_DELIVERED, in the failure style. The model, the audit log
 # and the debug export get the full failure below, nothing is retried, and no
 # reply says Sent. (The name is historical: the line is no longer quiet.)
-NOT_DELIVERED_TEXT = "Messages shows it as Not Delivered."
+NOT_DELIVERED_TEXT = ("Your phone shows it as not sent." if hostplatform.IS_LINUX else
+                      "Messages shows it as Not Delivered.")
 QUIET_NOT_DELIVERED = "Not delivered"
 
 
@@ -1951,23 +2183,29 @@ def quiet_not_delivered(result) -> bool:
     return NOT_DELIVERED_TEXT in str(result or "")
 
 
+# Where the person looks to see what became of a text.
+_TEXTS_PLACE = "the phone" if hostplatform.IS_LINUX else "Messages"
+
 TEXT_FORWARDING_HINT = ("To send SMS texts from this Mac, turn on Text Message Forwarding for it "
                         "on your iPhone: Settings › Apps › Messages › Text Message Forwarding.")
 
 @register(
     "send_message",
-    "Send an iMessage/SMS NOW from the user's Messages. For 'text/message/tell X ...', send "
+    ("Send a text (SMS) NOW through the user's paired phone. " if hostplatform.IS_LINUX else
+       "Send an iMessage/SMS NOW from the user's Messages. ")
+    + "For 'text/message/tell X ...', send "
     "it: don't stop at a draft or a contact lookup (draft_message only if they say draft / "
     "don't send; schedule_send only for a later time they name). If the text needs facts "
     "(schedule, weather, a price), read them first, then call this in the same turn. `to`: a "
-    "phone, iMessage email or saved contact NAME, resolved automatically; view_messages never "
+    + ("phone number" if hostplatform.IS_LINUX else "phone, iMessage email")
+    + " or saved contact NAME, resolved automatically; view_messages never "
     "shows numbers. Put the full text in `text` once, short, in the user's voice, no "
     "sign-off; the confirmation card shows it. To the user's OWN address it is refused once; "
     "retry with confirmed_self_send=true only if their own words just confirmed it.",
     {"type": "object",
      "properties": {
          "to": {"type": "string",
-                "description": "phone number or iMessage email address"},
+                "description": "phone number" if hostplatform.IS_LINUX else "phone number or iMessage email address"},
          "text": {"type": "string", "description": "the message to send"},
          "confirmed_self_send": {"type": "boolean",
                                  "description": "set true ONLY on a retry, after the user has explicitly confirmed they mean to message themselves"},
@@ -2034,7 +2272,7 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Message outcome unknown — sending was not confirmed. Check Messages before trying again; do not retry automatically.",
+                f"Message outcome unknown — sending was not confirmed. Check {_TEXTS_PLACE} before trying again; do not retry automatically.",
                 operation="send_message", action_id=res.get("action_id") or "")
         return _not_sent(f"(the message was NOT sent: {res.get('error') or 'unknown error'})")
     # Messages accepting a text is not the text going out: a short code with
@@ -2054,10 +2292,10 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
         by_imessage = not by_sms and res.get("delivery_service") == "iMessage"
         from service.tools.registry import _NotDeliveredResult
         return _NotDeliveredResult(f"The text to {display} was not delivered: {NOT_DELIVERED_TEXT}"
-                + (f" {TEXT_FORWARDING_HINT}" if by_sms else "")
+                + (f" {TEXT_FORWARDING_HINT}" if by_sms and not hostplatform.IS_LINUX else "")
                 + (" Messages couldn't reach them by iMessage. In Messages, Control-click the "
                    "failed message and choose Send as Text Message." if by_imessage else "")
-                + " Check Messages before trying again; do not retry automatically.")
+                + f" Check {_TEXTS_PLACE} before trying again; do not retry automatically.")
     if delivery in ("delivered", "sent"):
         _note_verified_send(f"the text to {display}")
         await _answered_in_brief("text", handle=to)
@@ -2070,6 +2308,9 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
         # to see whether the text was queued. Not resent, not claimed either way.
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
+            "Message outcome unknown — the text was handed to the phone, but the phone hasn't shown it "
+            "as sent. Check the phone before trying again; do not retry automatically."
+            if hostplatform.IS_LINUX else
             "Message outcome unknown — Messages reported an error and this Mac can't tell whether "
             "the text was queued. Check Messages before trying again; do not retry automatically.",
             operation="send_message", action_id=res.get("action_id") or "")
@@ -2117,7 +2358,7 @@ def _chat_preview(args: dict) -> str:
 @register(
     "send_chat",
     f"Send a {chat_app_names()} message to a chat the user picked; always confirmed first. "
-    "`app` required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
+    "`app` required. Short `text`, in the user's voice. " + _TEXTS + ": send_message.",
     {"type": "object",
      "properties": {
          "app": {"type": "string", "enum": list(PLATFORM_IDS)},
@@ -2130,23 +2371,23 @@ def _chat_preview(args: dict) -> str:
     aliases=[*(["whatsapp Sam I'm running late"] if "whatsapp" in PLATFORM_IDS else []),
              "post in the team slack channel that the build is fixed",
              "tell the discord server the game starts at eight"],
-    unavailable_reason=f"No chat app is connected. Connect {chat_app_names()} in "
-                       "Harbor's notch › Settings › Apps.",
+    unavailable_reason=chat_words(f"No chat app is connected. Connect {chat_app_names()} in "
+                                  "Harbor's notch › Settings › Apps."),
 )
 @_tracked_send("send_chat")
 async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
     from service.platforms import registry as platforms
     adapter = platforms.resolve_app(app)
     if adapter is None and str(app or "").strip().casefold() == "whatsapp":
-        return _not_sent("(NOT sent — WhatsApp isn't part of this build of Harbor, so Harbor can't "
+        return _not_sent(f"(NOT sent — {NO_WHATSAPP}, so Harbor can't "
                          "send there. Nothing was sent.)")
     if adapter is None:
         return _not_sent(f"(NOT sent — unknown app {app!r}: use {chat_app_names().lower()}.)")
     if not adapter.capabilities.can_send:
         return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
     if not platforms.status(adapter.id).connected:
-        return _not_sent(f"(NOT sent — {adapter.label} isn't connected. Connect it in Harbor's "
-                         "notch › Settings › Apps.)")
+        return _not_sent(chat_words(f"(NOT sent — {adapter.label} isn't connected. Connect it in "
+                                    "Harbor's notch › Settings › Apps.)"))
     if not (to or "").strip():
         return _not_sent("(no recipient — ask the user who to send it to)",
                          question="Who should I send it to?", needs_recipient=True)

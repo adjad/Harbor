@@ -9,16 +9,20 @@ lines of its log are printed too.
 from __future__ import annotations
 
 import argparse
+import getpass
 import importlib.util
 import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
+from typing import Callable
 
 from . import fetch, paths
+from .card import ctl
 from .client import EXIT_START_FAILED, Client, TurnState
-from .launcher import LaunchError, Launcher, settings_from_layout
+from .launcher import LaunchError, Launcher, VaultLocked, settings_from_layout
 from .lock import LockError
 
 # Shared libraries llama-server loads from the system (read from its ELF NEEDED list).
@@ -46,17 +50,31 @@ def version(layout: paths.Layout) -> str:
         return "unknown"
 
 
-def ensure_model(layout: paths.Layout, environ=os.environ, say=_err) -> Path:
-    """Download the pinned model if it is not already in place and verified."""
+class ModelMissing(LaunchError):
+    """The model is not here, and nobody has agreed to download it."""
+
+    def __init__(self, gigabytes: float):
+        super().__init__(f"Harbor has no model yet, so it can't answer. The download is {gigabytes:.1f} GB.")
+        self.download_gb = gigabytes
+
+
+def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
+                 watch: Callable[[float], None] | None = None, *, dest: Path | None = None) -> Path:
+    """Download the pinned model to `dest` (by default where the settings say) if it is not
+    already in place and verified. `watch` is told after every piece how much is done, 0 to 1;
+    raising from it stops the download, which continues from there the next time."""
     lock = layout.lock()
     asset = lock.model_asset()
-    dest = paths.model_path(lock, environ)
+    dest = dest or paths.model_path(lock, environ)
     if fetch.verified(dest, asset):
         return dest
     say(f"Downloading the model ({asset.size / 1e9:.1f} GB) to {dest.parent} …")
     last = [-1]
 
     def progress(done: int, total: int) -> None:
+        if watch is not None:
+            watch(done / total)
+            return
         percent = done * 100 // total
         if percent != last[0] and sys.stderr.isatty():
             last[0] = percent
@@ -70,10 +88,161 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err) -> Path:
     return dest
 
 
+def _agreed(name: str, gigabytes: float) -> bool:
+    """Ask before a download of gigabytes. In a script there is nobody to ask, so it says what
+    to run and the answer is no."""
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        _err(f"Harbor has no model yet. Run `harbor setup` to download one ({gigabytes:.1f} GB), or connect "
+             "a cloud provider in Harbor's Settings. Then ask again.")
+        return False
+    print(f"Harbor has no model yet. Download {name} ({gigabytes:.1f} GB) now? [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        yes = input().strip().lower() in ("y", "yes")
+    except EOFError:
+        yes = False
+    if not yes:
+        _err("Nothing was downloaded. `harbor setup` does it later, or connect a cloud provider in Harbor's Settings.")
+    return yes
+
+
 def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
-    ensure_model(layout, environ, say)
-    launcher = Launcher(settings_from_layout(layout, environ, service_umask=_started_umask), say=say)
-    launcher.start()
+    """Where the service runs the engine itself it starts without a model: whether one is
+    needed shows with the first question (_ask), since a cloud provider may answer."""
+    settings = settings_from_layout(layout, environ, service_umask=_started_umask)
+
+    def prepare_model(dest: Path) -> None:
+        """Once the vault is open (Launcher.start): the model's folder may be inside it."""
+        asset = layout.lock().model_asset()
+        if not fetch.verified(dest, asset) and not _agreed("the model", asset.size / 1e9):
+            raise ModelMissing(asset.size / 1e9)
+        ensure_model(layout, environ, say, dest=dest)
+    # A terminal has no window to ask the vault's question in: it keeps waiting (VAULT_WAITING).
+    # A locked vault is asked about here, in the terminal: UNLOCK_TRIES times, each one tried.
+    unlock, tries = None, 0
+    try:
+        while True:
+            launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
+            try:
+                launcher.start(**({} if unlock is None else {"unlock": unlock}))
+                return launcher
+            except VaultLocked as locked:
+                unlock = None
+                if tries == UNLOCK_TRIES:
+                    raise LaunchError(TOO_MANY_TRIES) from None
+                unlock = _typed_unlock(locked, say)
+                if unlock is None:
+                    raise
+                tries += 1
+    finally:
+        unlock = None
+
+
+UNLOCK_TRIES = 3
+TOO_MANY_TRIES = "Harbor's vault is still locked. Start Harbor again to try once more."
+_ASK = {"passphrase": "Your password file's passphrase: ", "recovery": "Harbor's recovery key: "}
+
+
+def _typed_unlock(locked: VaultLocked, say=_err) -> tuple | None:
+    """In a terminal, ask for what the vault needs without showing it as it is typed, and give
+    the unlock for the next start; None where nothing can be asked (no terminal, or the keyring,
+    which the desktop unlocks). The value never goes to `say`, an error or a log."""
+    needs = locked.vault_locked["needs"]
+    if needs not in _ASK or not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return None
+    say(str(locked))
+    try:
+        first = getpass.getpass(_ASK[needs])
+        if needs == "passphrase":
+            return ("passphrase", first) if first.strip() else None
+        second = getpass.getpass(_ASK["passphrase"]) if locked.vault_locked["passphrase_too"] else None
+        return ("recovery", first, second) if first.strip() else None
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def _download_model(client: Client) -> bool:
+    """Offer the model this computer should have, the person's own choice first, and wait for
+    it. False: there is still none."""
+    status, page = client.request("GET", "/engine/linux", timeout=120)      # it may list the graphics cards first
+    if status != 200 or not isinstance(page, dict):
+        _err("Harbor has no model yet. Run `harbor setup` to download one.")
+        return False
+    chosen = page["choice"]["model"] if page["choice"]["model"] != "auto" else (page["recommended"] or {}).get("model")
+    model = next((row for row in page["models"] if row["id"] == chosen), None)
+    if model is None:
+        _err(page.get("no_local_reason") or "Connect a cloud provider in Harbor's Settings.")
+        return False
+    search = page["search_model"]
+    if not _agreed(model["label"], model["size_gb"] + (0 if search["installed"] else search["size_gb"])):
+        return False
+    status, page = client.request("POST", "/engine/linux/download", {"model": chosen}, timeout=120)
+    try:
+        while status == 200 and isinstance(page, dict):
+            job = next((job for job in page["downloads"] if job["id"] == chosen), None)
+            if job is None or job["state"] in ("done", "failed", "cancelled"):
+                break
+            print(f"\r  {job['done_bytes'] * 100 // max(1, job['total_bytes']):3d}%", end="", file=sys.stderr, flush=True)
+            time.sleep(1)
+            status, page = client.request("GET", "/engine/linux", timeout=120)
+        else:
+            job = None
+    except KeyboardInterrupt:
+        client.request("POST", "/engine/linux/download/stop", {"id": chosen}, timeout=120)
+        _err("\nStopped. The next download carries on from here.")
+        raise
+    _err("")
+    if job is None or job["state"] != "done":
+        _err((job or {}).get("error") or "The download didn't finish. Try again.")
+        return False
+    return True
+
+
+def _ask(client: Client, question: str, on_event, **session) -> TurnState:
+    """One turn. If it fails only because no model is here, offer the download and ask again."""
+    missing = []
+
+    def watch(state: TurnState, change, event) -> None:
+        if change == "error" and event.get("code") == "setup_needed":
+            missing.append(True)
+        on_event(state, change, event)
+    state = client.ask(question, on_event=watch, **session)
+    if missing and _download_model(client):
+        return client.ask(question, on_event=on_event, **session)
+    return state
+
+
+def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ, *,
+                     vault: str | None = None, vault_pending: str | None = None,
+                     unlock: tuple | None = None) -> Launcher:
+    """As `_start`, but opening a window is not a yes to a download of gigabytes: without
+    `agreed` a missing model raises ModelMissing. Where the service runs the engine itself it
+    starts without one, and Harbor's setup offers the download.
+
+    A turn-on or turn-off of the vault that waits raises VaultQuestion, with `vault_question`
+    for the window to show; `vault` is the person's answer, "yes" or "no", from its two buttons
+    only, with `vault_pending`, the "pending" of the question it answers: when another change
+    waits by then, VaultQuestion asks again. A move's progress goes to `say(line, part)`.
+
+    A vault that needs something typed raises VaultLocked, with `vault_locked`; `unlock` is what
+    the card's unlock box gives for this one start, ("passphrase", text) or ("recovery", key,
+    passphrase or None). It may come with a vault answer: Harbor's password file is locked
+    again for every run of the vault helper, so a turn-on needs its passphrase too."""
+    settings = settings_from_layout(layout, environ, service_umask=_started_umask)
+
+    def prepare_model(dest: Path) -> None:
+        """Once the vault is open (Launcher.start): the model's folder may be inside it."""
+        asset = layout.lock().model_asset()
+        if not agreed and not fetch.verified(dest, asset):
+            raise ModelMissing(asset.size / 1e9)
+        ensure_model(layout, environ, say, lambda part: say(
+            f"Downloading the model, {int(part * 100)}% of {asset.size / 1e9:.1f} GB", int(part * 100) / 100),
+            dest=dest)
+    launcher = Launcher(settings, say=say, vault=vault, vault_pending=vault_pending, progress=say,
+                        prepare_model=prepare_model)
+    try:
+        launcher.start(**({} if unlock is None else {"unlock": unlock}))
+    finally:
+        unlock = None
     return launcher
 
 
@@ -119,7 +288,7 @@ def cmd_ask(layout: paths.Layout, question: str) -> int:
     except LaunchError as error:
         return _report_launch_failure(error)
     try:
-        state = Client(launcher.service_port, launcher.app_key).ask(question, on_event=_print_turn_status)
+        state = _ask(Client(launcher.service_address, launcher.app_key), question, _print_turn_status)
         code = _finish_turn(state, already_printed=False)
         _child_stopped(launcher, state)     # before stop(): after it both have exited
     finally:
@@ -145,7 +314,7 @@ def cmd_chat(layout: paths.Layout) -> int:
         launcher = _start(layout)
     except LaunchError as error:
         return _report_launch_failure(error)
-    client = Client(launcher.service_port, launcher.app_key)
+    client = Client(launcher.service_address, launcher.app_key)
     session, code = None, 0
     stream = sys.stdout.isatty()
     _err("Harbor is ready. Ask a question; an empty line or Ctrl-D quits.")
@@ -176,7 +345,7 @@ def cmd_chat(layout: paths.Layout) -> int:
                 else:
                     _print_turn_status(state, change, event)
 
-            state = client.ask(question, session_id=session, on_event=on_event)
+            state = _ask(client, question, on_event, session_id=session)
             if stream and state.answer:
                 print(flush=True)
             elif state.answer and state.error is None:
@@ -200,6 +369,15 @@ def cmd_setup(layout: paths.Layout) -> int:
         return 1
     print(f"Model ready: {path}")
     return 0
+
+
+def cmd_ctl(layout: paths.Layout, what: str) -> int:
+    if importlib.util.find_spec("gi") is None:
+        _err(f"Harbor cannot be reached: PyGObject is missing for {sys.executable} (python3-gi).")
+        return 1
+    from .card import autostart
+    own = layout.root / "bin" / "harbor"
+    return ctl.send(what, [str(own) if layout.packaged and own.exists() else autostart.command(), "window"])
 
 
 def _find_library(name: str) -> str | None:
@@ -252,6 +430,13 @@ def _window_missing(environ=os.environ) -> str | None:
     return None
 
 
+def _screen_reader_bus(environ=os.environ) -> bool:
+    """Whether the desktop can start the bus screen readers use (org.a11y.Bus)."""
+    folders = (environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return any(os.path.isfile(os.path.join(folder, "dbus-1/services/org.a11y.Bus.service"))
+               for folder in folders if folder)
+
+
 def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
     problems = 0
 
@@ -295,6 +480,8 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         line(False, "runtime directory", str(error))
     missing = _window_missing(environ)
     line(None, "window", f"not available: {missing}" if missing else "available")
+    line(None, "screen readers", "available" if _screen_reader_bus(environ) else
+         "cannot hear Harbor: install at-spi2-core")
     return 0 if problems == 0 else 1
 
 
@@ -311,7 +498,13 @@ def main(argv: list[str] | None = None) -> int:
     window = sub.add_parser("window", help="open the Harbor window")
     window.add_argument("--self-test", metavar="QUESTION",
                         help="ask QUESTION through the window's Send path, print the answer and exit")
+    window.add_argument("--hidden", action="store_true",
+                        help="start Harbor without opening it, as at login")
     window.add_argument("--timeout", type=float, default=1800, help=argparse.SUPPRESS)
+    # Fixed words only: other programs can read what is on a command line.
+    control = sub.add_parser("ctl", help="tell the running Harbor what to do, for your own shortcuts")
+    control.add_argument("what", choices=sorted(ctl.COMMANDS), metavar="COMMAND",
+                         help="; ".join(f"{name}: {does}" for name, does in ctl.COMMANDS.items()))
     sub.add_parser("setup", help="download the model")
     sub.add_parser("doctor", help="show what is installed and what is missing")
     sub.add_parser("version", help="print the version")
@@ -334,6 +527,10 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_START_FAILED
 
     command = args.command
+    if command in (None, "window") and _has_display():
+        # Before the checks below import `gi`: see surface/layer.py.
+        from . import window as card_window
+        card_window.prepare(layout)
     if command is None:
         command = "window" if gui_available() else "chat"
     try:
@@ -344,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_doctor(layout)
         if command == "setup":
             return cmd_setup(layout)
+        if command == "ctl":
+            return cmd_ctl(layout, args.what)
         if command == "ask":
             return cmd_ask(layout, args.question)
         if command == "chat":
@@ -362,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
                 return EXIT_START_FAILED
             from . import window
             return window.run(layout, self_test=getattr(args, "self_test", None),
-                              timeout=getattr(args, "timeout", 1800))
+                              timeout=getattr(args, "timeout", 1800), hidden=getattr(args, "hidden", False))
     except (fetch.FetchError, LockError, paths.PathError, OSError) as error:
         _err(f"Harbor could not start: {error}")
         return EXIT_START_FAILED

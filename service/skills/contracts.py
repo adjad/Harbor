@@ -32,11 +32,13 @@ _STEP_CONFIRM = {"group", "plan"}
 # A workflow skill may never call a tool in these categories: sending, deleting,
 # running commands, editing the calendar, or anything an extension supplies.
 _FORBIDDEN_CATEGORIES = frozenset({
-    "email_send", "messages_send", "scheduled_send", "network_write", "fs_delete", "chats_send",
+    "email_send", "messages_send", "scheduled_send", "network_write", "fs_delete", "chats_send", "browser_action",
+    "browser_read",
     "shell", "tool_authoring", "calendar_write", "skill_tool", "mcp_action",
     "messages_write", "email_draft", "messages_draft", "app_control",
 })
-# Folders a file-moving skill may name: the person's own, never home itself.
+# Folders a file-moving skill may name: the person's own, never home itself. A Linux desktop
+# can name them in another language; policy.linux_user_folders() adds those.
 _USER_FOLDERS = ("Downloads", "Desktop", "Documents", "Pictures", "Movies", "Music")
 
 
@@ -51,7 +53,10 @@ def _inside_user_folders(path: str) -> bool:
     except (OSError, RuntimeError, ValueError):
         return False
     home = Path.home().resolve()
-    return any(resolved == home / f or (home / f) in resolved.parents for f in _USER_FOLDERS)
+    if any(resolved == home / f or (home / f) in resolved.parents for f in _USER_FOLDERS):
+        return True
+    from service.safety import policy
+    return any(resolved.is_relative_to(folder.resolve()) for folder in policy.linux_user_folders())
 
 
 def _decide_in_mode(policy, category: str, args: dict, name: str, *, full_access: bool,

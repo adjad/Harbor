@@ -62,7 +62,11 @@ def copying() -> bool:
 
 
 def legacy_service(kind: str, current: str) -> str | None:
-    """The old service for this credential, or None when there is nothing to copy from."""
+    """The old service for this credential, or None when there is nothing to copy from.
+    Always None on Linux, where no earlier build saved a key."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return None
     old = _PRE_RENAME.get(kind)
     return old if old and old != current else None
 
@@ -71,12 +75,16 @@ class RealKeychainRefused(PermissionError):
     """A real `security` launch was refused (under tests, or switched off)."""
 
 
-def _real_launch(argv: list[str], **kwargs):
-    # Tests must never reach the person's login Keychain: under pytest (or with
-    # HARBOR_KEYCHAIN_LEGACY=off, for test children that don't run under pytest) the
-    # real process is refused. Tests pass their own fake through LAUNCH instead.
+def refuse_under_tests() -> None:
+    """Tests must never reach the person's login Keychain: under pytest (or with
+    HARBOR_KEYCHAIN_LEGACY=off, for test children that don't run under pytest, and for a
+    thread that outlives its test) a real `security` process is refused."""
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARBOR_KEYCHAIN_LEGACY") == "off":
-        raise RealKeychainRefused("keychain_legacy: a real security process is refused here")
+        raise RealKeychainRefused("a real security process is refused here")
+
+
+def _real_launch(argv: list[str], **kwargs):
+    refuse_under_tests()            # tests pass their own fake through LAUNCH instead
     return subprocess.run(argv, **kwargs)
 
 

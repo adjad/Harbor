@@ -247,8 +247,9 @@ def test_a_failing_summary_never_holds_up_the_row_lines(isolated, monkeypatch):
 
 
 def test_schedule_tick_is_single_flight_and_waits_for_quiet(isolated, monkeypatch, capsys):
-    from service import idle
+    from service import hostplatform, idle
     from service.assistant.hub import hub
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     monkeypatch.setattr(type(hub), "has_subscribers", property(lambda self: True))
     monkeypatch.setattr(idle, "foreground_busy", lambda: True)
     assert G.schedule_tick() is None
@@ -266,6 +267,29 @@ def test_schedule_tick_is_single_flight_and_waits_for_quiet(isolated, monkeypatc
     monkeypatch.setattr(type(hub), "has_subscribers", property(lambda self: False))
     assert G.schedule_tick() is None
     assert "the app isn't connected" in capsys.readouterr().out
+
+
+def test_linux_writes_them_with_the_window_closed_and_keeps_the_other_waits(isolated, monkeypatch):
+    from service import brief_pace, hostplatform, idle
+    from service.assistant.hub import hub
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(type(hub), "has_subscribers", property(lambda self: False))
+    monkeypatch.setattr(G, "recent_mail", lambda now: [])
+    monkeypatch.setattr(G, "recent_texts", lambda now: [])
+    monkeypatch.setattr(idle, "foreground_busy", lambda: False)
+    monkeypatch.setattr(brief_pace, "may_start", lambda name: True)
+
+    async def main():
+        task = G.schedule_tick()
+        assert task is not None
+        await task
+        monkeypatch.setattr(G, "_next_call_at", 0.0)
+        monkeypatch.setattr(brief_pace, "may_start", lambda name: False)
+        assert G.schedule_tick() is None
+        monkeypatch.setattr(brief_pace, "may_start", lambda name: True)
+        monkeypatch.setattr(idle, "foreground_busy", lambda: True)
+        assert G.schedule_tick() is None
+    asyncio.run(main())
 
 
 # --- the model call ------------------------------------------------------------------------

@@ -25,6 +25,11 @@ The state file sits outside ~/.moe so it can be read while the vault is locked:
 ``~/Library/Application Support/Harbor/Vault/vault.json``. The app writes it; the
 service only reads it. A HARBOR_HOME override (tests, the QA sandbox) is never
 the vault, so none of this applies to it.
+
+On Linux the vault is a gocryptfs folder that Harbor's launcher opens
+(service/linux/vault.py, docs/linux/vault.md), with the same record, states and exit
+statuses. Only where the record is (``support_dir``) and what counts as unlocked
+(``is_unlocked``) differ.
 """
 from __future__ import annotations
 
@@ -40,6 +45,8 @@ import stat
 import sys
 import time
 
+from service import hostplatform
+
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -54,6 +61,10 @@ TURNING_OFF_EXIT = 77
 
 
 def support_dir(user_home: Path | None = None) -> Path:
+    if hostplatform.IS_LINUX:
+        # Not $XDG_DATA_HOME: set in a terminal but not on the desktop (or the other way round),
+        # it would hide the record, and a locked vault would read as "off".
+        return (user_home or Path.home()) / ".local" / "share" / "harbor" / "vault"
     return (user_home or Path.home()) / "Library" / "Application Support" / "Harbor" / "Vault"
 
 
@@ -98,6 +109,10 @@ def is_unlocked(state: dict, user_home: Path | None = None) -> bool:
     home = (user_home or Path.home()) / ".moe"
     if state.get("state") != "active" or Path(state["mountpoint"]) != home:
         return False
+    if hostplatform.IS_LINUX:
+        # Any mount will do for ismount. Here the kernel's own table must name our vault.
+        from service.linux.vault import is_open
+        return is_open(home, support_dir(user_home) / "cipher")
     try:
         return os.path.ismount(home) and (home / MARKER).is_file()
     except OSError:

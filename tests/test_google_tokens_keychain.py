@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -504,6 +505,35 @@ def test_no_matching_item_means_no_token_rather_than_a_stale_one(keychain):
         G.TOKEN_STORE_KEY: G.KEYCHAIN, G.TOKEN_FINGERPRINT_KEY: T.fingerprint(TOKEN_B)}}})
     assert ANN not in G.connected_accounts(G.load_config())
     assert G.TOKEN_FINGERPRINT_KEY in file_data()["accounts"][ANN]       # the entry stays
+
+
+def test_a_read_that_began_before_asking_again_holds_back_no_later_read(keychain, monkeypatch):
+    """The store opens while a read that began locked is still out: that read's failure is
+    older than the new question, so the next read asks the store again."""
+    started, release = threading.Event(), threading.Event()
+    real = T._read
+
+    def slow_then_refused(email, service=T.SERVICE):
+        if not keychain.deny:
+            return real(email, service)
+        started.set()
+        assert release.wait(5)
+        raise T.Unavailable("locked")
+    monkeypatch.setattr(T, "_read", slow_then_refused)
+    monkeypatch.setattr(T, "_other_services", lambda: ())
+    keychain.items[(T.SERVICE, T.account_name(ANN))] = TOKEN_A
+    keychain.deny = True
+    out = threading.Thread(target=T.read, args=(ANN,))
+    out.start()
+    assert started.wait(5)
+    keychain.deny = False                      # the store opens
+    T.forget_failures()                        # and Harbor asks again
+    release.set()                              # the read from before ends refused, after that
+    out.join(5)
+    assert not T.read_failed(ANN) and T.read(ANN) == TOKEN_A
+    keychain.deny = True                       # one that began after it still holds
+    T.forget_cache()
+    assert T.read(ANN) is None and T.read_failed(ANN)
 
 
 def test_the_fingerprint_is_not_the_token_and_both_apps_compute_it_alike():

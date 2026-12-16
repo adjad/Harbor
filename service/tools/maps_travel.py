@@ -250,6 +250,9 @@ async def route_to_arrive(destination: str, arrive_by: str, timezone: str = "",
             raise ValueError("arrival planning supports only the next seven days")
     except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError) as exc:
         return f"(ask the user to clarify the arrival date/time: {exc})"
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return await _leave_by(origin, destination, zone, now, deadline, buffer_minutes)
     if _arrival_provider is _UNWIRED_ARRIVAL_PROVIDER:
         # No native ETA provider is connected in this build; say so up front
         # instead of calling a stub that can only fail.
@@ -448,6 +451,33 @@ async def find_place(what: str, near: str, radius_km: float = 3.0) -> str:
             + f"\n({OSM_ATTRIBUTION})")
 
 
+async def _leave_by(origin: str, destination: str, zone: ZoneInfo, now: datetime,
+                    deadline: datetime, buffer_minutes: int) -> str:
+    """route_to_arrive on Linux, which has no traffic forecast: the deadline less travel_time's
+    drive, and the answer says what that leaves out."""
+    if not origin:
+        return "(ask the user for the starting address; Harbor doesn't know the current location)"
+    found = await _drive(origin, destination)
+    if isinstance(found, str):
+        return found
+    start, end, _distance, seconds = found
+    try:
+        if not 0 < _arrival_number(seconds) <= 2 * 24 * 3600:
+            raise ValueError
+    except ValueError:
+        return "(the mapping service gave no usable drive time, so no departure time was worked out)"
+    leave = deadline - timedelta(minutes=buffer_minutes, seconds=seconds)
+    leave = leave.replace(second=0, microsecond=0)           # never later than worked out
+    fmt = lambda value: value.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+    drive = f"{_mins(seconds)} drive with no traffic"
+    if leave < now:
+        return (f"{_place_label(start)} to {_place_label(end)}: too late to arrive by {fmt(deadline)} with a "
+                f"{buffer_minutes} min buffer. It is a {drive}. {OSM_ATTRIBUTION}.")
+    return (f"{_place_label(start)} to {_place_label(end)}: leave by {fmt(leave)} at the latest to arrive by "
+            f"{fmt(deadline)}, with a {buffer_minutes} min buffer. That is a {drive}; traffic is not "
+            f"included, so leave earlier at busy times. {OSM_ATTRIBUTION}.")
+
+
 @register(
     "travel_time",
     "How far and how long it takes to DRIVE from one place to another. NOTE: "
@@ -479,13 +509,21 @@ async def travel_time(origin: str, destination: str) -> str:
     # conditions), and worse than not offering the feature.
     #
     # Apple Maps does route all modes properly; the user can open it for those.
-    mode = "driving"
-    profile = "car"
-
     if _arrival_identity(origin or "") in _AMBIGUOUS_PLACES:
         return "(ask the user for the actual starting address; do not guess home or the current location)"
     if _arrival_identity(destination or "") in _AMBIGUOUS_PLACES:
         return "(ask the user for the actual destination address; do not guess home, work or the office)"
+    found = await _drive(origin, destination)
+    if isinstance(found, str):
+        return found
+    aname, bname, dist, dur = found
+    return (f"{_place_label(aname)} to {_place_label(bname)} by car: "
+            f"{_mins(dur)}, {_km(dist)} "
+            f"(free-flow estimate — live traffic not included). {OSM_ATTRIBUTION}.")
+
+
+async def _drive(origin: str, destination: str) -> tuple[str, str, float, float] | str:
+    """(start, end, metres, seconds) of the drive with no traffic, or why there is none."""
     a = await _geocode(origin)
     if isinstance(a, str):
         return a
@@ -494,19 +532,16 @@ async def travel_time(origin: str, destination: str) -> str:
         return b
     (alat, alon, aname), (blat, blon, bname) = a, b
 
-    url = (f"https://router.project-osrm.org/route/v1/{profile}/"
+    url = (f"https://router.project-osrm.org/route/v1/car/"
            f"{alon},{alat};{blon},{blat}")
     data = await _get(url, params={"overview": "false"})
     if isinstance(data, str):
         return data
     routes = data.get("routes") if isinstance(data, dict) else None
     if not routes:
-        return (f"No {mode} route found between {_place_label(aname)} and "
+        return (f"No driving route found between {_place_label(aname)} and "
                 f"{_place_label(bname)}.")
     route = routes[0]
-    dist, dur = route.get("distance", 0), route.get("duration", 0)
-    return (f"{_place_label(aname)} to {_place_label(bname)} by car: "
-            f"{_mins(dur)}, {_km(dist)} "
-            f"(free-flow estimate — live traffic not included). {OSM_ATTRIBUTION}.")
+    return aname, bname, route.get("distance", 0), route.get("duration", 0)
 
 

@@ -31,6 +31,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from service import hostplatform
 from service.tools.builtin import _tcc_message, _wrong_account_path
 from service.tools.registry import register
 
@@ -77,19 +78,19 @@ def _name_rank(path: str, query: str) -> int:
     return 4 if len(words) > 1 and all(w in name for w in words) else 5
 
 
-def _place_rank(path: str, home: str) -> int:
-    if any(path.startswith(f"{home}/{place}/") for place in _USER_PLACES):
+def _place_rank(path: str, home: str, places: tuple[str, ...] = _USER_PLACES) -> int:
+    if any(path.startswith(f"{home}/{place}/") for place in places):
         return 0
     return 1 if path.startswith(home + "/") else 2
 
 
-def rank_hits(hits: list[str], query: str) -> list[str]:
+def rank_hits(hits: list[str], query: str, places: tuple[str, ...] = _USER_PLACES) -> list[str]:
     """Spotlight's hits, best first (2026-10-29 Ask eval: they came in mdfind's
     own order, so a stray match buried the file meant). By how well the name
     matches, then the user's own folders, then the most recently modified,
     then the shallowest path."""
     home = str(Path.home())
-    keyed = sorted(hits, key=lambda h: (_name_rank(h, query), _place_rank(h, home), h.count("/")))
+    keyed = sorted(hits, key=lambda h: (_name_rank(h, query), _place_rank(h, home, places), h.count("/")))
 
     def modified(path: str) -> float:
         try:
@@ -98,7 +99,7 @@ def rank_hits(hits: list[str], query: str) -> list[str]:
             return 0.0
 
     head = keyed[:_DATED_HITS]
-    head.sort(key=lambda h: (_name_rank(h, query), _place_rank(h, home), -modified(h), h.count("/")))
+    head.sort(key=lambda h: (_name_rank(h, query), _place_rank(h, home, places), -modified(h), h.count("/")))
     return head + keyed[_DATED_HITS:]
 
 
@@ -112,7 +113,7 @@ def _mdfind_literal(text: str) -> str:
     return text.replace("\\", "").replace('"', '\\"')
 
 
-def _fmt(paths: list[str], *, total: int) -> str:
+def _fmt(paths: list[str], *, total: int, source: str = "Spotlight") -> str:
     home = str(Path.home())
     lines = []
     for p in paths:
@@ -137,7 +138,7 @@ def _fmt(paths: list[str], *, total: int) -> str:
     out = "\n".join(lines)
     if total > len(paths):
         # The real count, so "how many …" isn't answered with the cap.
-        out += (f"\n\n(+{total - len(paths)} more: Spotlight found {total} matches and these are "
+        out += (f"\n\n(+{total - len(paths)} more: {source} found {total} matches and these are "
                 f"the best {len(paths)}, closest name match first, then your own folders, then newest. "
                 f"Narrow with `folder`, `kind` or a more specific query if none of these are right.)")
     return out
@@ -338,6 +339,9 @@ def move_preview_text(token: str) -> str:
 def organize_files(pattern: str, folder: str, destination: str,
                    confirm: bool = False, preview_token: str = "", group_by: str = "",
                    exclude_extensions: str = "", min_age_hours: float = 0) -> str:
+    if hostplatform.IS_LINUX:
+        from service.linux.desktop.folders import localized
+        folder, destination = localized(folder), localized(destination)
     for path_arg in (folder, destination):
         if (msg := _wrong_account_path(path_arg)):
             return msg

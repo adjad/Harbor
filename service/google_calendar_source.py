@@ -29,6 +29,10 @@ Rules:
   discarded (gmail_source.bound_account fencing), so an erase stays erased.
 - Fetched every CALENDAR_EVERY seconds from gmail_source.run(), and right after
   a new sign-in (gmail_source._after_connect).
+- On Linux none of the storing above happens here. service/providers/calendar/google.py reads
+  (and changes) Google Calendar with this module's request and parsing code, the calendar hub
+  stores every account's events in one set, and the refresh functions here only ask the hub to
+  read again. Erasing an account still deletes its rows here.
 """
 from __future__ import annotations
 
@@ -42,6 +46,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from service import gmail_source as G
+from service import hostplatform
 
 API = "https://www.googleapis.com/calendar/v3"
 CALENDAR_EVERY = 300
@@ -78,6 +83,10 @@ def account_status(account: str) -> dict:
 
 def record_error(account: str, reason: str) -> None:
     _status.setdefault(account.lower(), {})["error"] = reason
+
+
+def record_read(account: str, events: int) -> None:
+    _status.setdefault(account.lower(), {}).update(last_sync=time.time(), error="", events=events)
 
 
 # --- parsing ------------------------------------------------------------------
@@ -179,6 +188,14 @@ class CalendarScopeLost(G.GmailError):
     """Google says this token may no longer read Calendar."""
 
 
+class CalendarSignInRejected(G.GmailError):
+    """Google refused a token it had just issued."""
+
+
+class CalendarNotFound(G.GmailError):
+    """Google has no such calendar or event (any more)."""
+
+
 def _scope_lost(response: httpx.Response) -> bool:
     try:
         body = response.json()
@@ -227,7 +244,8 @@ async def _get(http: httpx.AsyncClient, account: str, path: str, params: dict) -
         if response.status_code == 403 and _scope_lost(response):
             raise CalendarScopeLost(_api_error(response))
         if response.status_code != 200:
-            raise G.GmailError(_api_error(response))
+            raise {401: CalendarSignInRejected, 404: CalendarNotFound, 410: CalendarNotFound}.get(
+                response.status_code, G.GmailError)(_api_error(response))
         return response.json()
     raise G.GmailError("Google Calendar sign-in could not be refreshed")
 
@@ -235,6 +253,44 @@ async def _get(http: httpx.AsyncClient, account: str, path: str, params: dict) -
 # An all-day event and a timed one can be listed a little out of start order, so a capped read
 # only claims to cover what starts this long before the last event it reached.
 COVERAGE_MARGIN_S = 86400.0
+
+
+async def list_calendars(http: httpx.AsyncClient, account: str) -> list[dict]:
+    """The calendars Harbor reads: the primary one first, then the others the account has selected."""
+    listing = await _get(http, account, "users/me/calendarList",
+                         {"minAccessRole": "reader", "maxResults": "250"})
+    calendars = [c for c in listing.get("items") or [] if isinstance(c, dict) and c.get("id")
+                 and not c.get("hidden") and not c.get("deleted") and (c.get("primary") or c.get("selected"))]
+    calendars.sort(key=lambda c: not c.get("primary"))
+    return calendars
+
+
+def calendar_name(calendar: dict) -> str:
+    return calendar.get("summaryOverride") or calendar.get("summary") or ""
+
+
+async def list_events(http: httpx.AsyncClient, account: str, calendar_id: str,
+                      lo: float, hi: float, cap: int | None = None) -> tuple[list, bool]:
+    """(events overlapping [lo, hi) in start order, whether the read stopped at the cap with
+    more left). Repeating events come as their single occurrences."""
+    events: list = []
+    page = ""
+    while len(events) < (cap or MAX_EVENTS_PER_CALENDAR):
+        params = {"timeMin": _rfc3339(lo), "timeMax": _rfc3339(hi), "singleEvents": "true",
+                  "orderBy": "startTime", "maxResults": "250", "showDeleted": "false"}
+        if page:
+            params["pageToken"] = page
+        data = await _get(http, account, f"calendars/{_quote(calendar_id)}/events", params)
+        events += data.get("items") or []
+        page = data.get("nextPageToken") or ""
+        if not page:
+            break
+    return events, bool(page)
+
+
+def same_meeting_key(item: dict) -> tuple:
+    """Equal for the same meeting on two of one account's calendars, which is one event."""
+    return (item["ical_uid"] or item["source_id"], round(item["when_ts"]))
 
 
 async def fetch_account(http: httpx.AsyncClient, account: str, now: float | None = None,
@@ -246,40 +302,23 @@ async def fetch_account(http: httpx.AsyncClient, account: str, now: float | None
     ``coverage["until"]`` is the start time before which this read saw everything (the earliest
     such point of any capped calendar); it is left unset when every calendar was read to the end."""
     lo, hi = window(now)
-    listing = await _get(http, account, "users/me/calendarList",
-                         {"minAccessRole": "reader", "maxResults": "250"})
-    calendars = [c for c in listing.get("items") or [] if isinstance(c, dict) and c.get("id")
-                 and not c.get("hidden") and not c.get("deleted") and (c.get("primary") or c.get("selected"))]
-    calendars.sort(key=lambda c: not c.get("primary"))
     items: list[dict] = []
     seen: set[tuple] = set()
-    for calendar in calendars[:MAX_CALENDARS]:
-        name = calendar.get("summaryOverride") or calendar.get("summary") or ""
-        page, count = "", 0
+    for calendar in (await list_calendars(http, account))[:MAX_CALENDARS]:
+        events, capped = await list_events(http, account, calendar["id"], lo, hi)
         reached = lo
-        while count < MAX_EVENTS_PER_CALENDAR:
-            params = {"timeMin": _rfc3339(lo), "timeMax": _rfc3339(hi), "singleEvents": "true",
-                      "orderBy": "startTime", "maxResults": "250", "showDeleted": "false"}
-            if page:
-                params["pageToken"] = page
-            data = await _get(http, account, f"calendars/{_quote(calendar['id'])}/events", params)
-            for event in data.get("items") or []:
-                count += 1
-                item = event_item(event, account, name,
-                                  holiday_calendar=is_holiday_calendar_id(calendar["id"]))
-                if item is None:
-                    continue
-                reached = max(reached, float(item["when_ts"]))
-                # The same meeting on two of this account's calendars is one event.
-                key = (item["ical_uid"] or item["source_id"], round(item["when_ts"]))
-                if key in seen:
-                    continue
-                seen.add(key)
-                items.append(item)
-            page = data.get("nextPageToken") or ""
-            if not page:
-                break
-        if page and coverage is not None:
+        for event in events:
+            item = event_item(event, account, calendar_name(calendar),
+                              holiday_calendar=is_holiday_calendar_id(calendar["id"]))
+            if item is None:
+                continue
+            reached = max(reached, float(item["when_ts"]))
+            key = same_meeting_key(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(item)
+        if capped and coverage is not None:
             until = max(lo, reached - COVERAGE_MARGIN_S)
             coverage["until"] = min(until, coverage.get("until", until))
     return items
@@ -292,11 +331,16 @@ def _quote(value: str) -> str:
 
 async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport | None = None,
                           now: float | None = None) -> int:
-    """Fetch one account's week and replace its Google rows. Returns the count."""
+    """Fetch one account's week and replace its Google rows. Returns the count.
+    On Linux: ask the calendar hub to read soon, and return the last count."""
     account = account.strip().lower()
     if not G.has_calendar(account):
         _erase_quietly(account, only_if_present=True)
         return 0
+    if hostplatform.IS_LINUX:
+        _status.setdefault(account, {})["attempted"] = time.time()
+        _read_again_soon()
+        return account_status(account)["calendar_events"]
     lock = _locks.setdefault(account, asyncio.Lock())
     async with lock:
         state = _status.setdefault(account, {})
@@ -337,6 +381,21 @@ def _erase_quietly(account: str, *, only_if_present: bool = False) -> None:
         (erase_if_present if only_if_present else erase)(account)
     except RuntimeError as exc:
         print(f"[google_calendar] background erase incomplete: {exc}", flush=True)
+
+
+def _read_again_soon() -> None:
+    """Linux: the calendar hub reads every account and stores what it read."""
+    try:
+        from service.providers.calendar import hub
+        hub.refresh_soon()
+    except Exception as exc:  # noqa: BLE001 — the hub reads again on its own schedule
+        print(f"[google_calendar] could not ask for a new read: {type(exc).__name__}", flush=True)
+
+
+def _forget_provider(account: str) -> bool:
+    """Linux: drop what the provider holds in memory for this account."""
+    from service.providers.calendar import google
+    return google.forget(account)
 
 
 async def refresh_due(accounts: dict[str, dict], now: float | None = None) -> None:
@@ -473,12 +532,17 @@ def stored_items(store=None, accounts: set[str] | None = None) -> list[dict]:
                       "organizer_is_user": None if flag is None else bool(flag),
                       "calendar_writable": False, "confidence": 1.0})
     if items:
-        try:     # Google data read: sets "Learn from my use"'s Google latch (service/inference/use_log.py)
-            from service.inference import use_log
-            use_log.note_google_read()
-        except Exception:  # noqa: BLE001 - provenance never breaks a read
-            pass
+        note_read()
     return items
+
+
+def note_read() -> None:
+    """Google data read: sets "Learn from my use"'s Google latch (service/inference/use_log.py)."""
+    try:
+        from service.inference import use_log
+        use_log.note_google_read()
+    except Exception:  # noqa: BLE001 - provenance never breaks a read
+        pass
 
 
 def has_stored_rows(store=None) -> bool:
@@ -501,7 +565,11 @@ def merge_native_items(items: list[dict], store=None) -> list[dict]:
     so when the usual merge fails (the connected-account list, say) every stored
     Google row rides along unfiltered until the next good merge. Only when the
     stored rows themselves cannot be read does this raise, so that sync is not
-    applied and nothing is deleted."""
+    applied and nothing is deleted.
+
+    On Linux the items already hold the Google rows, so they come back as they are."""
+    if hostplatform.IS_LINUX:
+        return items
     native = [it for it in items if not str(it.get("source_id") or "").startswith(PREFIX)]
     from service.assistant import harbor_events
     try:
@@ -543,9 +611,13 @@ def erase_if_present(account: str, store=None) -> int:
     account = account.strip().lower()
     store = store or _store()
     with store.transaction(write=False) as db:
-        if not _account_row_ids(db, account):
-            return 0
-    return erase(account, store)
+        present = bool(_account_row_ids(db, account))
+    if present:
+        return erase(account, store)
+    # The hub may hold events it has not stored, or is reading them now.
+    if hostplatform.IS_LINUX and _forget_provider(account):
+        _read_again_soon()
+    return 0
 
 
 def erase(account: str, store=None) -> int:
@@ -556,11 +628,51 @@ def erase(account: str, store=None) -> int:
     events whose JSON payload has `commitment_id` among those rows or a
     `source_id` under the account's gcal: prefix."""
     account = account.strip().lower()
+    if not hostplatform.IS_LINUX:
+        return _erase_stored(account, store)
+    _forget_provider(account)
+    try:
+        return _erase_stored(account, store)
+    finally:
+        _read_again_soon()
+
+
+def _erase_stored(account: str, store=None) -> int:
     _status.pop(account, None)
-    store = store or _store()
-    prefix = _prefix(account)
+    count = _erase_rows(store or _store(), _prefix(account), lambda db: _account_row_ids(db, account))
+    try:
+        from service.assistant.behavior_runtime import erase_google_calendar_account
+        erase_google_calendar_account(account)
+    except Exception as exc:  # noqa: BLE001 — reported by gmail_source.erase_account_data
+        raise RuntimeError(f"behavior history purge failed: {type(exc).__name__}") from exc
+    return count
+
+
+def drop_rows(account: str) -> int:
+    """Linux: delete the stored events of an account Harbor may no longer read, if any."""
+    account = account.strip().lower()
+    store = _store()
+    with store.transaction(write=False) as db:
+        present = bool(_account_row_ids(db, account))
+    return _erase_stored(account, store) if present else 0
+
+
+def erase_prefix(prefix: str, store=None) -> int:
+    """Linux: delete everything stored from one other calendar account (its source ids
+    start with `prefix`), and what was learned from it."""
+    def ids(db) -> list[str]:
+        return [r["id"] for r in db.execute(
+            "SELECT id FROM commitments WHERE source='calendar' AND substr(source_id,1,?)=?",
+            (len(prefix), prefix))]
+    count = _erase_rows(store or _store(), prefix, ids)
+    from service.assistant.behavior_runtime import erase_calendar_rows
+    erase_calendar_rows(prefix)
+    return count
+
+
+def _erase_rows(store, prefix: str, find) -> int:
     with store.transaction() as db:
-        ids = _account_row_ids(db, account)
+        ids = find(db)
         _delete_rows(db, ids)
         for rid in ids:
             db.execute("DELETE FROM assistant_schedule_versions WHERE commitment_id=?", (rid,))
@@ -582,9 +694,4 @@ def erase(account: str, store=None) -> int:
             cid, sid = payload.get("commitment_id"), payload.get("source_id")
             if (isinstance(cid, str) and cid in erased_ids) or (isinstance(sid, str) and sid.startswith(prefix)):
                 db.execute("DELETE FROM assistant_events WHERE id=?", (row["id"],))
-    try:
-        from service.assistant.behavior_runtime import erase_google_calendar_account
-        erase_google_calendar_account(account)
-    except Exception as exc:  # noqa: BLE001 — reported by gmail_source.erase_account_data
-        raise RuntimeError(f"behavior history purge failed: {type(exc).__name__}") from exc
     return len(ids)

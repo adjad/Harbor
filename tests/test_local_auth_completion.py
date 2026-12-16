@@ -454,6 +454,15 @@ def test_repair_export_contract_fails_closed(world, invalid):
     assert prep.key == OLD and prep.marker.exists() and adapter.restarts == 0
 
 
+def _runtime_folders(root):
+    """Give the runtime tree's folders 0755 whatever the umask. runtime_manifest refuses
+    a group- or world-writable entry, and mkdir follows the umask: a desktop Ubuntu login's
+    umask 002 made these 0775, so the fixture failed there and not on CI (umask 022)."""
+    for path in [root, *root.rglob('*')]:
+        if path.is_dir():
+            path.chmod(0o755)
+
+
 @pytest.fixture
 def managed(world, tmp_path, monkeypatch):
     import hashlib
@@ -467,6 +476,7 @@ def managed(world, tmp_path, monkeypatch):
     interpreter.chmod(0o700)
     executable.write_text('#!' + str(interpreter) + ' -I\nfrom omlx.cli import main\nmain()\n')
     executable.chmod(0o700)
+    _runtime_folders(executable.parent.parent)
     plist = tmp_path / 'Library/LaunchAgents/com.harbor.omlx.plist'
     plist.parent.mkdir(parents=True)
     plist.write_bytes(plistlib.dumps({'Label': 'com.harbor.omlx', 'ProgramArguments':
@@ -522,8 +532,23 @@ def test_complete_runtime_manifest_refuses_loaded_code_mutation(managed, relativ
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'changed interpreter, package, or shim')
     path.chmod(0o700)
+    _runtime_folders(executable.parent.parent)
     with pytest.raises(auth.AuthRefused, match='runtime_(tree_changed|import_closure_unqualified)'):
         adapter.binding()
+
+
+@pytest.mark.parametrize('umask', [0o022, 0o002])
+def test_the_runtime_tree_qualifies_whatever_the_umask(request, umask):
+    """Issue 167: under a desktop login's umask 002 the fixture's tree was refused as
+    runtime_tree_unqualified. The umask is set only while the fixture builds the tree."""
+    previous = os.umask(umask)
+    try:
+        create, _, executable = request.getfixturevalue('managed')
+    finally:
+        os.umask(previous)
+    assert create().binding() == 1234
+    for path in [executable.parent.parent, *executable.parent.parent.rglob('*')]:
+        assert not path.stat().st_mode & 0o022
 
 
 def test_managed_supervision_exact_synthetic_contract(managed):

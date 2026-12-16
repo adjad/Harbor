@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.harbor.assistant</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Harbor</name>
+  <summary>A private assistant that runs on this computer</summary>
+  <description>
+    <p>Harbor answers questions, plans your day and works through your mail, calendar and files with a model that runs on your own computer.</p>
+    <ul>
+      <li>Ask a question, or ask Harbor to do something for you on this computer.</li>
+      <li>Start the day with a short brief of what needs you.</li>
+      <li>Keep your data here: the model, your history and your settings stay on this computer unless you choose a cloud model.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.harbor.assistant.desktop</launchable>
+  <icon type="stock">com.harbor.assistant</icon>
+  <developer id="com.harbor"><name>Harbor</name></developer>
+  <url type="homepage">https://github.com/adjad/Harbor</url>
+  <url type="bugtracker">https://github.com/adjad/Harbor/issues</url>
+  <categories><category>Utility</category><category>Office</category></categories>
+  <content_rating type="oars-1.1"/>
+  <requires><display_length compare="ge">360</display_length></requires>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

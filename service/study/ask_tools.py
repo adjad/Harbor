@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from service import hostplatform
 from service.tools import untrusted
 from service.tools.registry import not_done, register
 
@@ -110,9 +111,12 @@ def format_hits(hits: list[dict], query: str) -> str:
     return "\n".join(out)
 
 
+_HERE = "this computer" if hostplatform.IS_LINUX else "this Mac"
+
+
 @register(
     "study_slides",
-    "Search the student's lecture slides on this Mac. Returns deck, page, points and figure. Read-only.",
+    f"Search the student's lecture slides on {_HERE}. Returns deck, page, points and figure. Read-only.",
     {"type": "object", "properties": {
         "query": {"type": "string", "description": "topic, term or lecture, e.g. pointers or Lecture 7"},
         "course": {"type": "string", "description": "optional course code or name"},
@@ -140,7 +144,7 @@ async def study_slides(query: str, course: str = "") -> str:
         else:
             every = await asyncio.to_thread(lambda: list(store.courses() or []))
             return (f"No course matches “{_line(course, 60)}”."
-                    + (f" Courses on this Mac: {_course_list(every)}." if every else "")
+                    + (f" Courses on {_HERE}: {_course_list(every)}." if every else "")
                     + " Nothing was searched; ask which course, or search without a course.")
     hits = await asyncio.to_thread(_search, store, query, (picked or {}).get("id"), SEARCH_LIMIT)
     if not hits:
@@ -219,7 +223,7 @@ async def study_make(kind: str, pages: list | None = None, query: str = "", coun
         course_id = course_id or row.get("course_id")
     state = await connector.status_async()
     if not state.get("ready"):
-        return not_done(connector.MESSAGES["missing"] + " Set up Study in the Study tab. Nothing was made.")
+        return not_done(connector.why_not_ready() + " Nothing was made.")
     courses = {c.get("id"): c for c in (await asyncio.to_thread(store.courses) or [])}
     course = courses.get(course_id) if course_id else None
     try:

@@ -27,6 +27,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from service import hostplatform
 from service.tools.registry import register
 
 _TIMEOUT = 20
@@ -269,6 +270,9 @@ _SETTING_ALIASES = {"dnd": "do_not_disturb", "focus": "do_not_disturb",
 def setting_key(setting: str) -> str:
     """Canonical _SETTINGS key for a spoken setting name (also the grant scope)."""
     key = (setting or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if hostplatform.IS_LINUX:            # there is no VoiceOver: the setting is screen_reader
+        return {"voiceover": "screen_reader", "screen_reader": "screen_reader",
+                "orca": "screen_reader"}.get(key) or _SETTING_ALIASES.get(key, key)
     return _SETTING_ALIASES.get(key, key)
 
 

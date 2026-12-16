@@ -47,8 +47,11 @@ from __future__ import annotations
 import hmac
 
 from starlette.datastructures import Headers
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketClose
+
+from service.hostplatform import say
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
@@ -78,7 +81,7 @@ def browser_request_problem(method: str, headers: Headers) -> str | None:
     hosts = headers.getlist("host")
     name = _host_name(hosts[0]) if len(hosts) == 1 else ""
     if name not in _LOOPBACK_HOSTS and name not in _TEST_HOSTS:
-        return "Harbor only answers web pages served from this Mac's own address"
+        return say("Harbor only answers web pages served from this Mac's own address")
     origins = headers.getlist("origin")
     sites = headers.getlist("sec-fetch-site")
     if not origins and not any(key.startswith("sec-fetch-") for key in headers.keys()):
@@ -225,7 +228,23 @@ class AppKeyGuard:
                 else:
                     await WebSocketClose(code=1008)(scope, receive, send)
                 return
+            if kind == "http" and scope.get("path") == "/agent":
+                from service.browser.link.turn import opened
+                with opened(_from_the_app(scope, headers)):
+                    await self.app(scope, receive, send)
+                return
         await self.app(scope, receive, send)
+
+
+def _from_the_app(scope, headers: Headers) -> bool:
+    """A request app_key_problem let in on the app's key, over a connection that Harbor's own
+    card opened. The key alone doesn't show that the person asked."""
+    from service.browser.link.turn import available
+    from service.credential_pipe import app_key_state
+    if not (available() and app_key_state()[0] and len(headers.getlist(APP_KEY_HEADER)) == 1):
+        return False
+    from service.harbor_reset import caller_is_shell
+    return caller_is_shell(Request(scope))
 
 
 # The largest body /agent takes. The app sends a clip as at most 8 JPEG frames

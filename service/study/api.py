@@ -13,7 +13,7 @@ import asyncio
 import functools
 import re
 import time
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Request
@@ -272,7 +272,11 @@ def _recognized(parsed) -> bool:
 @router.post("/import", dependencies=[Depends(native_only)])
 @_answer
 async def import_pages(request: Request):
-    body = await _body(request, ImportBody)
+    return await import_body(await _body(request, ImportBody))
+
+
+async def import_body(body: ImportBody) -> dict[str, Any]:
+    """The import itself, also for pages the Linux browser link read (browser/link/canvas.py)."""
     zone = _timezone(body.timezone)
     now = time.time()
     pages = body.pages

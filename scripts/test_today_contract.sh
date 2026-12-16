@@ -24,5 +24,7 @@ swiftc ${swiftc_nested_sandbox_flags[@]+"${swiftc_nested_sandbox_flags[@]}"} -pa
     "$project_root/app/Sources/HarborApp/NotchDay.swift" \
     "$project_root/app/Sources/HarborApp/BriefSummary.swift" \
     "$project_root/tests/TodayPlanChecks.swift" \
+    "$project_root/tests/LinuxVectors.swift" \
     -o "$today_binary"
+cd "$project_root"   # tests/linux/vectors is read from here
 "$today_binary"

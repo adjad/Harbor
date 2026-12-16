@@ -89,6 +89,9 @@ _adopt: set[str] = set()              # found only under the other app's name; c
 # an existing item.
 _verified: set[str] = set()
 _read_failed: dict[str, float] = {}   # address -> monotonic time of its last failed read
+# Counts forget_failures(): a read that began before the latest one (while the store was still
+# locked, say) doesn't hold back the reads that come after it.
+_asked_again = 0
 _move_failed_at: float | None = None
 
 
@@ -104,6 +107,12 @@ def _real_launch(argv: list[str], **kwargs):
     if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARBOR_KEYCHAIN_LEGACY") == "off"
             or os.environ.get("HARBOR_GOOGLE_KEYCHAIN") == "off"):
         raise RealKeychainRefused("google_tokens: a real security process is refused here")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # Linux has no `security`: the keyring or the encrypted file answers the same
+        # command lines with the same exit statuses, in this process (no argv to leak).
+        from service.linux import secrets
+        return secrets.security_command(argv[1:], kwargs.get("input"))
     return subprocess.run(argv, **kwargs)
 
 
@@ -147,6 +156,12 @@ def _read(email: str, service: str = SERVICE) -> str | None:
     if result.returncode or not _SAFE.fullmatch(value):
         raise Unavailable
     return value
+
+
+def _other_services() -> tuple[str, ...]:
+    """The other app's names to look under. None on Linux, where it never ran."""
+    from service import hostplatform
+    return () if hostplatform.IS_LINUX else OTHER_SERVICES
 
 
 # No product name in the salt: both apps must compute the same fingerprint.
@@ -207,20 +222,22 @@ def read(email: str, want: str | None = None) -> str | None:
             failed = _read_failed.get(email)
             if failed is not None and time.monotonic() - failed < READ_HOLD_S:
                 return None
+            began = _asked_again
         found, adopt = None, False
         try:
             mine = _read(email)
             if _current(mine, want):
                 found = mine
             else:
-                for other in OTHER_SERVICES:
+                for other in _other_services():
                     theirs = _read(email, other)
                     if _current(theirs, want):
                         found, adopt = theirs, True
                         break
         except Unavailable:
             with _lock:
-                _read_failed[email] = time.monotonic()
+                if began == _asked_again:
+                    _read_failed[email] = time.monotonic()
             return None
         with _lock:
             _read_failed.pop(email, None)
@@ -362,6 +379,24 @@ def read_failed(email: str) -> bool:
     """The last read of this account's item failed (Keychain unavailable)."""
     with _lock:
         return email.strip().lower() in _read_failed
+
+
+def forget_failures() -> None:
+    """The store was just unlocked, or the person is waiting: the next read asks it,
+    also when a read that began before this one fails after it."""
+    global _asked_again
+    with _lock:
+        _read_failed.clear()
+        _asked_again += 1
+
+
+def forget_item(name: str) -> None:
+    """The item called `name` (account_name) was deleted: drop what was held of it."""
+    with _lock:
+        for email in [held for held in {*_cache, *_verified, *_read_failed} if account_name(held) == name]:
+            _cache.pop(email, None)
+            _verified.discard(email)
+            _read_failed.pop(email, None)
 
 
 def forget_cache() -> None:

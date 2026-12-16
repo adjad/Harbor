@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from service import hostplatform
+from service.linux import wording
 from tests import fake_proc
 from service.config.endpoints import EndpointConfigurationError
 
@@ -443,10 +444,10 @@ def test_the_model_is_told_what_the_linux_build_lacks(monkeypatch):
     from service.router import model_led
     spec = model_led.ToolSpec(name="calculate", description="invented", parameters={}, category="compute")
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
-    assert hostplatform.LINUX_INDEX_NOTE not in model_led.CapabilityCatalog.build([spec]).prompt()
+    assert wording.index_note() not in model_led.CapabilityCatalog.build([spec]).prompt()
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     for compact in (False, True):
-        assert hostplatform.LINUX_INDEX_NOTE in model_led.CapabilityCatalog.build([spec]).prompt(compact=compact)
+        assert wording.index_note() in model_led.CapabilityCatalog.build([spec]).prompt(compact=compact)
 
 
 def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
@@ -456,10 +457,10 @@ def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     for topic in ("", "identity", "privacy", "howto"):
         text = misc_t1.harbor_capabilities(topic=topic)
-        assert text == hostplatform.LINUX_ABOUT
+        assert text == wording.about()
     asked = misc_t1.harbor_capabilities(query="can you send texts and read my email?")
     assert asked.startswith("Mail isn't available in the Linux build yet.")
-    assert "Messages isn't available" in asked and asked.endswith(hostplatform.LINUX_ABOUT)
+    assert "Messages isn't available" in asked and asked.endswith(wording.about())
     from service import model_only
     hint = model_only.harbor_self_hint()
     assert "Linux build" in hint and "Option-Space" not in hint and "notch" not in hint
@@ -467,8 +468,8 @@ def test_questions_about_harbor_get_the_linux_answer(monkeypatch):
     from service.tools import builtin
     denied = builtin._tcc_message(Path("/invented/place"), "reading")
     assert "permission denied" in denied and "macOS" not in denied and "System Settings" not in denied
-    assert "Mac" not in hostplatform.LINUX_ABOUT and "notch" not in hostplatform.LINUX_ABOUT
-    assert "Mac" not in hostplatform.LINUX_NO_SWITCHES and "notch" not in hostplatform.LINUX_NO_SWITCHES
+    assert "Mac" not in wording.about() and "notch" not in wording.about()
+    assert "Mac" not in wording.NO_SWITCHES and "notch" not in wording.NO_SWITCHES
     assert "Linux build" in asyncio.run(misc_t1.harbor_status(topic="sync"))
 
 
@@ -520,8 +521,8 @@ def test_linux_ability_sentences_match_whole_words(monkeypatch, query, tools):
     from service.tools import misc_t1
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     text = misc_t1.harbor_capabilities(query=query)
-    assert text.endswith(hostplatform.LINUX_ABOUT)
-    said = [line for line in text[:-len(hostplatform.LINUX_ABOUT)].split("\n\n") if line]
+    assert text.endswith(wording.about())
+    said = [line for line in text[:-len(wording.about())].split("\n\n") if line]
     assert said == list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[t] for t in tools))
 
 
@@ -536,7 +537,7 @@ def test_mac_only_reason_is_empty_on_macos(as_macos):
     assert all(hostplatform.mac_only_reason(name) == "" for name in hostplatform.MAC_ONLY_TOOLS)
 
 
-def test_skill_tools_are_not_offered_on_linux(monkeypatch):
+def test_skill_tools_are_not_offered_on_linux_without_a_sandbox(monkeypatch):
     from pathlib import Path
     import service.skills as skills
     from service.skills import tools as skill_tools
@@ -548,33 +549,12 @@ def test_skill_tools_are_not_offered_on_linux(monkeypatch):
         monkeypatch.setattr(hostplatform, "IS_LINUX", False)
         assert skill_tools.register_skill_tools({"fixture-linux": skill}) == ["fixture_linux_tool"]
         monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+        monkeypatch.setattr("service.linux.sandbox.known", lambda: ("missing", None))
         assert skill_tools.register_skill_tools({"fixture-linux": skill}) == []
         assert "fixture_linux_tool" not in REGISTRY
     finally:
         monkeypatch.setattr(hostplatform, "IS_LINUX", False)
         skill_tools.register_skill_tools({})
-
-
-def test_sandboxes_refuse_on_linux(as_linux):
-    from service import documents
-    from service.safety import shell_sandbox
-    from service.skills import sandbox
-    with pytest.raises(shell_sandbox.GuardUnavailable):
-        shell_sandbox.contain(["/bin/sh", "-c", "true"])
-    assert "Linux" in sandbox.refusal()
-    with pytest.raises(ValueError, match="Linux"):
-        documents._contained(["python3"], None)
-
-
-def test_run_shell_reports_the_refusal_on_linux(as_linux, monkeypatch):
-    from types import SimpleNamespace
-    from service.safety import policy
-    from service.tools import builtin
-    monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
-        tier=policy.Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
-    ran = []
-    monkeypatch.setattr(builtin.subprocess, "run", lambda *a, **k: ran.append(a))
-    assert "Linux" in str(builtin.run_shell("echo hi")) and ran == []
 
 
 def test_linux_hardware_reads_proc(tmp_path):

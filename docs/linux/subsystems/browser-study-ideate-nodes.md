@@ -234,14 +234,21 @@ Roots (honour `$XDG_CONFIG_HOME` and `$CHROME_CONFIG_HOME`):
   `moz_historyvisits`, `visit_date` in microseconds since 1970. Firefox 147 puts new profiles under
   `~/.config/mozilla/firefox` but the old folder wins if it exists, so scan both and dedupe by
   profile id.
-- Copy the database and its `-wal`, `-shm` and `-journal` files (whichever exist) into a private
-  0700 temporary directory, open the copy read-only, delete it. The Swift reader copies `-journal`
-  and `-wal` through `privateHistoryCopy`. Never open in place; both browsers hold locks. Retry
-  once if the copy is torn.
+- Copy the database and its `-wal` and `-journal` files (whichever exist) into a private 0700
+  folder under Harbor's own cache folder (`~/.moe/cache/browser-history`, not a temporary folder
+  that may be in memory), read the copy, delete it. Copies a crash left behind are removed when
+  the reader starts; in the temporary folder older builds used, only those older than 20 minutes,
+so another Harbor's copy in progress is never removed. One pass, copies and queries included, stops after five minutes. The Swift
+  reader copies `-journal` and `-wal` through `privateHistoryCopy`. Never open in place; both
+  browsers hold locks. Retry once if the copy is torn.
 - Strip query strings and fragments exactly as the Swift reader does.
 
 Browser sync can bring history from other devices into the index. Setup says so. Safari and
-Epiphany are not read.
+Epiphany are not read. Private windows and Guest sessions are left out: the browsers don't write
+them to a history file, and the Guest profile isn't one of the profiles listed. Only Harbor's own
+window may turn the switch on or off. On Linux the results stay on the person's own devices (this
+computer, or their own verified machine on their tailnet) and are never sent to a cloud model,
+under any setting, Cloud "Everything" included.
 
 ### Study: school page capture
 

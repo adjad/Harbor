@@ -29,6 +29,8 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
+from .inference_errors import THIS_COMPUTER
+
 CHARS_PER_TOKEN = 3.5
 # Prompt tokens a picture costs in Gemma-Wisp's vision tower, and its fixed time.
 IMAGE_TOKENS = 280
@@ -52,7 +54,7 @@ class LocalTooSlow(TimeoutError):
 
 
 BUSY_MESSAGE = "Harbor is busy finishing something else. Try again in a moment."
-TOO_SLOW_MESSAGE = ("That was more than this Mac could finish in time. "
+TOO_SLOW_MESSAGE = (f"That was more than this {THIS_COMPUTER} could finish in time. "
                     "Try a shorter or smaller request.")
 
 
@@ -99,6 +101,9 @@ _CLASSES: dict[str, PerfClass] = {
 # Unknown chip: budgets as long as the slowest supported Mac's, features kept.
 _FALLBACK = PerfClass("unknown", 280, 22, known=False)
 
+# Linux before its first measurement: an older laptop processor.
+_LINUX_UNMEASURED = PerfClass("linux_unmeasured", 60, 6, known=False)
+
 _BRAND_RE = re.compile(r"\bM(\d+)(?:\s+(Pro|Max|Ultra))?\b", re.IGNORECASE)
 
 
@@ -142,11 +147,18 @@ def _brand() -> str:
 
 def perf_class() -> PerfClass:
     """This Mac's class: HARBOR_PERF_CLASS when set, else from the chip name.
-    Read once per process."""
+    Read once per process, except on Linux (the engine's own measurement)."""
     global _class
     forced = os.environ.get("HARBOR_PERF_CLASS", "").strip().lower()
     if forced:
         return _CLASSES.get(forced, _FALLBACK)
+    from service.engine.linux import managed
+    if managed():
+        # Measured on this computer, and different again after the engine changes device.
+        from service.engine.linux.runtime import current
+        speed = current().speed()
+        return (_LINUX_UNMEASURED if speed is None
+                else PerfClass("linux", speed.read_tps, speed.write_tps))
     with _lock:
         if _class is None:
             _class = classify(_brand())
