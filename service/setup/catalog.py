@@ -69,7 +69,10 @@ GEMMA_E4B_MTP = CatalogModel(
         "enable_thinking": True,
         "mtp_enabled": True, "mtp_adaptive_max_depth": 4,
         "max_context_window": 32000,
-        "trust_remote_code": True,
+        # Off, always (user decision, 2026-12-16): a model folder never gets to run its
+        # own Python, and Gemma ships none. Said outright, not left out: seed() keeps keys
+        # a profile doesn't name, so installs seeded with True would have kept it.
+        "trust_remote_code": False,
         # No gpu_power_limit_w here, ever: a model-level cap throttles the
         # whole Mac's GPU on every request, replies included. Harbor caps only
         # background requests, per request (service/inference/power_tier.py).
