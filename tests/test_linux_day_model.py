@@ -649,6 +649,28 @@ def test_the_kept_plan_stands_in_until_this_launch_reads_one(tmp_path: Path):
     assert len(plans) == 5, "A debug read is always published"
 
 
+def test_a_new_marker_alone_does_not_publish_the_plan_again():
+    """`marker` says what the service built the plan from (service/assistant/day_changes.py). It can
+    differ when the plan does not: after a service restart, say. Only a different plan is published."""
+    blocks, reads = ["Invented standup"], []
+
+    def handler(call: Call):
+        reads.append(call)
+        return 200, {**plan_data(query(call.path, "day"), query(call.path, "timezone"), blocks), "marker": f"1.made-up-{len(reads)}."}
+
+    env = Env(handler=handler)
+    env.model.refresh()
+    changes = []
+    env.model.on_change(lambda: changes.append(1))
+    env.t += 10
+    env.model.refresh()
+    assert len(reads) == 2 and not changes, "the same plan with another marker redraws nothing"
+    blocks.append("Invented lab")
+    env.t += 10
+    env.model.refresh()
+    assert len(changes) == 1 and len(env.model.plan.blocks) == 2, "a plan with something new still shows at once"
+
+
 # ---- kept days and the week's prefetch ---------------------------------------------------------------
 
 WEEK = ["2026-10-18", "2026-10-19", "2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24"]
