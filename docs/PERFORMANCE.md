@@ -120,8 +120,12 @@ median).
   - the activity lease every 15 s;
   - the Day every 30 s.
 
-  Together they add under 0.2% of one core on top of the idle service, and each is under
-  2 ms warm, so cutting them would save little. They are the next place to look if idle power ever matters.
+  The first two add under 0.2% of one core on top of the idle service, at under 2 ms each.
+  The Day was the exception once a mailbox had filled up: on 2026-12-16, with real mail and
+  texts, one build took 3.5 to 4 s of processor time, every 30 s while the Mac was in use.
+  The app now first asks `/assistant/today/changed` (`service/assistant/day_changes.py`, about
+  6 ms on an invented 400 emails and 6,000 texts, against 1.3 s for a build) and builds the Day only when
+  something it reads changed, when the notch opens, and at least every 5 minutes.
 - **The remaining ~480 ms of import.** It is mostly FastAPI (76 ms), pypdf (24 ms), and
   the router, model-only and temporal-fact regexes, which compile at import. Those
   regexes serve every Ask turn, so loading them lazily would only move the cost to the

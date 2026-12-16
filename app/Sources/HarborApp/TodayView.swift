@@ -353,17 +353,22 @@ struct StoredBrief: Equatable {
     }
 }
 
-/// How often the app refreshes the day in the background. The service builds
-/// the whole snapshot for every read, so it is read every 30 s only while
-/// someone can see it or is at the keyboard: the notch is open, or there was
-/// input in the last ten minutes. Otherwise every five minutes, which still
-/// keeps the collapsed bar's badge honest. Opening the notch reads at once
+/// How often the app looks at the day in the background: every 30 s while
+/// someone can see it or is at the keyboard (the notch is open, or there was
+/// input in the last ten minutes), otherwise every five minutes, which still
+/// keeps the collapsed bar's badge honest. Building the day takes the service
+/// seconds of work, so a look first asks whether anything it is built from
+/// changed (`/assistant/today/changed`) and reads it again only then, or when
+/// the last read is `fullRead` old. Opening the notch reads at once
 /// (TodayModel.refreshSoon).
 enum DayRefreshPace {
     static let active: Duration = .seconds(30)
     static let away: Duration = .seconds(300)
     /// Seconds without a key press or mouse event after which the person counts as away.
     static let awayAfter: TimeInterval = 600
+    /// Seconds after which the day is read again whatever the service says about
+    /// changes, so anything that question doesn't cover is late by this at most.
+    static let fullRead: TimeInterval = 300
     /// The fewest seconds between the starts of two reads when `refreshSoon`
     /// cuts the wait short, so a burst of changes is one read, not many.
     static let wakeFloor: TimeInterval = 10
@@ -462,6 +467,7 @@ enum TodayPlanFingerprint {
         guard var reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         reply["generated_at"] = nil
         reply["trace_id"] = nil
+        reply["marker"] = nil
         if var workspace = reply["workspace"] as? [String: Any] {
             workspace["generated_at"] = nil
             if var proposed = workspace["proposed_plan"] as? [String: Any] {
@@ -526,7 +532,15 @@ final class TodayModel: ObservableObject {
     private var napping: Task<Void, Error>?
     /// A read was asked for since the current one began.
     private var wakeRequested = false
+    /// That read is to be a whole one, not only a question about changes.
+    private var fullReadRequested = false
+    /// The service's marker for the plan on screen (service/assistant/day_changes.py)
+    /// and when its read began. Nil from the start of a read until it succeeds, so
+    /// a failed or overtaken read is always followed by another.
+    private var builtFrom: (key: DayKey, marker: String, at: Date)?
     private var cycleStartedAt: Date?
+    /// The same for its last whole read, not a question about changes.
+    private var fullReadStartedAt: Date?
     private var lastBriefRead: (key: DayKey, at: Date)?
     private var storedBriefKey: DayKey?
     private var afterBackgroundRefresh: (@MainActor () async -> Void)?
@@ -662,7 +676,6 @@ final class TodayModel: ObservableObject {
         backgroundRefresh = Task { [weak self] in
             while !Task.isCancelled {
                 guard self != nil else { return }
-                self?.wakeRequested = false
                 self?.cycleStartedAt = self?.nowProvider()
                 await self?.refreshBackgroundSnapshot()
                 guard !Task.isCancelled else { break }
@@ -681,31 +694,41 @@ final class TodayModel: ObservableObject {
         backgroundRefresh = nil
         napping = nil
         wakeRequested = false
+        fullReadRequested = false
     }
 
     /// Reads the day again now instead of at the next tick: the notch just
     /// opened, or the service said something changed. With `ifOlderThan`, does
-    /// nothing when a read began more recently than that. A read in flight is
+    /// nothing when a whole read began more recently than that. A read in flight is
     /// never cut short; it only means another follows it. Does nothing until
-    /// the loop has started.
-    func refreshSoon(ifOlderThan age: TimeInterval = 0) {
+    /// the loop has started. With `onlyIfChanged` it first asks the service
+    /// whether anything did; a whole read asked for meanwhile wins.
+    func refreshSoon(ifOlderThan age: TimeInterval = 0, onlyIfChanged: Bool = false) {
         guard backgroundRefresh != nil else { return }
-        if age > 0, let started = cycleStartedAt, nowProvider().timeIntervalSince(started) < age { return }
+        if age > 0, let started = fullReadStartedAt, nowProvider().timeIntervalSince(started) < age { return }
         wakeRequested = true
+        if !onlyIfChanged { fullReadRequested = true }
         napping?.cancel()
     }
 
     /// The wait between two reads: the cadence's, or a few seconds while there
     /// is nothing on screen yet (the service was still starting, or a read
     /// failed) rather than leave Brief empty for the full interval. Ends early
-    /// for `refreshSoon`, though never so early that two reads start closer
-    /// than DayRefreshPace.wakeFloor. Throws when the loop is stopped.
+    /// for `refreshSoon`, though never so early that two reads (or two questions)
+    /// start closer than DayRefreshPace.wakeFloor, and in time for the whole
+    /// read that is due every DayRefreshPace.fullRead, however slow the
+    /// cadence has become. Throws when the loop is stopped.
     private func waitForNextCycle(_ sleep: @escaping (Duration) async throws -> Void) async throws {
         var woken = wakeRequested
         if !woken {
-            woken = try await nap(plan == nil ? .seconds(3) : refreshCadence(), sleep)
+            var wait = plan == nil ? .seconds(3) : refreshCadence()
+            if plan != nil, let built = builtFrom {
+                let due = DayRefreshPace.fullRead - nowProvider().timeIntervalSince(built.at)
+                wait = min(wait, .seconds(max(DayRefreshPace.wakeFloor, due)))
+            }
+            woken = try await nap(wait, sleep)
         }
-        guard woken, let started = cycleStartedAt else { return }
+        guard woken, let started = fullReadRequested ? fullReadStartedAt : cycleStartedAt else { return }
         let owed = DayRefreshPace.wakeFloor - nowProvider().timeIntervalSince(started)
         if owed > 0 { try await sleep(.seconds(owed)) }
     }
@@ -730,7 +753,15 @@ final class TodayModel: ObservableObject {
     private func refreshBackgroundSnapshot() async {
         guard !Task.isCancelled else { return }
         reconcileClock()
-        await refresh()
+        wakeRequested = false
+        if await !nothingNew() {
+            guard !Task.isCancelled else { return }
+            // Whatever asked for a read while the question was out gets this one.
+            wakeRequested = false
+            fullReadRequested = false
+            fullReadStartedAt = nowProvider()
+            await refresh()
+        }
         guard !Task.isCancelled else { return }
         let key = DayKey(day: Self.dayString(now, in: timezone), zone: timezone.identifier)
         let briefDue = lastBriefRead.map {
@@ -744,6 +775,41 @@ final class TodayModel: ObservableObject {
         }
         guard !Task.isCancelled else { return }
         await afterBackgroundRefresh?()
+    }
+
+    private struct ChangedReply: Decodable { let changed: Bool }
+
+    /// Whether the service says the plan on screen would come out the same now.
+    /// Only its plain "no" counts: an older service, an error or a timeout, or
+    /// anything that happened here meanwhile (a change, another day, a read asked
+    /// for) is false, and the day is read.
+    private func nothingNew() async -> Bool {
+        guard !fullReadRequested, !capturePlannerDetails, !busy, refreshing == nil, plan != nil,
+              error.isEmpty, transientFailures == 0, let built = builtFrom, built.key == currentKey,
+              case let age = nowProvider().timeIntervalSince(built.at), age >= 0, age < DayRefreshPace.fullRead
+        else { return false }
+        var components = URLComponents()
+        components.path = "/assistant/today/changed"
+        components.queryItems = [URLQueryItem(name: "day", value: built.key.day),
+                                 URLQueryItem(name: "timezone", value: built.key.zone),
+                                 URLQueryItem(name: "since", value: built.marker)]
+        let ticket = generation
+        let started = nextRead()
+        guard let path = components.string, let data = try? await request(path, accepting: 200..<201),
+              let reply = try? JSONDecoder().decode(ChangedReply.self, from: data), !reply.changed,
+              !Task.isCancelled, !fullReadRequested, !busy, !capturePlannerDetails, ticket == generation,
+              built.key == currentKey, builtFrom?.marker == built.marker, let shown = plan else { return false }
+        lastRefreshed = nowProvider()
+        // As refresh() does for an identical reply: now and then the labels that
+        // count minutes ("IN 20 MIN") are drawn again.
+        if let published = planPublishedAt,
+           !(0..<Self.republishAfter).contains(nowProvider().timeIntervalSince(published)) {
+            plan = shown
+            planPublishedAt = nowProvider()
+        }
+        keep(shown, fingerprint: planFingerprint, for: built.key, started: started)
+        settleSuccess()
+        return true
     }
 
     private static func dayString(_ date: Date, in zone: TimeZone) -> String {
@@ -858,7 +924,8 @@ final class TodayModel: ObservableObject {
         return calendar.dateInterval(of: .day, for: noon)?.end
     }
 
-    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                 accepting: Range<Int> = 200..<300) async throws -> Data {
         guard let url = URL(string: path, relativeTo: HarborClient.baseURL) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -868,7 +935,7 @@ final class TodayModel: ObservableObject {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await transport(req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let http = response as? HTTPURLResponse, accepting.contains(http.statusCode) else {
             let detail = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw NSError(domain: "Today", code: (response as? HTTPURLResponse)?.statusCode ?? 0,
                           userInfo: [NSLocalizedDescriptionKey: detail?["detail"] as? String ?? "Could not update your day. Try again."])
@@ -914,6 +981,8 @@ final class TodayModel: ObservableObject {
         generation += 1
         let ticket = generation
         refreshing = (selected, ticket)
+        builtFrom = nil
+        let began = nowProvider()
         defer { if refreshing?.ticket == ticket { refreshing = nil } }
         var components = URLComponents()
         components.path = "/assistant/today"
@@ -926,7 +995,11 @@ final class TodayModel: ObservableObject {
         do {
             let data = try await request(components.string!)
             var fingerprint: Data?
-            if !capturing { fingerprint = await Self.fingerprintOffMain(data) }
+            var marker: String?
+            if !capturing {
+                fingerprint = await Self.fingerprintOffMain(data)
+                marker = await Self.markerOffMain(data)
+            }
             // Nothing new since the plan on screen (for this day and zone, read by
             // this launch, published a moment ago): keep it, say nothing, redraw nothing.
             if !afterMutation, let fingerprint, fingerprint == planFingerprint, let shown = plan,
@@ -935,6 +1008,7 @@ final class TodayModel: ObservableObject {
                nowProvider().timeIntervalSince(published) < Self.republishAfter {
                 guard ticket == generation, selected == currentKey, !Task.isCancelled else { return }
                 lastRefreshed = nowProvider()
+                builtFrom = marker.map { (selected, $0, began) }
                 keep(shown, fingerprint: fingerprint, for: selected, started: started)
                 settleSuccess()
                 return
@@ -944,6 +1018,7 @@ final class TodayModel: ObservableObject {
             plan = next
             planFingerprint = fingerprint
             planPublishedAt = nowProvider()
+            builtFrom = marker.map { (selected, $0, began) }
             if !capturing { keep(next, fingerprint: fingerprint, for: selected, started: started) }
             // Today's plan is kept for the next launch's first open (never a
             // debug read, which carries the replay, nor another day's).
@@ -1007,6 +1082,15 @@ final class TodayModel: ObservableObject {
     /// reason: it parses the whole reply and writes it out again.
     nonisolated static func fingerprintOffMain(_ data: Data, priority: TaskPriority = .userInitiated) async -> Data? {
         await Task.detached(priority: priority) { TodayPlanFingerprint.of(data) }.value
+    }
+
+    private struct MarkerReply: Decodable { let marker: String? }
+
+    /// What the service says the reply was built from; nil from one that doesn't say.
+    nonisolated static func markerOffMain(_ data: Data) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            (try? JSONDecoder().decode(MarkerReply.self, from: data))?.marker
+        }.value
     }
 
     private func keep(_ plan: TodayPlan, fingerprint: Data?, for key: DayKey, started: Int) {

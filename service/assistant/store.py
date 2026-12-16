@@ -1364,6 +1364,30 @@ class AssistantStore:
                     preferences=json.loads(row["payload"]) if row else default_preferences(day, timezone),
                     revision=row["revision"] if row else 0)
 
+    def day_inputs(self) -> list:
+        """The content of every table the Day reads, for day_changes to compare. When a row
+        was last written or synced is left out (it moves on every sync), and so are the
+        times the planner itself gave out (today_placements)."""
+        reads = (
+            "SELECT id,source,source_id,kind,title,context,organizer,account,when_ts,all_day,due_date,"
+            "location,url,status FROM commitments WHERE status='active' ORDER BY id",
+            "SELECT e.* FROM calendar_event_ends e JOIN commitments c ON c.id=e.commitment_id "
+            "WHERE c.status='active' ORDER BY e.commitment_id",
+            "SELECT i.* FROM calendar_event_invitees i JOIN commitments c ON c.id=i.commitment_id "
+            "WHERE c.status='active' ORDER BY i.commitment_id",
+            "SELECT w.* FROM calendar_event_writable w JOIN commitments c ON c.id=w.commitment_id "
+            "WHERE c.status='active' ORDER BY w.commitment_id",
+            "SELECT id,day,payload FROM today_tasks ORDER BY id",
+            "SELECT day,timezone,payload,revision FROM today_preferences ORDER BY day,timezone",
+            "SELECT source_id,title,context,created_ts FROM assistant_undated_reminders ORDER BY source_id",
+            "SELECT status,total,stored FROM assistant_undated_state",
+            "SELECT source_id,title FROM assistant_stale_reminder_decisions ORDER BY source_id",
+            "SELECT item_id,fingerprint FROM assistant_needs_you_dismissals ORDER BY item_id",
+            "SELECT evidence_id,removed_at FROM assistant_removed_suggestions ORDER BY evidence_id",
+        )
+        with self._lock:
+            return [[tuple(row) for row in self._db.execute(sql)] for sql in reads]
+
     def today_task(self, task_id: str) -> dict | None:
         with self._lock:
             row = self._db.execute("SELECT payload FROM today_tasks WHERE id=?", (task_id,)).fetchone()

@@ -394,6 +394,12 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_mail_memory_keeps_important.py",
     "tests/test_notch_rows_keep_unanswered.py",
     "tests/test_partial_sync_keeps_items.py",
+    # The Day's "has anything changed?" check (service/assistant/day_changes.py), over a private
+    # assistant.db and proactive store, the in-process app and a movable clock; invented data, no
+    # network, model, Keychain or real ~/.moe (the second also writes the platform, study and
+    # Google Tasks files under the scratch HARBOR_HOME and removes them).
+    "tests/test_day_changes.py",
+    "tests/test_day_changes_sources.py",
     "tests/test_proactive_keeps_important_candidates.py",
     "tests/test_triage_keeps_important.py",
     "tests/test_audit_background_resilience.py",

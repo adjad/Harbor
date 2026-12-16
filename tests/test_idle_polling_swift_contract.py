@@ -38,6 +38,9 @@ def test_day_refresh_pace_is_30s_active_and_5min_away():
     assert "static let active: Duration = .seconds(30)" in pace
     assert "static let away: Duration = .seconds(300)" in pace
     assert "static let awayAfter: TimeInterval = 600" in pace
+    # A whole read is due this often whatever the cheap question says.
+    assert "static let fullRead: TimeInterval = 300" in pace
+    assert "static let wakeFloor: TimeInterval = 10" in pace
     # Open notch or recent input is active; anything else is away.
     assert "notchOpen || secondsSinceInput < awayAfter ? active : away" in pace
     # The idle read is a number only: no event tap, no monitor.
@@ -57,7 +60,7 @@ def test_background_loop_asks_a_cadence_and_can_be_woken():
     assert "sleep: @escaping (Duration) async throws -> Void" in start
     assert "plan == nil ? .seconds(3)" in start
     # A wake cancels only the sleeping wait, never the loop or a read in flight.
-    assert "func refreshSoon(ifOlderThan age: TimeInterval = 0)" in start
+    assert "func refreshSoon(ifOlderThan age: TimeInterval = 0, onlyIfChanged: Bool = false)" in start
     assert "napping?.cancel()" in start
     assert "withTaskCancellationHandler" in start
     assert "DayRefreshPace.wakeFloor" in start
@@ -76,16 +79,38 @@ def test_app_wires_cadence_and_wake_triggers_once():
     triggers = region(source, "private func observeDayRefreshTriggers()", "// Monochrome orb glyph")
     # Expanding the notch reads now (unless a read just began) ...
     assert "model.$collapsed" in triggers and "refreshSoon(ifOlderThan: DayRefreshPace.wakeFloor)" in triggers
-    # ... and a "changed" event reads now too, but only while the notch is open: every
+    # ... and a "changed" event looks now too, but only while the notch is open: every
     # source sync posts one (service/main.py, /assistant/sync), so a closed notch must
-    # not let them defeat the slow pace.
+    # not let them defeat the slow pace. It only asks the service whether the Day
+    # changed (a full read is the notch opening's), so the many events cost a
+    # question each, not a rebuild.
     assert ".harborAssistantChanged" in triggers
     assert "!self.model.collapsed" in triggers
+    assert "refreshSoon(onlyIfChanged: true)" in triggers
+    assert triggers.count("refreshSoon(ifOlderThan: DayRefreshPace.wakeFloor)") == 1
     # The third: the notch opening on a Brief that went stale while Harbor was away
     # reads again once the service says it is catching up (return_refresh), so the
     # Brief shows "Updating…" at once. Only on the service's yes, never per event.
     assert "await self.client.noteReturn()" in triggers
     assert triggers.count("refreshSoon(") == 3
+
+
+def test_background_cycle_asks_whether_the_day_changed_before_reading_it():
+    source = swift("TodayView.swift")
+    # One place asks, on the one endpoint, and only a plain "changed: false" skips the read.
+    assert source.count('components.path = "/assistant/today/changed"') == 1
+    for other in SWIFT.glob("*.swift"):
+        if other.name != "TodayView.swift":
+            assert "/assistant/today/changed" not in other.read_text(), other.name
+    snapshot = region(source, "private func refreshBackgroundSnapshot() async {", "private static func dayString")
+    ask = snapshot.index("nothingNew()")
+    full = snapshot.index("await refresh()")
+    assert ask < full, "the question comes before the full read, in the same cycle"
+    # The marker is read from every full read but is not part of what makes a plan new.
+    fingerprint = region(source, "enum TodayPlanFingerprint {", "\n}\n")
+    assert 'reply["marker"] = nil' in fingerprint
+    # Direct reads (the planner opening, a change the person made) are never questions.
+    assert "await nothingNew()" not in region(source, "func refresh(afterMutation: Bool = false) async {", "decodeOffMain")
 
 
 def test_refused_reset_brings_the_day_refresh_back():
