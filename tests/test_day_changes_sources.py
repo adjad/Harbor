@@ -906,16 +906,15 @@ def test_repeated_checks_change_nothing_on_disk_or_in_the_stores(world):
 
 def test_a_check_does_not_revoke_a_notes_snapshot_another_reader_holds(world):
     """notes_tools.raw_notes_snapshot() stores what it returns as the one issued snapshot (a module
-    global); prepare_publication_witness accepts only that very object. A reader that captured a
-    snapshot and is about to prepare its witness loses it when the check runs in between."""
+    global), and prepare_publication_witness accepts only that very object. A reader that captured
+    a snapshot would be refused if the check put another in its place. Compared directly: a witness
+    also depends on the process's live clock, which the invented dates here can't be relied on to suit."""
     world.notes(("Errands", "- [ ] Call the plumber"))
     marker, _ = world.settled()
     held = notes_tools.raw_notes_snapshot()
-    assert notes_tools.prepare_publication_witness(held) is not None, "precondition: a witness can be made"
-    held = notes_tools.raw_notes_snapshot()
-    world.changed(marker)
-    assert notes_tools.prepare_publication_witness(held) is not None, \
-        "the Day check replaced the issued Notes snapshot, so another reader's witness was refused"
+    assert notes_tools._issued_snapshot is held
+    assert world.changed(marker) is False
+    assert notes_tools._issued_snapshot is held, "the Day check replaced the issued Notes snapshot"
 
 
 def test_a_check_does_not_set_or_clear_other_readers_state(world, tasks):
