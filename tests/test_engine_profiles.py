@@ -66,6 +66,23 @@ def test_a_new_profile_version_is_applied_again(tmp_path):
     assert _entries(settings)[GEMMA.id]["temperature"] == 0.5
 
 
+def test_remote_code_is_off_for_every_model_harbor_seeds(tmp_path):
+    settings, record = tmp_path / "model_settings.json", tmp_path / "seeded.json"
+    written = profiles.seed(settings, record)
+    assert written
+    assert all(_entries(settings)[model_id]["trust_remote_code"] is False for model_id in written)
+
+
+def test_an_install_seeded_with_remote_code_on_is_turned_off(tmp_path):
+    settings, record = tmp_path / "model_settings.json", tmp_path / "seeded.json"
+    before = [dataclasses.replace(m, engine_profile={**m.engine_profile, "trust_remote_code": True})
+              for m in profiles.profiled_models()]
+    ids = profiles.seed(settings, record, before)
+    assert all(_entries(settings)[model_id]["trust_remote_code"] is True for model_id in ids)
+    assert profiles.seed(settings, record) == ids      # the next start of the updated app
+    assert all(_entries(settings)[model_id]["trust_remote_code"] is False for model_id in ids)
+
+
 def test_force_reapplies_after_an_admin_push(tmp_path):
     settings, record = tmp_path / "model_settings.json", tmp_path / "seeded.json"
     profiles.seed(settings, record)
