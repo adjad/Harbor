@@ -255,7 +255,7 @@ jobs:
       - name: Save Ubuntu's packages
         # Only a copy that built the committed bytes, and only from these two branches, which
         # every pull request can read; same rule as the model below.
-        if: github.event_name != 'schedule' && steps.apt-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/linux/full' || github.head_ref == 'claude/native-deb-cache')  # TEMPORARY drill
+        if: github.event_name != 'schedule' && steps.apt-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/linux/full')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-mirror
@@ -269,87 +269,6 @@ jobs:
           path: ${{ runner.temp }}/native
           retention-days: 14
           if-no-files-found: warn
-
-  # TEMPORARY, removed before merge: shows a kept copy builds with Ubuntu's archive unreachable,
-  # and that a substituted package, a changed list, a changed or missing signature, or other
-  # committed sums each still fail.
-  native-drill:
-    needs: [plan, linux-native]
-    if: needs.plan.outputs.run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.arches) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Restore Ubuntu's packages
-        id: apt-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/apt-mirror
-          key: harbor-native-apt-${{ matrix.arch }}-${{ hashFiles('linux/packaging/native/pins.json', 'linux/packaging/native/inside.sh') }}
-          fail-on-cache-miss: true
-      - name: Drills
-        run: |
-          set -u
-          m="$RUNNER_TEMP/apt-mirror"; t="$RUNNER_TEMP/drill"; mkdir -p "$t"
-          arch=$(python3 -c 'import platform; print(platform.machine())')
-          echo "0.0.0.0 snapshot.ubuntu.com" | sudo tee -a /etc/hosts
-          ! getent ahosts snapshot.ubuntu.com | grep -qv '^0.0.0.0' || { echo "archive still reachable"; exit 1; }
-          build() { python3 linux/packaging/native/build_native.py --out "$t/out-$1" --apt-mirror "$t/m-$1" > "$t/$1.log" 2>&1; }
-          copy() { cp -a "$m" "$t/m-$1"; }
-          aptonly() {   # name: inside.sh build alone on that copy, without build_native's InRelease pin check
-            mkdir -p "$t/aout-$1"
-            python3 - "$t/m-$1" "$t/aout-$1" > "$t/apt-$1.log" 2>&1 <<'PY'
-          import pathlib, subprocess, sys
-          sys.path.insert(0, "linux/packaging/native")
-          import build_native as b
-          m, o = map(pathlib.Path, sys.argv[1:])
-          mounts = {"/repo": (b.REPO, "ro"), "/source.tar.gz": ("/dev/null", "ro"), "/mirror": (m, "ro"), "/out": (o, "rw")}
-          sys.exit(subprocess.run(b.docker(b.load_pins()["image"], "build", mounts)).returncode)
-          PY
-          }
-          aptrefused() {   # name, what apt must say
-            if aptonly "$1"; then echo "DRILL $1 (apt alone): INSTALLED, but must fail"; tail -40 "$t/apt-$1.log"; exit 1; fi
-            grep -E "$2" "$t/apt-$1.log" | head -3 | sed "s/^/DRILL $1 refused by apt itself: /"
-            grep -qE "$2" "$t/apt-$1.log" || { echo "DRILL $1 (apt alone) failed for another reason:"; tail -40 "$t/apt-$1.log"; exit 1; }
-          }
-          refused() {   # name, what the log must say
-            if build "$1"; then echo "DRILL $1: BUILT, but must fail"; tail -40 "$t/$1.log"; exit 1; fi
-            grep -E "$2" "$t/$1.log" | head -3 | sed "s/^/DRILL $1 refused: /"
-            grep -qE "$2" "$t/$1.log" || { echo "DRILL $1 failed for another reason:"; tail -40 "$t/$1.log"; exit 1; }
-            ! grep -q "fetching Ubuntu" "$t/$1.log" || { echo "DRILL $1 fetched"; exit 1; }
-          }
-          echo "::group::archive unreachable, kept copy"
-          copy dead; build dead || { tail -60 "$t/dead.log"; exit 1; }
-          grep "using the Ubuntu packages kept" "$t/dead.log"; tail -8 "$t/dead.log"; echo "DRILL dead: built the committed bytes"
-          echo "::endgroup::"
-          copy deb; victim=$(find "$t/m-deb/pool" -name 'libgtk-4-dev_*.deb'); other=$(find "$t/m-deb/pool" -name 'make_*.deb')
-          cp "$other" "$victim"; echo "swapped $(basename "$other") in as $(basename "$victim")"
-          refused deb 'Hash Sum mismatch|Size mismatch|hashes do not match|File has unexpected size'
-          aptrefused deb 'Hash Sum mismatch|Size mismatch|hashes do not match|File has unexpected size'
-          copy list; list=$(find "$t/m-list/dists/noble/main" -name Packages.gz)
-          gzip -dc "$list" | sed '0,/^SHA256: /s/^SHA256: [0-9a-f]*/SHA256: 0000000000000000000000000000000000000000000000000000000000000000/' | gzip -9n > "$list.new"
-          mv "$list.new" "$list"
-          refused list 'Hash Sum mismatch|File has unexpected size|hashes do not match|Size mismatch'
-          copy sig; sed -i '0,/^Suite: /s/^Suite: noble$/Suite: nobble/' "$t/m-sig/dists/noble/InRelease"
-          refused sig 'is not the InRelease pins.json names'
-          aptrefused sig 'signatures were invalid|BADSIG|not signed|signature'
-          copy unsigned; r="$t/m-unsigned/dists/noble"
-          sed -n '/^Origin: /,/^-----BEGIN PGP SIGNATURE-----/p' "$r/InRelease" | sed '$d' > "$r/Release"; rm "$r/InRelease"
-          refused unsigned 'is not the InRelease pins.json names'
-          aptrefused unsigned 'is not signed|NO_PUBKEY|Release.gpg|signature'
-          copy older; o="$t/m-older/dists/noble-updates/InRelease"; cp "$t/m-older/dists/noble/InRelease" "$o"
-          refused older 'is not the InRelease pins.json names'
-          copy sums; sed -i '1s/^[0-9a-f]\{8\}/00000000/' "linux/packaging/native/SHA256SUMS.$arch"
-          refused sums 'are not the files SHA256SUMS'
-          git checkout -- linux/packaging/native
-          echo "All drills behaved."
 
   linux-package:
     needs: [plan, linux-native]
