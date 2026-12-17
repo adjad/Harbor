@@ -58,10 +58,15 @@ fetch)
         # apt keeps InRelease as it came, signature and all.
         cp /var/lib/apt/lists/*_dists_${suite}_InRelease "/mirror/dists/$suite/InRelease"
         for component in $COMPONENTS; do
+            # Kept as the archive sent it (the image's apt asks for .gz and stores it unchanged),
+            # under the name InRelease gives that form's checksum.
             list=$(ls /var/lib/apt/lists/*_dists_${suite}_${component}_binary-${arch}_Packages*)
+            name="$component/binary-$arch/Packages${list##*_Packages}"
             mkdir -p "/mirror/dists/$suite/$component/binary-$arch"
-            # Kept uncompressed: InRelease names that form's checksum too.
-            /usr/lib/apt/apt-helper cat-file "$list" > "/mirror/dists/$suite/$component/binary-$arch/Packages"
+            cp "$list" "/mirror/dists/$suite/$name"
+            sum=$(sha256sum "/mirror/dists/$suite/$name" | cut -d ' ' -f 1)
+            grep -Eq "^ $sum +[0-9]+ $name\$" "/mirror/dists/$suite/InRelease" \
+                || { echo "$suite $name is not the file its InRelease names" >&2; exit 1; }
         done
     done
     # Each line: 'URL' file size checksum. The package goes where the archive keeps it.
