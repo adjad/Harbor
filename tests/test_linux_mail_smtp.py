@@ -198,7 +198,7 @@ def test_a_pin_counts_only_on_this_computer():
 def test_a_socket_whose_certificate_was_not_checked_is_refused(server):
     loose = tls.ssl.create_default_context()
     loose.check_hostname, loose.verify_mode = False, tls.ssl.CERT_NONE
-    client = smtp.smtplib.SMTP("localhost", server.port, timeout=5)
+    client = smtp.smtplib.SMTP("localhost", server.port, timeout=5, local_hostname=smtp.EHLO_NAME)
     try:
         client.starttls(context=loose)
         with pytest.raises(MailError, match="wasn't checked"):
