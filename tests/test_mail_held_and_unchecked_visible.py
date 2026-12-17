@@ -81,7 +81,9 @@ def test_section_shows_both_lines_the_expander_and_a_failed_check():
     assert "MailMemoryText.unchecked(memory.unchecked)" in body
     assert "if open { heldList }" in body
     assert "MailMemoryText.held(memory.heldRecent)" in notes
-    assert "MailMemoryText.checkFailed" in notes and "await memory.refresh()" in notes
+    # Try again asks for a fresh read, then shows the reason under the line, not only on hover.
+    assert "MailMemoryText.checkFailed" in notes and "await memory.retry()" in notes
+    assert "MailMemoryText.failureReason(reason)" in notes
     # Opened in place, never a sheet, alert, popover or menu.
     for banned in (".sheet(", ".alert(", ".popover(", "Menu {", ".confirmationDialog("):
         assert banned not in notes

@@ -636,7 +636,7 @@ async def tick(*, now: float | None = None) -> float:
         note_failure(exc, now=now)
         return gap
     if raw is None:
-        if why in ("index_unreadable", "no_mail_index"):
+        if why in ("index_unreadable", "no_mail_index", "no_mail_access"):
             note_failure(why, now=now)
             return FAILURE_GAP_S                  # Mail's index, not this email: try later
         note_ok(now=now)                          # the app answered; only this email is unreadable
@@ -893,6 +893,24 @@ def _other_background_work() -> bool:
         return bool(cycle.running())
     except Exception:  # noqa: BLE001 — not in every build
         return False
+
+
+def retry_now() -> bool:
+    """The Brief's "Try again" after a failed read: the walk runs now, not at the end of
+    its 15-minute failure gap (FAILURE_GAP_S), so access just turned on is seen at once.
+    Only after a failure: a click never hurries a walk that is working, and every other
+    gate in `schedule_tick` still applies. Returns whether a read started."""
+    global _next_at
+    try:
+        failed = bool(store().meta("last_error"))
+    except Exception:  # noqa: BLE001 — no store, nothing to retry
+        return False
+    if not failed:
+        return False
+    if _task is None or _task.done():
+        _next_at = 0.0
+        schedule_tick()
+    return _task is not None and not _task.done()
 
 
 def schedule_tick() -> None:

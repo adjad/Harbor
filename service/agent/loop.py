@@ -1377,62 +1377,83 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     # for — i.e. the user gets "opened Calculator", the true answer.
     content_chars = 0
     saw_real_content = False
+    beat_at = [last_hb]
+
+    async def _silent_beat(event: dict) -> None:
+        beat_at[0] = time.monotonic()
+        await emit(event)
+
     events = client.stream_events(
             model, msgs, tools=schemas, tool_choice=choice, max_tokens=max_tokens,
             temperature=temperature,
             **_template_kwargs(model, no_thinking=no_thinking, think_on=think_on,
                                think_off=think_off),
             **(extra or {}))
-    async for ev in events:
-        kind = ev["kind"]
-        if first_event_at is None:
-            first_event_at = time.monotonic()
-        if kind == "reasoning":
-            reasoning_parts.append(ev["text"])
-            now = time.monotonic()
-            if now - last_hb > 1.5:          # keep the UI alive while it thinks
-                await emit({"type": "heartbeat"})
-                last_hb = now
-            # Cheap periodic check (not on every token) — bail out of a
-            # degenerate repetition loop instead of burning the rest of the
-            # token budget on it. aclose() (not just `break`) so the
-            # underlying stream/idle-tracking cleans up immediately rather
-            # than waiting on GC.
-            if len(reasoning_parts) % 20 == 0 and _is_looping("".join(reasoning_parts)):
-                if stream_content:
-                    await emit({"type": "delta", "text": _STUCK_MESSAGE})
+
+    # Heartbeats before the first token, too: the model reads the whole prompt first,
+    # which took 10-15 s a turn on a tester's Mac (2026-12-17). The app counts each
+    # loop heartbeat as 1.5 s, so with none in that stretch "Thinking…" showed no time
+    # and the count it did show was a third of the real wait. A side timer, stopped at
+    # the first event: the stream itself stays in this task, so nothing it sets in the
+    # turn's context (a context-drift check reads it) is lost to another task.
+    async def _beat_until_first_event() -> None:
+        while True:          # nothing else beats before the first event
+            await asyncio.sleep(1.5)
+            await _silent_beat({"type": "heartbeat"})
+
+    beater = asyncio.create_task(_beat_until_first_event())
+    try:
+        async for ev in events:
+            kind = ev["kind"]
+            if first_event_at is None:
+                first_event_at = time.monotonic()
+                beater.cancel()
+            if kind == "reasoning":
+                reasoning_parts.append(ev["text"])
+                if time.monotonic() - beat_at[0] > 1.5:     # keep the UI alive while it thinks
+                    await _silent_beat({"type": "heartbeat"})
+                # Cheap periodic check (not on every token) — bail out of a
+                # degenerate repetition loop instead of burning the rest of the
+                # token budget on it. aclose() (not just `break`) so the
+                # underlying stream/idle-tracking cleans up immediately rather
+                # than waiting on GC.
+                if len(reasoning_parts) % 20 == 0 and _is_looping("".join(reasoning_parts)):
+                    if stream_content:
+                        await emit({"type": "delta", "text": _STUCK_MESSAGE})
+                        content_streamed = True
+                    final = {"role": "assistant", "content": _STUCK_MESSAGE, "tool_calls": None}
+                    await events.aclose()
+                    break
+            elif kind == "content":
+                # Don't stream a reply we're about to reject on a forced-tool retry.
+                if stream_content and ev["text"]:
+                    await emit({"type": "delta", "text": ev["text"]})
                     content_streamed = True
-                final = {"role": "assistant", "content": _STUCK_MESSAGE, "tool_calls": None}
-                await events.aclose()
-                break
-        elif kind == "content":
-            # Don't stream a reply we're about to reject on a forced-tool retry.
-            if stream_content and ev["text"]:
-                await emit({"type": "delta", "text": ev["text"]})
-                content_streamed = True
-            elif not stream_content and time.monotonic() - last_hb > 1.5:
-                await emit({"type": "heartbeat"})
-                last_hb = time.monotonic()
-            content_chars += len(ev["text"])
-            saw_real_content = saw_real_content or bool(ev["text"].strip())
-            # Threshold, not first-token: a model legitimately opening with a
-            # newline or two before real prose must not be cut off. 60 chars of
-            # unbroken whitespace is never a real answer in progress, and the
-            # flood generates slowly (measured ~3.7 chars/s), so the threshold
-            # is also how long the user waits before the fallback kicks in.
-            #
-            # `_degenerate` tells run_agent this empty content is a DIAGNOSED
-            # runaway, not the unparseable-response case its retry exists for.
-            # Without it the retry fires, re-samples at +0.7 temperature, floods
-            # again, and doubles the stall — measured 54s on a task the tool had
-            # already completed in 0.1s.
-            if not saw_real_content and content_chars > 60:
-                final = {"role": "assistant", "content": "", "tool_calls": None,
-                         "_degenerate": True}
-                await events.aclose()
-                break
-        elif kind == "final":
-            final = ev["message"]
+                elif not stream_content and time.monotonic() - beat_at[0] > 1.5:
+                    await _silent_beat({"type": "heartbeat"})
+                content_chars += len(ev["text"])
+                saw_real_content = saw_real_content or bool(ev["text"].strip())
+                # Threshold, not first-token: a model legitimately opening with a
+                # newline or two before real prose must not be cut off. 60 chars of
+                # unbroken whitespace is never a real answer in progress, and the
+                # flood generates slowly (measured ~3.7 chars/s), so the threshold
+                # is also how long the user waits before the fallback kicks in.
+                #
+                # `_degenerate` tells run_agent this empty content is a DIAGNOSED
+                # runaway, not the unparseable-response case its retry exists for.
+                # Without it the retry fires, re-samples at +0.7 temperature, floods
+                # again, and doubles the stall — measured 54s on a task the tool had
+                # already completed in 0.1s.
+                if not saw_real_content and content_chars > 60:
+                    final = {"role": "assistant", "content": "", "tool_calls": None,
+                             "_degenerate": True}
+                    await events.aclose()
+                    break
+            elif kind == "final":
+                final = ev["message"]
+    finally:
+        beater.cancel()
+        await asyncio.gather(beater, return_exceptions=True)
     _trace_model_step(msgs, schemas, final, started, first_event_at)
     collected = _TURN_REASONING.get()
     if collected is not None:

@@ -245,7 +245,7 @@ final class MailMemoryReader {
         if request.kind == "attachments" { return answerAttachments(request) }
         if request.kind == "archive_search" {
             guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
-                return ["ok": false, "error": "no_mail_index"]
+                return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
             }
             do {
                 let (rows, capped) = try MailMemoryReader.archiveRows(
@@ -262,7 +262,7 @@ final class MailMemoryReader {
         if request.kind == "recognize" { return MailMemoryReader.answerRecognize(request.imageB64) }
         if request.kind == "sent" {
             guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
-                return ["ok": false, "error": "no_mail_index"]
+                return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
             }
             let since = Date().timeIntervalSince1970 - Double(request.days) * 86400
             do {
@@ -276,7 +276,7 @@ final class MailMemoryReader {
         }
         if request.kind == "index" {
             guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
-                return ["ok": false, "error": "no_mail_index"]
+                return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
             }
             let since = Date().timeIntervalSince1970 - Double(request.days) * 86400
             do {
@@ -291,7 +291,7 @@ final class MailMemoryReader {
         // Only a message that is in Inbox or Sent right now: one moved to Trash, Junk or
         // Archive since the index, or a ROWID Mail reused, is never read.
         guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
-            return ["ok": false, "error": "no_mail_index"]
+            return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
         }
         // An index that can't be read right now (busy, access revoked) is not an answer:
         // the backend retries later instead of skipping the email for good.
@@ -330,7 +330,7 @@ final class MailMemoryReader {
 
     private func answerAttachments(_ request: Request) -> [String: Any] {
         guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
-            return ["ok": false, "error": "no_mail_index"]
+            return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
         }
         // Every listing, not only the first: mail that arrived or moved since the last build
         // would read as not on disk. `rebuildEmlx` builds at most once per `rebuildInterval`.
@@ -357,7 +357,7 @@ final class MailMemoryReader {
     private func answerAttachment(_ request: Request) -> [String: Any] {
         guard let path = MailMemoryReader.envelopeIndexPath(mailRoot),
               let base = MailMemoryReader.versionDirectory(mailRoot) else {
-            return ["ok": false, "error": "no_mail_index"]
+            return ["ok": false, "error": MailMemoryReader.missingIndexError(mailRoot)]
         }
         // Same filters as the listing: a row Mail has since trashed is not read.
         let row: [String: Any]?
@@ -422,6 +422,20 @@ final class MailMemoryReader {
             }
         }
         return nil
+    }
+
+    /// Why there is no Envelope Index to read, as the `error` the backend sees:
+    /// `no_mail_access` when macOS refuses to list Mail's folder (Full Disk Access is off,
+    /// or was turned on after Harbor opened and hasn't taken effect yet), else `no_mail_index`
+    /// (the folder lists or isn't there, but Mail has made no index: Apple Mail has no
+    /// account on this Mac). The two used to share `no_mail_index`, so a Mac with Full Disk
+    /// Access on and no Mail account was told to turn Full Disk Access on.
+    static func missingIndexError(_ mailRoot: String) -> String {
+        guard let dir = opendir(mailRoot) else {
+            return errno == EPERM || errno == EACCES ? "no_mail_access" : "no_mail_index"
+        }
+        closedir(dir)
+        return "no_mail_index"
     }
 
     static func envelopeIndexPath(_ mailRoot: String) -> String? {
