@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -3226,6 +3227,33 @@ print('external venv readable; private home and writes denied')
         self.assertIn("    if: github.event_name == 'pull_request'\n", scope)
         self.assertIn("mac=true", scope)
         self.assertIn('if [ "$BASE_REF" = "linux/full" ]', scope)
+        # Which pull requests into linux/full skip the macOS gates, run through the job's own shell.
+        decide = scope[scope.index("          mac=true\n"):scope.index('          echo "mac=$mac"\n')]
+        decide = decide.replace('if base=$(git merge-base "$BASE_SHA" "$CANDIDATE_SHA") && files=$(git diff --no-renames --name-only "$base" "$CANDIDATE_SHA") && [ -n "$files" ]; then',
+                                'if [ -n "$files" ]; then')
+        self.assertNotIn("git ", decide)
+        cases = {("linux/full", "linux/harbor_shell/window.py\ntests/linux/desktop/test_x.py"): "false",
+                 ("linux/full", "tests/linux/desktop/sockets.txt"): "true",
+                 ("linux/full", "linux/a.py\ntests/linux/connect/simqa.txt"): "true",
+                 ("linux/full", "tests/linux/desktop/threads.txt"): "true",
+                 ("linux/full", "tests/linux/connect/timers.txt"): "true",
+                 ("linux/full", "tests/linux/calendar/apt.txt"): "false",
+                 ("linux/full", "linux/a.py\nservice/main.py"): "true",
+                 ("linux/full", ""): "true",
+                 ("main", "linux/a.py"): "true",
+                 ("linux/full", "tests/linux/desktop/other.txt"): "false",
+                 # whole lines, never words or globs
+                 ("linux/full", "linux/a b.py\nlinux/*"): "false",
+                 ("linux/full", "linux/a.py service/main.py"): "false",
+                 ("linux/full", "linux/a.py\nservice/x y.py"): "true",
+                 # far more than a pipe holds, with the list file first
+                 ("linux/full", "tests/linux/desktop/sockets.txt\n" + "\n".join(f"linux/f{i:06}.py" for i in range(6000))): "true"}
+        for (base_ref, files), want in cases.items():
+            with self.subTest(base_ref=base_ref, files=files):
+                out = subprocess.run(["bash", "-c", "set -euo pipefail\n" + textwrap.dedent(decide) + 'echo "$mac"'],
+                                     env={"PATH": os.environ["PATH"], "BASE_REF": base_ref, "files": files},
+                                     capture_output=True, text=True, check=True).stdout.split()[-1]
+                self.assertEqual(out, want)
         self.assertIn("    if: ${{ !cancelled() }}\n", verify)
         self.assertIn("    permissions: {}\n", verify)
         self.assertNotIn("actions/checkout", verify)

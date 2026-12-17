@@ -17,6 +17,11 @@ from service.providers.mail.base import (SUCCEEDED, Account, AuthError, Commit, 
 from service.providers.mail.compose import ComposeError, wire_bytes
 
 CONNECT_TIMEOUT_S = 15.0
+# What Harbor calls itself in EHLO. smtplib's default asks the system for this computer's full
+# network name, which can stall for many seconds where reverse lookups are slow, and would tell
+# every mail server the computer's name. An address literal is valid (RFC 5321 4.1.3) and says
+# nothing about the computer.
+EHLO_NAME = "[127.0.0.1]"
 # After the message's last byte a server may scan it before it answers (RFC 5321 allows ten
 # minutes). The executor's own limit is shorter and reports "unknown"; this only frees the thread.
 ANSWER_TIMEOUT_S = 120.0
@@ -33,10 +38,11 @@ def _open(account: Account, password: str) -> smtplib.SMTP:
     client = None
     try:
         if server.get("security") == "tls":
-            client = smtplib.SMTP_SSL(host, port, timeout=CONNECT_TIMEOUT_S, context=trust)
+            client = smtplib.SMTP_SSL(host, port, local_hostname=EHLO_NAME, timeout=CONNECT_TIMEOUT_S,
+                                      context=trust)
             client.ehlo()
         else:
-            client = smtplib.SMTP(host, port, timeout=CONNECT_TIMEOUT_S)
+            client = smtplib.SMTP(host, port, local_hostname=EHLO_NAME, timeout=CONNECT_TIMEOUT_S)
             client.ehlo()
             if not client.has_extn("starttls"):
                 raise MailError("The outgoing mail server doesn't offer an encrypted connection, so Harbor won't use it.",
@@ -161,7 +167,7 @@ def certificate_fingerprint(host: str, port: int, security: str) -> str:
             with socket.create_connection((host, port), CONNECT_TIMEOUT_S) as plain:
                 with loose.wrap_socket(plain) as sock:
                     return tls.fingerprint_of(sock)
-        client = smtplib.SMTP(host, port, timeout=CONNECT_TIMEOUT_S)
+        client = smtplib.SMTP(host, port, local_hostname=EHLO_NAME, timeout=CONNECT_TIMEOUT_S)
         try:
             client.starttls(context=loose)
             return tls.fingerprint_of(client.sock)
