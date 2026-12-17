@@ -77,7 +77,7 @@ fetch)
         esac
         case "$sum" in
             SHA256:*|SHA512:*) ;;
-            *) echo "no SHA-256 or SHA-512 for $url" >&2; exit 1 ;;
+            *) echo "no SHA-256 or SHA-512 for $url: $(grep -F "$url" /tmp/uris)" >&2; exit 1 ;;
         esac
         echo "$url $path $sum"
     done > /tmp/debs
