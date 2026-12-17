@@ -64,9 +64,13 @@ fetch)
             echo "$archive/dists/$suite/$name dists/$suite/$name SHA256:$sum"
         done
     done > /tmp/lists
+    # Each package's SHA-256, by where the archive keeps it, from the lists apt checked against
+    # InRelease. (--print-uris gives only an MD5 sum.)
+    for list in /var/lib/apt/lists/*_Packages*; do /usr/lib/apt/apt-helper cat-file "$list"; done \
+        | awk '/^Filename: /{f=$2} /^SHA256: /{s=$2} /^$/{if (f && s) print f, s; f=s=""}' > /tmp/sums
     # Each line: 'URL' file size checksum. The package goes where the archive keeps it.
     grep -q "^'" /tmp/uris || { echo "apt named no packages to fetch" >&2; exit 1; }
-    grep "^'" /tmp/uris | while read -r url _ _ sum; do
+    grep "^'" /tmp/uris | while read -r url _; do
         url=${url#\'}; url=${url%\'}
         # apt writes ~ : + in a URL as %7e %3a %2b; a package's name has no other such letters.
         path=$(printf '%s\n' "$url" | sed -e "s|^$archive/||" -e 's/%7[eE]/~/g' -e 's/%3[aA]/:/g' -e 's/%2[bB]/+/g')
@@ -75,11 +79,12 @@ fetch)
             pool/*.deb) ;;
             *) echo "not in the pool: $url" >&2; exit 1 ;;
         esac
+        sum=$(awk -v path="$path" '$1 == path {print $2; exit}' /tmp/sums)
         case "$sum" in
-            SHA256:*|SHA512:*) ;;
-            *) echo "no SHA-256 or SHA-512 for $url: $(grep -F "$url" /tmp/uris)" >&2; exit 1 ;;
+            *[!0-9a-f]*|"") echo "no list names a SHA-256 for $path" >&2; exit 1 ;;
         esac
-        echo "$url $path $sum"
+        [ ${#sum} = 64 ] || { echo "no list names a SHA-256 for $path" >&2; exit 1; }
+        echo "$url $path SHA256:$sum"
     done > /tmp/debs
     # Eight at a time: on a bad day the archive takes seconds to answer each one. apt-helper keeps
     # a list or package only when it has the checksum the signed InRelease or list gives, and a
