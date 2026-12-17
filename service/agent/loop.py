@@ -1342,6 +1342,10 @@ def _trace_model_step(msgs, schemas, final, started, first_event_at) -> None:
         pass
 
 
+# Longest stretch before a step's first token that heartbeats cover (see _run_step).
+PROMPT_READ_BEAT_CAP_S = 900.0
+
+
 async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     *, stream_content: bool,
                     temperature: float | None = None,
@@ -1396,8 +1400,11 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     # and the count it did show was a third of the real wait. A side timer, stopped at
     # the first event: the stream itself stays in this task, so nothing it sets in the
     # turn's context (a context-drift check reads it) is lost to another task.
+    # Capped: past PROMPT_READ_BEAT_CAP_S of silence the beats stop, so a client's own
+    # idle limit (the Linux shell's READ_TIMEOUT) still catches an engine that hung.
     async def _beat_until_first_event() -> None:
-        while True:          # nothing else beats before the first event
+        deadline = time.monotonic() + PROMPT_READ_BEAT_CAP_S
+        while time.monotonic() < deadline:   # nothing else beats before the first event
             await asyncio.sleep(1.5)
             await _silent_beat({"type": "heartbeat"})
 

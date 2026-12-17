@@ -137,6 +137,8 @@ _PROBE_TTL_S = 30.0
 
 _task: asyncio.Task | None = None
 _next_at = 0.0
+_last_retry = 0.0
+RETRY_FLOOR_S = 10.0             # Try again starts at most one read this often
 _last_own_end = 0.0
 _probe: dict[str, tuple[float, object]] = {}
 _warned: tuple[str, float] | None = None       # (reason code, when it last warned)
@@ -907,9 +909,14 @@ def retry_now() -> bool:
         return False
     if not failed:
         return False
-    if _task is None or _task.done():
-        _next_at = 0.0
+    global _last_retry
+    now = time.time()
+    if (_task is None or _task.done()) and now - _last_retry >= RETRY_FLOOR_S:
+        _last_retry = now
+        waited, _next_at = _next_at, 0.0
         schedule_tick()
+        if _task is None or _task.done():
+            _next_at = waited        # a gate declined: the failure gap stands
     return _task is not None and not _task.done()
 
 
