@@ -3240,7 +3240,10 @@ print('external venv readable; private home and writes denied')
                  ("linux/full", "tests/linux/calendar/apt.txt"): "false",
                  ("linux/full", "linux/a.py\nservice/main.py"): "true",
                  ("linux/full", ""): "true",
-                 ("main", "linux/a.py"): "true"}
+                 ("main", "linux/a.py"): "true",
+                 ("linux/full", "tests/linux/desktop/other.txt"): "false",
+                 # far more than a pipe holds, with the list file first
+                 ("linux/full", "tests/linux/desktop/sockets.txt\n" + "\n".join(f"linux/f{i:06}.py" for i in range(20000))): "true"}
         for (base_ref, files), want in cases.items():
             with self.subTest(base_ref=base_ref, files=files):
                 out = subprocess.run(["bash", "-c", "set -euo pipefail\n" + textwrap.dedent(decide) + 'echo "$mac"'],

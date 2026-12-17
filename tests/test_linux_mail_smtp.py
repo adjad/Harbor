@@ -62,7 +62,6 @@ def test_implicit_tls(certs):
         assert len(running.messages) == 1
 
 
-
 def test_the_greeting_names_no_computer_and_asks_the_system_nothing(certs, monkeypatch):
     """EHLO is an address literal: smtplib's default looks up this computer's full name, which
     stalled each send for over 20 seconds on a hosted Mac and would tell servers the name."""
