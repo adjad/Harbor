@@ -28,20 +28,30 @@ sources() {     # sources <archive> [option...]: the same suites, components and
     done > /etc/apt/sources.list
 }
 
+tries() {       # tries <seconds> <command...>: three tries, each stopped after <seconds>
+    limit=$1; shift
+    for try in 1 2 3; do
+        timeout -k 10 "$limit" "$@" && return 0
+        echo "inside.sh: try $try of 3 failed or took over $limit seconds: $*" >&2
+        [ "$try" = 3 ] || sleep 15
+    done
+    return 1
+}
+
 case "${1:-}" in
 fetch)
     archive="https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT"
     sources "$archive"
-    # A stalled answer fails in 30 seconds and is asked again, instead of waiting out the job.
+    # A stalled answer fails in 30 seconds and is asked again. An answer that only trickles in is
+    # stopped by tries, so a fetch gives up in about 15 minutes, inside the job's 20.
     printf '%s\n' 'Acquire::https::CaInfo "/ca.crt";' 'Acquire::Retries "5";' \
         'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Languages "none";' \
         > /etc/apt/apt.conf.d/99harbor
-    apt-get -qq update
+    tries 90 apt-get -q update
     # shellcheck disable=SC2086
     apt-get -qq --print-uris install --no-install-recommends $PACKAGES > /tmp/uris
     # shellcheck disable=SC2086
-    apt-get -y -qq --download-only install --no-install-recommends $PACKAGES > /tmp/fetch.log 2>&1 \
-        || { tail -40 /tmp/fetch.log; exit 1; }
+    tries 180 apt-get -y -q --download-only install --no-install-recommends $PACKAGES
     arch=$(dpkg --print-architecture)
     for suite in $SUITES; do
         mkdir -p "/mirror/dists/$suite"
