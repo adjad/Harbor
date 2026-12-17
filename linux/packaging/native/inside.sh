@@ -43,15 +43,13 @@ fetch)
     archive="https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT"
     sources "$archive"
     # A stalled answer fails in 30 seconds and is asked again. An answer that only trickles in is
-    # stopped by tries, so a fetch gives up in about 15 minutes, inside the job's 20.
+    # stopped by tries, so a fetch gives up in under 17 minutes, inside the job's 20.
     printf '%s\n' 'Acquire::https::CaInfo "/ca.crt";' 'Acquire::Retries "5";' \
         'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Languages "none";' \
         > /etc/apt/apt.conf.d/99harbor
     tries 90 apt-get -q update
     # shellcheck disable=SC2086
     apt-get -qq --print-uris install --no-install-recommends $PACKAGES > /tmp/uris
-    # shellcheck disable=SC2086
-    tries 180 apt-get -y -q --download-only install --no-install-recommends $PACKAGES
     arch=$(dpkg --print-architecture)
     for suite in $SUITES; do
         mkdir -p "/mirror/dists/$suite"
@@ -71,18 +69,33 @@ fetch)
     done
     # Each line: 'URL' file size checksum. The package goes where the archive keeps it.
     grep -q "^'" /tmp/uris || { echo "apt named no packages to fetch" >&2; exit 1; }
-    grep "^'" /tmp/uris | while read -r url file _; do
+    grep "^'" /tmp/uris | while read -r url _ _ sum; do
+        url=${url#\'}; url=${url%\'}
         # apt writes ~ : + in a URL as %7e %3a %2b; a package's name has no other such letters.
-        path=$(printf '%s\n' "$url" | sed -e "s|^'$archive/||" -e "s|'\$||" \
-            -e 's/%7[eE]/~/g' -e 's/%3[aA]/:/g' -e 's/%2[bB]/+/g')
+        path=$(printf '%s\n' "$url" | sed -e "s|^$archive/||" -e 's/%7[eE]/~/g' -e 's/%3[aA]/:/g' -e 's/%2[bB]/+/g')
         case "$path" in
             *%*|*..*|*[!A-Za-z0-9/._+~:-]*) echo "not a package path: $url" >&2; exit 1 ;;
             pool/*.deb) ;;
             *) echo "not in the pool: $url" >&2; exit 1 ;;
         esac
-        mkdir -p "/mirror/$(dirname "$path")"
-        cp "/var/cache/apt/archives/$file" "/mirror/$path"
-    done
+        case "$sum" in
+            SHA256:*|SHA512:*) ;;
+            *) echo "no SHA-256 or SHA-512 for $url" >&2; exit 1 ;;
+        esac
+        echo "$url $path $sum"
+    done > /tmp/plan
+    # Eight at a time: on a bad day the archive takes seconds to answer each one. apt-helper keeps
+    # a package only when it has the checksum its signed list gives, and a kept one is not asked
+    # for again on the next try.
+    cat > /tmp/get.sh <<'GET'
+set -eu
+[ -f "/mirror/$2" ] && exit 0
+mkdir -p "/mirror/${2%/*}"
+/usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file "$1" "/mirror/$2.part" "$3" > /dev/null
+mv "/mirror/$2.part" "/mirror/$2"
+GET
+    tries 200 sh -c 'xargs -n 3 -P 8 sh /tmp/get.sh < /tmp/plan'
+    find /mirror -name '*.part' -exec rm -f {} +
     exit 0 ;;
 build) ;;
 *) echo "usage: inside.sh fetch|build" >&2; exit 64 ;;

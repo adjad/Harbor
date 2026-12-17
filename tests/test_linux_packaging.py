@@ -317,8 +317,8 @@ def test_the_build_trusts_only_ubuntus_signature_and_has_no_network():
     assert "sources file:/mirror" in build and "https://" not in build
     assert 'Acquire::http::Timeout "30"' in code and 'Acquire::https::Timeout "30"' in code
     fetch = code[code.index("fetch)"):code.index("build) ;;")]
-    assert "tries 90 apt-get -q update" in fetch and "tries 180 apt-get -y -q --download-only" in fetch
-    assert 3 * (90 + 10) + 3 * (180 + 10) + 4 * 15 < 17 * 60      # gives up inside the job's 20 minutes
+    assert "tries 90 apt-get -q update" in fetch and "tries 200 sh -c 'xargs" in fetch
+    assert 3 * (90 + 10) + 3 * (200 + 10) + 4 * 15 < 17 * 60      # gives up inside the job's 20 minutes
 
 
 def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):
