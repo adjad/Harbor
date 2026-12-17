@@ -333,8 +333,9 @@ jobs:
           cp "$other" "$victim"; echo "swapped $(basename "$other") in as $(basename "$victim")"
           refused deb 'Hash Sum mismatch|Size mismatch|hashes do not match|File has unexpected size'
           aptrefused deb 'Hash Sum mismatch|Size mismatch|hashes do not match|File has unexpected size'
-          copy list; list=$(find "$t/m-list/dists/noble/main" -name Packages)
-          sed -i '0,/^SHA256: /s/^SHA256: [0-9a-f]*/SHA256: 0000000000000000000000000000000000000000000000000000000000000000/' "$list"
+          copy list; list=$(find "$t/m-list/dists/noble/main" -name Packages.gz)
+          gzip -dc "$list" | sed '0,/^SHA256: /s/^SHA256: [0-9a-f]*/SHA256: 0000000000000000000000000000000000000000000000000000000000000000/' | gzip -9n > "$list.new"
+          mv "$list.new" "$list"
           refused list 'Hash Sum mismatch|File has unexpected size|hashes do not match|Size mismatch'
           copy sig; sed -i '0,/^Suite: /s/^Suite: noble$/Suite: nobble/' "$t/m-sig/dists/noble/InRelease"
           refused sig 'is not the InRelease pins.json names'
