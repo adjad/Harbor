@@ -460,12 +460,14 @@ def test_messages_has_its_own_permission_row():
     # asked through Permissions.requestAccessibility, never prompted here directly.
     assert "com.apple.systemevents" not in setup.lower()
     assert "AXIsProcessTrustedWithOptions" not in setup and "CGRequestScreenCaptureAccess" not in setup
-    footnote = step[step.index('Text("Skipped one?'):]
-    assert "microphone" in footnote and "asked for later" not in footnote
-    # 2026-11-23: Contacts is a setup row and Full Disk Access (Mail, Messages, Notes) is also the last page.
-    for asked_at_use in ("The rest are asked when a task needs them", "Full Disk Access is also on the last page",
-                         "Messages when you first send a text", "Notifications when Harbor first has", "Screen Recording"):
-        assert asked_at_use in footnote, asked_at_use
+    # 2026-12-17: the long footnote became a row of "asked later" chips, each saying when
+    # macOS will ask; Skipped one? still says where to find them again.
+    assert 'Text("Skipped one? Choose Review next to Mac permissions' in step and "asked for later" not in step
+    assert "OnboardingAskedLater(items: Self.askedLater)" in step
+    later = _body(setup, "static var askedLater: [OnboardingAskedLater.Item]")
+    for asked_at_use in ("Microphone", "When you first ask by voice", "When you first send a text",
+                         "When Harbor first has an alert", "Screen Recording"):
+        assert asked_at_use in later, asked_at_use
     # Nothing else in the step: the rest are asked when a task needs them, and
     # only the setup rows count toward "still off".
     assert "DisclosureGroup" not in step and "showMoreAccess" not in setup
@@ -1114,11 +1116,12 @@ def test_setup_window_comes_back_after_a_macos_question_or_settings():
 
 def test_google_step_is_plainly_optional_and_names_the_mail_app():
     """0.2.2, the owner's ask: the Google step says Optional, says Mail on this Mac is
-    used without it (and that it needs Mail access), and Skip weighs the same as Sign in."""
+    used without it (and that it needs Mail access), and Skip weighs the same as Sign in.
+    2026-12-17: said to the person it is for, someone reading Gmail in a web browser."""
     views = _sources()["OnboardingViews.swift"]
     assert 'static let optionalBadge = "Optional"' in views
-    assert '"Optional. Skip this and Harbor uses the Mail app on this Mac instead "' in views
-    assert '"(needs Mail access, offered on the last page)."' in views
+    assert '"Read Gmail in a web browser? Connect it here so Harbor can see it. "' in views
+    assert '"If you use the Apple Mail app, you can skip this (Harbor reads Mail once you allow it in Your apps)."' in views
     step = _body(views, "struct OnboardingGoogleStep: View")
     assert "badge: OnboardingGoogleCopy.optionalBadge" in step
     assert "OnboardingGoogleCopy.optionalLine" in step
@@ -1188,3 +1191,22 @@ def test_tour_pictures_share_one_frame_and_crossfade():
     assert "DayWeekRow(cards: OnboardingMockups.week" in mocks
     assert "OnboardingTabStripPreview(tabs: OnboardingMockups.strip" in mocks
     assert 'Label("Details", systemImage: "chevron.right")' in mocks
+
+
+def test_setup_says_the_three_things_a_first_timer_trips_on():
+    """2026-12-17, the owner's ask: setup says plainly that the deadline check reads
+    only the Apple Mail app, that Harbor may need to reopen after Full Disk Access
+    (and offers the button there), and that the first answer can take ~20 s."""
+    access = _sources()["OnboardingAccess.swift"]
+    assert '"Harbor finds deadlines in the Apple Mail app only. "' in access
+    assert '"Read Gmail in a web browser? Connect Google on the Google step so the Brief and Ask can read it."' in access
+    assert "about 20 seconds" in access
+    setup = _sources()["FirstRunSetupView.swift"]
+    page = _body(setup, "private var accessStep: some View")
+    assert "OnboardingAccessPage.appleMailOnly)" in page and "OnboardingAccessPage.firstAnswerLine)" in page
+    assert "probe.reopenPromptVisible" in page and "Button(ReopenPrompt.button) { probe.reopenHarbor() }" in page
+    assert "SystemSettingsHint()" in page
+    apps = _body(setup, "private var permissionsStep: some View")
+    assert "OnboardingAccessPage.appleMailOnlyShort" in apps
+    note = setup[setup.index("static let fullDiskAccessRelaunchNote ="):][:300]
+    assert "needs Harbor to quit and reopen first" in note and "Reopen Harbor button" in note

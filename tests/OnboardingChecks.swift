@@ -12,8 +12,9 @@ struct OnboardingChecks {
     static func main() {
         // One window, these steps, in this order.
         check(OnboardingStep.allCases == [.brain, .permissions, .google, .knowYou, .customize, .tour, .access],
-              "Model, Permissions, Google, About you, You, How to use, Get more")
-        check(OnboardingStep.allCases.map(\.title) == ["Model", "Permissions", "Google", "About you", "You", "How to use", "Get more"], "Titles")
+              "Welcome, Your apps, Google, About you, Your tabs, How to use, Finish")
+        // 2026-12-17: plain names a first-time user reads at a glance; same steps, same order.
+        check(OnboardingStep.allCases.map(\.title) == ["Welcome", "Your apps", "Google", "About you", "Your tabs", "How to use", "Finish"], "Titles")
         check(OnboardingStep.brain.next == .permissions && OnboardingStep.permissions.next == .google
               && OnboardingStep.google.next == .knowYou && OnboardingStep.knowYou.next == .customize
               && OnboardingStep.customize.next == .tour && OnboardingStep.tour.next == .access && OnboardingStep.access.next == nil, "Continue walks the order")

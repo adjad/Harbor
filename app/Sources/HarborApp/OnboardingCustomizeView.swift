@@ -30,12 +30,25 @@ struct OnboardingCustomizeStep: View {
                               subtitle: "Harbor adds one or two tabs to \(DisplayGeometry.shared.layout.placeName) to suit you. "
                                   + "It's one choice kept on this Mac, "
                                   + "and you can change it any time in Settings. Skip it to keep the tabs you have.")
-            ForEach(QuaysidePersonaGroup.allCases, id: \.self) { item in
-                groupCard(item)
-                if group == item, item.hasSubtypes { subtypes(item) }
+            // Two by two in the wider window, so every choice shows without scrolling (2026-12-17);
+            // the chosen group's second question sits under the grid.
+            Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 0) {
+                ForEach(Self.pairs, id: \.self) { pair in
+                    GridRow {
+                        ForEach(pair, id: \.self) { item in groupCard(item) }
+                        if pair.count == 1 { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
+                    }
+                }
             }
+            if let item = group, item.hasSubtypes { subtypes(item) }
             if persona != nil || WildcardTabs.wasChosen() { tabsCard.padding(.top, 8) }
         }
+    }
+
+    /// The groups two to a row, in their usual order.
+    static var pairs: [[QuaysidePersonaGroup]] {
+        let all = QuaysidePersonaGroup.allCases.map { $0 }
+        return stride(from: 0, to: all.count, by: 2).map { Array(all[$0 ..< min($0 + 2, all.count)]) }
     }
 
     private func icon(_ group: QuaysidePersonaGroup) -> String {
@@ -61,9 +74,9 @@ struct OnboardingCustomizeStep: View {
                 apply(leaf)
             }
         } label: {
-            OnboardingCard(icon: icon(item), title: item.title, detail: item.subtitle) {
+            OnboardingCard(icon: icon(item), title: item.title, detail: item.subtitle, fillsHeight: true) {
                 Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(chosen ? OnboardingPalette.lilac : Theme.textMuted)
+                    .foregroundStyle(chosen ? OnboardingPalette.mint : Theme.textMuted)
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
@@ -81,7 +94,7 @@ struct OnboardingCustomizeStep: View {
                     HStack(spacing: 8) {
                         Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
                             .font(.system(size: 12))
-                            .foregroundStyle(chosen ? OnboardingPalette.lilac : Theme.textMuted)
+                            .foregroundStyle(chosen ? OnboardingPalette.mint : Theme.textMuted)
                             .accessibilityHidden(true)
                         Text(leaf.title).font(.system(size: 12.5))
                         Spacer(minLength: 0)
@@ -95,7 +108,7 @@ struct OnboardingCustomizeStep: View {
                 .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
             }
         }
-        .padding(.leading, 44).padding(.bottom, 9)
+        .padding(.bottom, 9)
     }
 
     // MARK: Tabs
@@ -134,7 +147,7 @@ struct OnboardingCustomizeStep: View {
                     HStack(spacing: 8) {
                         Image(systemName: on ? "checkmark.square.fill" : "square")
                             .font(.system(size: 13))
-                            .foregroundStyle(on ? OnboardingPalette.lilac : Theme.textMuted)
+                            .foregroundStyle(on ? OnboardingPalette.mint : Theme.textMuted)
                             .accessibilityHidden(true)
                         Text(tab.title).font(.system(size: 12.5, weight: .medium))
                         Text(WildcardTabs.summary(tab)).font(.system(size: 12)).foregroundStyle(Theme.textMuted)

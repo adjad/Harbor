@@ -72,7 +72,10 @@ def test_reopen_prompt_is_a_button_the_person_presses_after_a_failed_probe():
     assert "probe.reopenPromptVisible" in view and "probe.reopenHarbor()" in view
     # reopenHarbor is only reached from that button.
     callers = [n for n, t in _sources().items() if "reopenHarbor()" in t and n not in ("AccessProbeMonitor.swift",)]
-    assert callers == ["NotchPermissionsView.swift"], callers
+    # 2026-12-17: setup's last page shows the same prompt after a trip to Full Disk Access.
+    assert sorted(callers) == ["FirstRunSetupView.swift", "NotchPermissionsView.swift"], callers
+    setup = _src("FirstRunSetupView.swift")
+    assert "probe.reopenPromptVisible" in setup and "probe.dismissPrompt()" in setup
 
 
 def test_only_a_trip_to_full_disk_access_arms_the_reopen_prompt():
