@@ -187,7 +187,8 @@ def test_everything_the_compiled_parts_are_made_from_is_pinned(tmp_path, monkeyp
 
 def _main_with_fake_docker(tmp_path, monkeypatch, fail_step=None):
     """build_native.main with docker replaced: each step's command is recorded, "fetch" writes a
-    package into /mirror and "build" writes the parts the fake repository names."""
+    package and each suite's InRelease into /mirror, and "build" writes the parts the fake
+    repository names."""
     runs = []
 
     def run(command, check):
@@ -202,6 +203,9 @@ def _main_with_fake_docker(tmp_path, monkeypatch, fail_step=None):
         if step == "fetch":
             (mirror / "pool").mkdir()
             (mirror / "pool" / "gcc.deb").write_text("gcc")
+            for suite in SUITES:
+                (mirror / "dists" / suite).mkdir(parents=True)
+                (mirror / "dists" / suite / "InRelease").write_text(f"signed {suite}")
         else:
             out = Path(next(arg for arg in command if arg.endswith(":/out:rw")).rsplit(":", 2)[0])
             for name in NATIVE_PARTS:
@@ -220,7 +224,13 @@ def _main_with_fake_docker(tmp_path, monkeypatch, fail_step=None):
     monkeypatch.setattr(build_native.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(build_native, "source", lambda _pin, into: into.write_bytes(b"source") and into)
     monkeypatch.setattr(build_native.subprocess, "run", run)
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    pins["inrelease"] = {suite: hashlib.sha256(f"signed {suite}".encode()).hexdigest() for suite in SUITES}
+    monkeypatch.setattr(build_native, "load_pins", lambda: pins)
     return runs
+
+
+SUITES = ("noble", "noble-updates", "noble-security")
 
 
 def test_only_fetching_ubuntus_packages_uses_the_network_and_the_build_reads_them_read_only(tmp_path, monkeypatch):
@@ -247,10 +257,44 @@ def test_a_failed_fetch_keeps_nothing(tmp_path, monkeypatch):
 
 
 
+def _kept(mirror, **inrelease):
+    (mirror / "pool").mkdir(parents=True)
+    (mirror / "pool" / "gcc.deb").write_text("gcc")
+    for suite in SUITES:
+        (mirror / "dists" / suite).mkdir(parents=True)
+        (mirror / "dists" / suite / "InRelease").write_text(inrelease.get(suite.replace("-", "_"), f"signed {suite}"))
+    return mirror
+
+
+@pytest.mark.parametrize("change", ["another day", "missing", "extra suite", "link"])
+def test_a_kept_copy_that_is_not_the_pinned_days_stops_before_anything_is_built(tmp_path, monkeypatch, change):
+    runs = _main_with_fake_docker(tmp_path, monkeypatch)
+    mirror = _kept(tmp_path / "apt-mirror")
+    inrelease = mirror / "dists" / "noble-updates" / "InRelease"
+    if change == "another day":
+        inrelease.write_text("signed noble-updates, a day earlier")     # Ubuntu's signature alone would allow it
+    elif change == "missing":
+        inrelease.unlink()
+    elif change == "extra suite":
+        (mirror / "dists" / "noble-proposed").mkdir()
+    else:
+        (mirror / "elsewhere").write_text("signed noble-updates")
+        inrelease.unlink()
+        inrelease.symlink_to(mirror / "elsewhere")
+    assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 1
+    assert runs == []
+
+
+def test_the_pinned_suites_are_the_ones_the_build_reads():
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    script = (ROOT / "linux/packaging/native/inside.sh").read_text()
+    assert re.search(r'^SUITES="([^"]*)"', script, re.M).group(1).split() == list(pins["inrelease"])
+    assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in pins["inrelease"].values())
+
+
 def test_a_kept_copy_apt_refuses_fails_the_build_and_is_not_fetched_around(tmp_path, monkeypatch):
     runs = _main_with_fake_docker(tmp_path, monkeypatch, fail_step="build")
-    mirror = tmp_path / "apt-mirror"
-    (mirror / "pool").mkdir(parents=True)
+    mirror = _kept(tmp_path / "apt-mirror")
     (mirror / "pool" / "gcc.deb").write_text("not Ubuntu's")
     assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 1
     assert [step for step, _ in runs] == ["build"]

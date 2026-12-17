@@ -18,8 +18,10 @@ The compiler and libraries come from Ubuntu's archive in two steps. When MIRROR 
 container copies that day's signed package lists and the packages the build needs into it; that
 is the only step that uses the network. The build itself always runs in a container with no
 network, reading MIRROR as an archive, and apt there checks it all against the Ubuntu keys in the
-pinned image. A kept MIRROR lets the build run while Ubuntu's archive is down, and one that is not
-Ubuntu's own stops the build."""
+pinned image. Each suite's InRelease, the signed file every list and package is checked against,
+must also have the SHA-256 that pins.json names, so a kept MIRROR is that day's and no other. A
+kept MIRROR lets the build run while Ubuntu's archive is down, and one that is not Ubuntu's own,
+or not that day's, stops the build."""
 from __future__ import annotations
 
 import argparse
@@ -82,6 +84,22 @@ def source(pin: dict, into: Path) -> Path:
     return into
 
 
+def load_pins() -> dict:
+    return json.loads((HERE / "pins.json").read_text())
+
+
+def check_mirror(mirror: Path, pins: dict) -> None:
+    """The kept or fetched copy holds exactly the suites pins.json names, each with its pinned InRelease."""
+    want = pins["inrelease"]
+    have = sorted(path.name for path in (mirror / "dists").iterdir()) if (mirror / "dists").is_dir() else []
+    if have != sorted(want):
+        raise NativeError(f"{mirror} holds the suites {have}, not {sorted(want)}; remove it to fetch again")
+    for suite, digest in want.items():
+        path = mirror / "dists" / suite / "InRelease"
+        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise NativeError(f"{path} is not the InRelease pins.json names for {suite}; remove {mirror} to fetch again")
+
+
 def docker(image: str, step: str, mounts: dict[str, tuple[Path | str, str]], env: dict[str, str] | None = None,
            network: bool = False) -> list[str]:
     """The `docker run` for one inside.sh step. Only "fetch" may use the network."""
@@ -114,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--apt-mirror", type=Path)
     args = parser.parse_args(argv)
-    pins, arch = json.loads((HERE / "pins.json").read_text()), platform.machine()
+    pins, arch = load_pins(), platform.machine()
     out = args.out.resolve()
     mirror = (args.apt_mirror or out.with_name(f"{out.name}-apt-mirror")).resolve()
     try:
@@ -126,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mirror.mkdir(parents=True, exist_ok=True)
             fetch(pins, mirror)
+        check_mirror(mirror, pins)
         subprocess.run(docker(pins["image"], "build", {"/repo": (REPO, "ro"), "/source.tar.gz": (archive, "ro"),
                                                        "/mirror": (mirror, "ro"), "/out": (out, "rw")}),
                        check=True)
