@@ -66,9 +66,15 @@ jobs:
             mac_lists='^tests/linux/[^/]+/(sockets|simqa|threads|timers)\.txt$'
             if base=$(git merge-base "$BASE_SHA" "$CANDIDATE_SHA") && files=$(git diff --no-renames --name-only "$base" "$CANDIDATE_SHA") && [ -n "$files" ]; then
               echo "$files"
-              # Here-strings, not pipes: grep -q stops reading at its first match, and under pipefail
-              # the writer's SIGPIPE would turn "found one" into "found none".
-              if ! grep -qvE "$linux_only" <<<"$files" && ! grep -qE "$mac_lists" <<<"$files"; then mac=false; fi
+              # Plain bash, one line at a time: no pipe (grep -q's early exit plus pipefail flips the
+              # answer) and no here-string (it needs a temporary file). Nothing read means no skip.
+              n=0; only=true; ifs=$IFS; IFS=$'\n'; set -f
+              for f in $files; do
+                n=$((n + 1))
+                if [[ ! $f =~ $linux_only || $f =~ $mac_lists ]]; then only=false; fi
+              done
+              set +f; IFS=$ifs
+              if [ "$only" = true ] && [ "$n" -gt 0 ]; then mac=false; fi
             fi
           fi
           echo "mac=$mac"

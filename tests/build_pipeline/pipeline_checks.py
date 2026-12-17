@@ -3242,6 +3242,10 @@ print('external venv readable; private home and writes denied')
                  ("linux/full", ""): "true",
                  ("main", "linux/a.py"): "true",
                  ("linux/full", "tests/linux/desktop/other.txt"): "false",
+                 # whole lines, never words or globs
+                 ("linux/full", "linux/a b.py\nlinux/*"): "false",
+                 ("linux/full", "linux/a.py service/main.py"): "false",
+                 ("linux/full", "linux/a.py\nservice/x y.py"): "true",
                  # far more than a pipe holds, with the list file first
                  ("linux/full", "tests/linux/desktop/sockets.txt\n" + "\n".join(f"linux/f{i:06}.py" for i in range(6000))): "true"}
         for (base_ref, files), want in cases.items():
