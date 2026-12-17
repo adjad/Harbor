@@ -161,8 +161,15 @@ struct OnboardingGoogleStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Connect Google",
-                              subtitle: OnboardingGoogleCopy.optionalLine + " " + OnboardingGoogleCopy.subtitle,
+                              subtitle: OnboardingGoogleCopy.optionalLine,
                               badge: OnboardingGoogleCopy.optionalBadge)
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(OnboardingGoogleCopy.gives, id: \.title) { item in
+                    OnboardingTile(icon: item.icon, title: item.title, detail: item.line) { EmptyView() }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 14)
             ForEach(model.status.accounts) { account in accountCard(account) }
             if model.authorizing {
                 OnboardingCard(icon: "globe", title: "Waiting for Google…",
@@ -296,9 +303,12 @@ enum OnboardingGoogleCopy {
     static let optionalLine = "Read Gmail in a web browser? Connect it here so Harbor can see it. "
         + "If you use the Apple Mail app, you can skip this (Harbor reads Mail once you allow it in Your apps)."
 
-    static let subtitle = "With Google connected, the Brief reads your Gmail and Google Calendar, and Ask can read your "
-        + "Drive files, Docs, Sheets, Slides, Google Chat and Contacts. Harbor can also add, tick off, change and "
-        + "delete your Google Tasks, just as it does your reminders."
+    /// What connecting gives, one tile each (2026-12-17: was one long paragraph).
+    static let gives: [(icon: String, title: String, line: String)] = [
+        ("sun.horizon", "In your Brief", "Your Gmail and Google Calendar, in what needs you today."),
+        ("doc.text.magnifyingglass", "In Ask", "Your Drive files, Docs, Sheets, Slides, Google Chat and Contacts."),
+        ("checklist", "Google Tasks", "Harbor can add, tick off, change and delete them, just as it does your reminders."),
+    ]
 
     /// Harbor's built-in Google sign-in is still in Google's testing stage (README,
     /// Connect Google): only accounts on its tester list get in, and a sign-in lasts
