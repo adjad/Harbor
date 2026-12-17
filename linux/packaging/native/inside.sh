@@ -1,21 +1,85 @@
 #!/bin/sh
 # Runs as root in the pinned container, for build_native.py. Nothing here is installed on the
 # machine that runs the container.
-#   /repo  this repository   /source.tar.gz  gtk4-layer-shell, its SHA-256 checked already
-#   /ca.crt  the host's web certificates     /out  what is built
-# SNAPSHOT names a day of Ubuntu's archive. apt checks its signatures with the container's own
-# keys, so the compiler and every header are the ones that day held.
+#   inside.sh fetch   copies from Ubuntu's archive, as it was on the day SNAPSHOT names, what the
+#                     build needs into /mirror: each suite's signed InRelease, its package lists
+#                     and the packages themselves. The only step that uses the network.
+#                     /ca.crt is the host's web certificates.
+#   inside.sh build   runs with no network at all. apt reads /mirror (read-only) as an archive:
+#                     it checks each InRelease against the container's own Ubuntu keys, each list
+#                     against the checksums in that InRelease and each package against the
+#                     checksum in its list, so the compiler and every header are the ones that
+#                     day held, whether /mirror was fetched just now or kept from an earlier run.
+#                     /repo is this repository, /source.tar.gz gtk4-layer-shell (its SHA-256
+#                     checked already), and /out is what is built.
 set -eu
 umask 022
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH=0
-rm -f /etc/apt/sources.list.d/*
-for suite in noble noble-updates noble-security; do
-    echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT $suite main universe"
-done > /etc/apt/sources.list
-echo 'Acquire::https::CaInfo "/ca.crt"; Acquire::Retries "5";' > /etc/apt/apt.conf.d/99harbor
+SUITES="noble noble-updates noble-security"
+COMPONENTS="main universe"
+PACKAGES="gcc make meson ninja-build pkg-config libgtk-4-dev libwayland-dev wayland-protocols
+    gobject-introspection libgirepository1.0-dev"
+KEYS=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+sources() {     # sources <archive> [option...]: the same suites, components and keys either way
+    rm -f /etc/apt/sources.list.d/*
+    for suite in $SUITES; do
+        echo "deb [signed-by=$KEYS${2:+ $2}] $1 $suite $COMPONENTS"
+    done > /etc/apt/sources.list
+}
+
+case "${1:-}" in
+fetch)
+    archive="https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT"
+    sources "$archive"
+    # A stalled answer fails in 30 seconds and is asked again, instead of waiting out the job.
+    printf '%s\n' 'Acquire::https::CaInfo "/ca.crt";' 'Acquire::Retries "5";' \
+        'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Languages "none";' \
+        > /etc/apt/apt.conf.d/99harbor
+    apt-get -qq update
+    # shellcheck disable=SC2086
+    apt-get -qq --print-uris install --no-install-recommends $PACKAGES > /tmp/uris
+    # shellcheck disable=SC2086
+    apt-get -y -qq --download-only install --no-install-recommends $PACKAGES > /tmp/fetch.log 2>&1 \
+        || { tail -40 /tmp/fetch.log; exit 1; }
+    arch=$(dpkg --print-architecture)
+    for suite in $SUITES; do
+        mkdir -p "/mirror/dists/$suite"
+        # apt keeps InRelease as it came, signature and all.
+        cp /var/lib/apt/lists/*_dists_${suite}_InRelease "/mirror/dists/$suite/InRelease"
+        for component in $COMPONENTS; do
+            list=$(ls /var/lib/apt/lists/*_dists_${suite}_${component}_binary-${arch}_Packages*)
+            mkdir -p "/mirror/dists/$suite/$component/binary-$arch"
+            # Kept uncompressed: InRelease names that form's checksum too.
+            /usr/lib/apt/apt-helper cat-file "$list" > "/mirror/dists/$suite/$component/binary-$arch/Packages"
+        done
+    done
+    # Each line: 'URL' file size checksum. The package goes where the archive keeps it.
+    grep -q "^'" /tmp/uris || { echo "apt named no packages to fetch" >&2; exit 1; }
+    grep "^'" /tmp/uris | while read -r url file _; do
+        # apt writes ~ : + in a URL as %7e %3a %2b; a package's name has no other such letters.
+        path=$(printf '%s\n' "$url" | sed -e "s|^'$archive/||" -e "s|'\$||" \
+            -e 's/%7[eE]/~/g' -e 's/%3[aA]/:/g' -e 's/%2[bB]/+/g')
+        case "$path" in
+            *%*|*..*|*[!A-Za-z0-9/._+~:-]*) echo "not a package path: $url" >&2; exit 1 ;;
+            pool/*.deb) ;;
+            *) echo "not in the pool: $url" >&2; exit 1 ;;
+        esac
+        mkdir -p "/mirror/$(dirname "$path")"
+        cp "/var/cache/apt/archives/$file" "/mirror/$path"
+    done
+    exit 0 ;;
+build) ;;
+*) echo "usage: inside.sh fetch|build" >&2; exit 64 ;;
+esac
+
+# No by-hash: the mirror keeps each list under its own name. Nothing here says trusted=yes or
+# allows an unsigned archive, so a list or package that is not Ubuntu's stops the install.
+sources file:/mirror by-hash=no
+echo 'Acquire::Languages "none";' > /etc/apt/apt.conf.d/99harbor
 apt-get -qq update
-apt-get -y -qq install --no-install-recommends gcc make meson ninja-build pkg-config libgtk-4-dev \
-    libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev > /out/toolchain.log 2>&1 \
+# shellcheck disable=SC2086
+apt-get -y -qq install --no-install-recommends $PACKAGES > /out/toolchain.log 2>&1 \
     || { tail -40 /out/toolchain.log; exit 1; }
 dpkg-query -W -f '${Package} ${Version}\n' > /out/toolchain.txt
 rm /out/toolchain.log
