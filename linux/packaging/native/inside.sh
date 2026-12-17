@@ -55,18 +55,15 @@ fetch)
         mkdir -p "/mirror/dists/$suite"
         # apt keeps InRelease as it came, signature and all.
         cp /var/lib/apt/lists/*_dists_${suite}_InRelease "/mirror/dists/$suite/InRelease"
+        # apt keeps its lists recompressed, so each is fetched again as the archive has it, in the
+        # .gz form the image's apt asks for, with the SHA-256 InRelease gives.
         for component in $COMPONENTS; do
-            # Kept as the archive sent it (the image's apt asks for .gz and stores it unchanged),
-            # under the name InRelease gives that form's checksum.
-            list=$(ls /var/lib/apt/lists/*_dists_${suite}_${component}_binary-${arch}_Packages*)
-            name="$component/binary-$arch/Packages${list##*_Packages}"
-            mkdir -p "/mirror/dists/$suite/$component/binary-$arch"
-            cp "$list" "/mirror/dists/$suite/$name"
-            sum=$(sha256sum "/mirror/dists/$suite/$name" | cut -d ' ' -f 1)
-            grep -Eq "^ $sum +[0-9]+ $name\$" "/mirror/dists/$suite/InRelease" \
-                || { echo "$suite $name is not the file its InRelease names" >&2; exit 1; }
+            name="$component/binary-$arch/Packages.gz"
+            sum=$(grep -E "^ [0-9a-f]{64} +[0-9]+ $name\$" "/mirror/dists/$suite/InRelease" | head -n 1 | cut -d ' ' -f 2)
+            [ -n "$sum" ] || { echo "$suite InRelease names no $name" >&2; exit 1; }
+            echo "$archive/dists/$suite/$name dists/$suite/$name SHA256:$sum"
         done
-    done
+    done > /tmp/lists
     # Each line: 'URL' file size checksum. The package goes where the archive keeps it.
     grep -q "^'" /tmp/uris || { echo "apt named no packages to fetch" >&2; exit 1; }
     grep "^'" /tmp/uris | while read -r url _ _ sum; do
@@ -83,10 +80,10 @@ fetch)
             *) echo "no SHA-256 or SHA-512 for $url" >&2; exit 1 ;;
         esac
         echo "$url $path $sum"
-    done > /tmp/plan
+    done > /tmp/debs
     # Eight at a time: on a bad day the archive takes seconds to answer each one. apt-helper keeps
-    # a package only when it has the checksum its signed list gives, and a kept one is not asked
-    # for again on the next try.
+    # a list or package only when it has the checksum the signed InRelease or list gives, and a
+    # kept one is not asked for again on the next try.
     cat > /tmp/get.sh <<'GET'
 set -eu
 [ -f "/mirror/$2" ] && exit 0
@@ -94,7 +91,7 @@ mkdir -p "/mirror/${2%/*}"
 /usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file "$1" "/mirror/$2.part" "$3" > /dev/null
 mv "/mirror/$2.part" "/mirror/$2"
 GET
-    tries 200 sh -c 'xargs -n 3 -P 8 sh /tmp/get.sh < /tmp/plan'
+    tries 200 sh -c 'cat /tmp/lists /tmp/debs | xargs -n 3 -P 8 sh /tmp/get.sh'
     find /mirror -name '*.part' -exec rm -f {} +
     exit 0 ;;
 build) ;;
