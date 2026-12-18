@@ -60,7 +60,7 @@ enum ScreenActor {
         let now = ProcessInfo.processInfo.systemUptime
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
         if ScreenLogic.userTookOver(secondsSinceInput: idle, now: now, lastPostedAt: lastPostedAt,
-                                    firstAction: state.actions == 0) {
+                                    firstAction: state.actions == 0), !inputIsForHarbor() {
             return ScreenLogic.failure(ScreenLogic.errUserActive, "You're using the Mac")
         }
         state.actions += 1
@@ -88,6 +88,20 @@ enum ScreenActor {
             answer["snapshot"] = ScreenTree.snapshot(state: state, maxNodes: request.maxNodes)
         }
         return answer
+    }
+
+    /// Whether the person's last input was aimed at Harbor itself: answering one of
+    /// its cards or typing in its panel is not taking over the app in front, and an
+    /// approved step arrives a moment after that very click. The highlight ignores
+    /// the mouse, so the pointer resting on the outlined control does not count.
+    private static func inputIsForHarbor() -> Bool {
+        DispatchQueue.main.sync {
+            if NSApp.isActive { return true }
+            let pointer = NSEvent.mouseLocation
+            return NSApp.windows.contains { window in
+                window.isVisible && !window.ignoresMouseEvents && window.frame.contains(pointer)
+            }
+        }
     }
 
     private enum Outcome {
