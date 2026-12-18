@@ -3188,6 +3188,18 @@ def _task_step_tool(plan, call_id: str) -> str:
                  if f"task_{plan.id}_{step.id}_{plan.revision}" == call_id), "")
 
 
+async def _instant_tool_call(client, model, prompt, emit, approver, tool_name, tool_args, reply, debug):
+    """One instant command's tool call (service/router/instant.py): the named tool with
+    the arguments read from the person's words, through the same policy, approval and
+    receipt path as any tool call, with no model step before it and none of the saved
+    context a model would need."""
+    return await run_agent(
+        client, model, [{"role": "user", "content": prompt}], emit, approver,
+        tools=[tool_name], direct_calls=[(tool_name, tool_args)],
+        instant_reply=reply, include_identity_context=False,
+        include_memory_context=False, debug=debug)
+
+
 @app.post("/agent")
 async def agent(body: dict[str, Any]):
     """Route the request and run it, streaming events over SSE.
@@ -3990,19 +4002,17 @@ async def agent(body: dict[str, Any]):
                                  if not tool.unavailable_reason and name not in model_led_forbidden}
                 found = instant.match(prompt, tools=instant_tools,
                                       app_control=instant.app_control_enabled(),
-                                      known_apps=instant.installed_app_names())
+                                      known_apps=instant.installed_app_names)
                 if found is not None:
                     if trace is not None:
                         trace.event("routed", route_source="instant")
                     instant_model = model_led_target.model if model_led_turn else role_to_model("agent")
 
                     async def instant_dispatch(tool_name, tool_args, reply, final):
-                        return await run_agent(
-                            turn_client, instant_model, [{"role": "user", "content": prompt}],
+                        return await _instant_tool_call(
+                            turn_client, instant_model, prompt,
                             emit if final else instant.quiet(emit), approver,
-                            tools=[tool_name], direct_calls=[(tool_name, tool_args)],
-                            instant_reply=reply, include_identity_context=False,
-                            include_memory_context=False, debug=debug)
+                            tool_name, tool_args, reply, debug)
                     said = await instant.run(found, instant_dispatch, emit)
                     persist_user_turn()
                     store.add_turn(sid, "assistant", captured["text"] or said,

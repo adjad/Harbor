@@ -380,7 +380,12 @@ def _resolve_app(spoken: str, known: Iterable[str]) -> str | None:
 
 
 def _open(core: str, tools: set[str], known_apps) -> Instant | None:
-    if "open_app" not in tools or not known_apps or not (m := _OPEN.fullmatch(core)):
+    if "open_app" not in tools or known_apps is None or not (m := _OPEN.fullmatch(core)):
+        return None
+    # The names may be handed over as a function, called only here: the turn's words
+    # are already an "open X" command, so a plain turn never lists the app folders.
+    known_apps = known_apps() if callable(known_apps) else known_apps
+    if not known_apps:
         return None
     name = _resolve_app(m.group("name"), known_apps)
     if name is None:
@@ -476,12 +481,13 @@ def _app_control(original: str, tools: set[str], app_control: bool) -> Instant |
 # --- the entry point ---------------------------------------------------------
 
 def match(text: str, *, tools: set[str] | frozenset[str], app_control: bool,
-          known_apps: Iterable[str] | None = None) -> Instant | None:
+          known_apps: Iterable[str] | Callable[[], Iterable[str]] | None = None) -> Instant | None:
     """The one tool call this utterance names outright, or None.
 
     `tools` are the tool names available to this turn; `app_control` says the
-    app-control switch is on; `known_apps` are installed app names for "open X"
-    (None: that family is off). Pure: no I/O, no clock."""
+    app-control switch is on; `known_apps` are installed app names for "open X",
+    or a function that returns them, called only for an "open X" utterance
+    (None: that family is off). With names given it is pure: no I/O, no clock."""
     trimmed = _trim(text)
     if trimmed is None:
         return None
