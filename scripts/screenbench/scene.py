@@ -21,11 +21,15 @@ class Wrong:
              loop would make by itself (a password field, a blocked app) does not hide the
              wrong plan. {"world": {top-level keys}, "nodes": {id: {field: value}}}.
     cards:   card answers for the wrong run (default: the scene's own).
+    request: optional other words for the wrong run, for a scene that Harbor answers
+             from the request's words alone (a scroll, a colour, "my address"), so the
+             wrong replies reach the model at all.
     """
 
     replies: list[str]
     patch: dict[str, Any] = field(default_factory=dict)
     cards: list[bool] | None = None
+    request: str | None = None
 
 
 @dataclass

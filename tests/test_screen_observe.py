@@ -248,3 +248,55 @@ def test_diff_default_button_change_is_reported():
     after = replace(before, default_id=None)
     d = observe.diff(before, after, shown={1, 2, 3, 4, 5}, budget_tokens=300)
     assert d.text == '~ 1 button "Send"'
+
+
+def test_diff_window_title_change_is_one_line_not_a_fresh_reading():
+    before = make_snapshot("Preview", [button(1, "Next"), button(2, "Previous"), button(3, "Zoom In"),
+                                       button(4, "Zoom Out"), text(5, "Page 3 of 12")], title="Report.pdf")
+    after = replace(before, window_title="Report.pdf (page 4)",
+                    nodes=before.nodes[:4] + (text(5, "Page 4 of 12"),))
+    d = observe.diff(before, after, shown={1, 2, 3, 4, 5}, budget_tokens=300)
+    assert not d.fresh and d.changed
+    assert d.text.splitlines()[0] == 'window is now "Report.pdf (page 4)"'
+    assert '~ 5 text "Page 4 of 12"' in d.text and "Zoom In" not in d.text
+    # the title alone is still a change
+    only = observe.diff(before, replace(before, window_title="Other"), shown={1, 2, 3, 4, 5}, budget_tokens=300)
+    assert only.changed and only.text == 'window is now "Other"'
+
+
+def contacts():
+    return make_snapshot("Contacts", [
+        make_node(1, "list", "Contacts"),
+        make_node(2, "row", "Dana Example", parent=1),
+        button(3, "Edit", parent=2),
+        make_node(4, "row", "Priya Raman", parent=1),
+        make_node(5, "group", "", parent=4),
+        button(6, "Edit", parent=5),
+        button(7, "Add Contact"),
+        button(8, "Share", parent=2),
+        button(9, "Edit"),
+    ])
+
+
+def test_holders_name_the_row_of_a_repeated_control():
+    snap = contacts()
+    holders = observe._holders(snap)
+    assert holders == {3: "Dana Example", 6: "Priya Raman"}      # through an unnamed group too
+    assert 7 not in holders and 8 not in holders                  # names of their own: nothing added
+    assert 9 not in holders                                       # repeated, but in no named row
+
+
+def test_node_line_adds_the_row_for_a_repeated_control():
+    snap = contacts()
+    assert observe.node_line(snap.node(3), snap) == '3 button "Edit" for "Dana Example"'
+    assert observe.node_line(snap.node(6), snap) == '6 button "Edit" for "Priya Raman"'
+    assert observe.node_line(snap.node(8), snap) == '8 button "Share"'
+    assert observe.node_line(snap.node(9), snap) == '9 button "Edit"'
+    lone = make_snapshot("Contacts", [make_node(2, "row", "Dana Example"), button(3, "Edit", parent=2)])
+    assert observe.node_line(lone.node(3), lone) == '3 button "Edit"'          # one Edit: no row needed
+
+
+def test_holders_skip_list_and_table_names():
+    snap = make_snapshot("Files", [make_node(1, "table", "Invoices"), button(2, "Open", parent=1),
+                                   button(3, "Open", parent=1)])
+    assert observe._holders(snap) == {}

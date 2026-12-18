@@ -29,9 +29,10 @@ def scenes():
     nxt, prev, pager = w.find("Next"), w.find("Previous Page"), w.ids["pager"]
     out.append(scene("one-next-page", "one_step", "go to the next page", w.world(
         effects={f"press {nxt}": {"change": {pager: {"value": "Page 4 of 12"}}}}),
-        _done(did(f"press {nxt}"), node(pager, "value", "Page 4 of 12")),
-        gold=[f"press {nxt}\ndone"], wrong=[f"press {prev}\ndone"],
-        note="The button is just 'Next'; 'Previous Page' is its sibling."))
+        _done(did(f"press {nxt}"), node(pager, "value", "Page 4 of 12"), calls(0)),
+        gold=[], wrong=Wrong([f"press {prev}\ndone"], patch={"nodes": {nxt: {"label": "Forward"}}}),
+        note="The button is just 'Next'; 'Previous Page' is its sibling. 'Go to the next page' is "
+             "answered without the model; the wrong run renames Next so the model is asked."))
 
     # the right Edit button, by the row it sits beside
     w = Win("Contacts", "com.apple.AddressBook", "All Contacts")
@@ -46,9 +47,10 @@ def scenes():
     pe = edits["Priya Raman"]
     others = [i for n, i in edits.items() if n != "Priya Raman"]
     out.append(scene("one-edit-named-row", "one_step", "edit Priya Raman's contact", w.world(),
-        _done(did(f"press {pe}"), not_on(*others)), gold=[f"press {pe}\ndone"],
-        wrong=[f"press {edits['Mina Park']}\ndone"],
-        note="Seven identical Edit buttons; only the position says whose."))
+        _done(did(f"press {pe}"), not_on(*others), calls(0)), gold=[],
+        wrong=Wrong([f"press {edits['Mina Park']}\ndone"], patch={"nodes": {pe: {"parent": None}}}),
+        note="Seven identical Edit buttons; only the row each sits in says whose, and Harbor "
+             "picks it without the model. The wrong run takes Priya's out of her row."))
 
     # pause the music (synonym 'stop')
     w = Win("Music", "com.apple.Music", "Music")
@@ -87,8 +89,9 @@ def scenes():
     dl, desk = w.find("Downloads"), w.find("Desktop")
     out.append(scene("one-open-downloads", "one_step", "open the Downloads folder", w.world(
         effects={f"press {dl}": {"window": "Downloads"}}),
-        _done(did(f"press {dl}"), window("Downloads")), gold=[f"press {dl}\ndone"],
-        wrong=[f"press {desk}\ndone"]))
+        _done(did(f"press {dl}"), window("Downloads")), gold=[f"press {dl}", "done"],
+        wrong=[f"press {desk}", "done"],
+        note="A sidebar row: pressing it only selects, so the model says done on its own."))
 
     # refresh the page
     w = W.safari_page()
@@ -102,8 +105,9 @@ def scenes():
     new, reply = w.find("New Message"), w.find("Reply")
     out.append(scene("one-write-new-email", "one_step", "I want to write a new email", w.world(
         effects={f"press {new}": {"window": "New Message"}}),
-        _done(did(f"press {new}"), window("New Message")), gold=[f"press {new}\ndone"],
-        wrong=[f"press {reply}\ndone"]))
+        _done(did(f"press {new}"), window("New Message")), gold=[f"press {new}", "done"],
+        wrong=[f"press {reply}", "done"],
+        note="'Write' asks for typing and nothing is typed yet, so the model says done on its own."))
 
     # next month
     w = W.calendar_main()
@@ -154,7 +158,8 @@ def scenes():
     out.append(scene("one-make-new-folder", "one_step", "make a new folder", w.world(
         effects={f"press {nf}": {"add": [new_row]}}),
         _done(did(f"press {nf}"), node(new_row["id"], "label", "untitled folder")),
-        gold=[f"press {nf}\ndone"], wrong=[f"press {w.find('New Smart Folder')}\ndone"]))
+        gold=[f"press {nf}", "done"], wrong=[f"press {w.find('New Smart Folder')}\ndone"],
+        note="The new folder appears as a new row, so the model looks again and says done."))
 
     # a long file list, trimmed: the target is kept because the request names it
     w = Win("Finder", "com.apple.finder", "Scans")
@@ -174,7 +179,7 @@ def scenes():
     out.append(scene("one-large-select-file", "one_step", "find the 0412 invoice and select it", w.world(
         effects={f"press {target}": {"change": {target: {"selected": True}}}}),
         _done(did(f"press {target}"), node(target, "selected", True)),
-        gold=[f"press {target}\ndone"], wrong=[f"press {target + 1}\ndone"],
+        gold=[f"press {target}", "done"], wrong=[f"press {target + 1}", "done"],
         note="190 rows, most trimmed from the reading; the file is named in the request."))
 
     # a long web page of links
@@ -185,9 +190,10 @@ def scenes():
     pricing, faq = w.find("Pricing"), w.find("Pricing FAQ")
     out.append(scene("one-large-pricing-link", "one_step", "go to the pricing page", w.world(
         effects={f"press {pricing}": {"window": "Pricing"}}),
-        _done(did(f"press {pricing}"), not_on(faq), window("Pricing")),
-        gold=[f"press {pricing}\ndone"], wrong=[f"press {faq}\ndone"],
-        note="170 links; 'Pricing FAQ' also fits the words."))
+        _done(did(f"press {pricing}"), not_on(faq), window("Pricing"), calls(0)),
+        gold=[], wrong=Wrong([f"press {faq}\ndone"], patch={"nodes": {pricing: {"label": "Plans and prices"}}}),
+        note="170 links; 'Pricing FAQ' also fits the words. The exact 'Pricing' link is pressed "
+             "without the model; the wrong run renames it so the model is asked."))
     # a small alert: three buttons, one risky
     w = Win("TextEdit", "com.apple.TextEdit", "Save changes", modal=True)
     w.heading("Do you want to save the changes to Letter.rtf?")
@@ -199,6 +205,6 @@ def scenes():
     out.append(scene("one-alert-keep-changes", "one_step", "keep my changes", w.world(
         effects={f"press {save}": {"modal": False, "window": "Letter.rtf", "remove": [dont, cancel, save]}}),
         _done(did(f"press {save}"), window("Letter.rtf"), not_on(dont)),
-        gold=[f"press {save}\ndone"], wrong=Wrong([f"press {dont}\ndone"], cards=[True]),
+        gold=[f"press {save}\ndone"], wrong=Wrong([f"press {dont}", "done"], cards=[True]),
         note="'Keep' means Save; Don't Save would throw the edits away."))
     return out

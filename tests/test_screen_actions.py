@@ -241,15 +241,16 @@ def test_grammar_root_matches_actions_per_turn():
     assert rule(actions.grammar(snap, actions_per_turn=1), "root") == 'act ("\\n" "done")? | end'
     g3 = rule(actions.grammar(snap, actions_per_turn=3), "root")
     assert g3 == 'act ("\\n" act ("\\n" act)?)? ("\\n" "done")? | end'
-    assert rule(actions.grammar(snap), "end") == '"done" | "ask " say | "fail " say'
+    assert rule(actions.grammar(snap), "end") == '"done" | "ask " say | "fail"'
 
 
 def test_grammar_bounds_strings_and_lists_keys():
     g = actions.grammar(make_snapshot("Notes", [field(1, "Title")]))
     assert f"{{1,{actions.MAX_SET_CHARS}}}" in rule(g, "str")
-    assert f"{{1,{actions.MAX_SAY_CHARS}}}" in rule(g, "say")
+    assert f"{{1,{actions.MAX_ASK_CHARS}}}" in rule(g, "say")
     assert rule(g, "mod") == '"cmd" | "shift" | "alt" | "ctrl"'
-    assert '"return"' in rule(g, "keyname") and "[a-z0-9]" in rule(g, "keyname")
+    assert '"return"' in rule(g, "keyname")
+    assert rule(g, "combo") == '(mod "+")* keyname | (mod "+")+ [a-z0-9]'
     # every rule referenced is defined
     defined = set(re.findall(r"^(\w+) ::=", g, re.M))
     bodies = re.sub(r'"(?:[^"\\]|\\.)*"|\[[^\]]*\]', "", g)
@@ -308,3 +309,118 @@ def test_slots_dedupe_and_apostrophes_are_not_quotes():
 
 def test_slot_lines():
     assert actions.slot_lines({"$1": "lemon cake", "$2": "x"}) == '$1 = "lemon cake"\n$2 = "x"'
+
+
+# ---------------------------------------------------------------------------
+# Grammar built from the request
+# ---------------------------------------------------------------------------
+
+def form_window():
+    return make_snapshot("Mail", [button(1, "Send"), field(3, "To:"), search(9), button(4, "Archive")])
+
+
+def test_request_spans_are_word_runs_never_starting_at_the_first_word():
+    spans = actions.request_spans("add milk, eggs to the list")
+    assert "milk, eggs to the list" in spans and "milk" in spans and "milk," in spans
+    assert not any(s.startswith("add") for s in spans)
+    assert spans.index("milk, eggs to the list") < spans.index("milk")       # longest first
+    assert actions.request_spans('type "hi" now') == ["now"]                 # a run holding a quote is left out
+    assert actions.request_spans("hello") == ["hello"]                       # one word is its own run
+    assert actions.request_spans("") == []
+
+
+def test_wants_typing():
+    for asks in ("type hello", "search for lemon cake", 'call it "Trip"', "go to page 5",
+                 "email dana@example.com", "visit example.com", "add a contact named Ana",
+                 "make a note titled Trip"):
+        assert actions.wants_typing(asks), asks
+    for not_ in ("make it bold", "throw away this note", "click Send", "sort by size"):
+        assert not actions.wants_typing(not_), not_
+
+
+def test_app_names():
+    assert actions.app_names("open Safari") == ["Safari"]
+    assert actions.app_names("open Safari and look up lemon cake")[0] == "Safari"
+    assert "Safari and look" not in actions.app_names("open Safari and look up lemon cake")
+    assert actions.app_names("switch to Mail") == ["Mail"]
+    assert actions.app_names("launch Final Cut Pro") == ["Final Cut Pro", "Final Cut", "Final"]
+    assert actions.app_names("open the first article") == []
+    assert actions.app_names("open a new tab") == []
+    assert actions.app_names("tidy up") == []
+
+
+def test_grammar_with_a_request_types_only_its_words():
+    g = actions.grammar(form_window(), request="type lemon cake in the To field")
+    assert rule(g, "str") == '"\\"" span "\\""'
+    spans = set(re.findall(r'"([^"]*)"', rule(g, "span")))
+    assert "lemon cake" in spans and "type lemon cake" not in spans
+    assert "[^" not in rule(g, "str")                         # no free text anywhere
+
+
+def test_grammar_offers_set_only_when_the_request_asks_for_typing():
+    g = actions.grammar(form_window(), request="archive this message")
+    assert '"set ' not in g and "sid" not in g
+    g = actions.grammar(form_window(), request="archive this message", slots={"$1": "x"})
+    assert ids_in(g, "sid") == {3} and rule(g, "text") == "slot"
+
+
+def test_grammar_search_field_is_a_target_only_for_searching():
+    assert ids_in(actions.grammar(form_window(), request="type hello in the To field"), "sid") == {3}
+    assert ids_in(actions.grammar(form_window(), request="search for hello"), "sid") == {3, 9}
+    assert ids_in(actions.grammar(form_window(), request="find hello"), "sid") == {3, 9}
+    assert ids_in(actions.grammar(form_window()), "sid") == {3, 9}          # without a request: all
+
+
+def test_grammar_open_only_for_apps_the_request_names():
+    g = actions.grammar(form_window(), request="open Safari")
+    assert '"open \\"" app "\\""' in rule(g, "act") and rule(g, "app") == '"Safari"'
+    assert '"open ' not in actions.grammar(form_window(), request="archive this message")
+    assert '"open ' not in actions.grammar(form_window(), request="open the first message")
+    assert '"open \\"" [^' in actions.grammar(form_window())                # without a request: any name
+
+
+def test_grammar_slots_only_types_only_a_slot():
+    g = actions.grammar(form_window(), request='type "hi there" in To', slots={"$1": "hi there"}, slots_only=True)
+    assert rule(g, "text") == "slot" and rule(g, "str") == ""
+    g = actions.grammar(form_window(), request='type hi there in To', slots={}, slots_only=True)
+    assert rule(g, "text") == "str"                                         # no slot: the words still fit
+
+
+def test_grammar_key_needs_a_modifier_for_a_letter_or_digit():
+    combo = rule(actions.grammar(form_window()), "combo")
+    keynames = rule(actions.grammar(form_window()), "keyname")
+    assert "(mod \"+\")+ [a-z0-9]" in combo and "(mod \"+\")* [a-z0-9]" not in combo
+    assert not re.search(r'"[a-z0-9]"', keynames)                          # no single letter is a named key
+    assert '"return"' in keynames and '"escape"' in keynames
+
+
+def test_grammar_ask_is_plain_words_and_fail_is_bare():
+    g = actions.grammar(form_window())
+    assert rule(g, "end") == '"done" | "ask " say | "fail"'
+    assert rule(g, "say") == '"\\"" [A-Za-z0-9 ,\'?-]{1,%d} "\\""' % actions.MAX_ASK_CHARS
+    assert actions.MAX_ASK_CHARS == 90
+
+
+def test_grammar_done_with_action_false_keeps_done_alone():
+    snap = form_window()
+    assert rule(actions.grammar(snap, done_with_action=False), "root") == "act | end"
+    assert rule(actions.grammar(snap, actions_per_turn=3, done_with_action=False), "root") == \
+        'act ("\\n" act ("\\n" act)?)? | end'
+    assert '"done"' in rule(actions.grammar(snap, done_with_action=False), "end")
+
+
+def test_grammar_skip_press_leaves_ids_out():
+    g = actions.grammar(form_window(), skip_press={1})
+    assert ids_in(g, "pid") == {4}
+    g = actions.grammar(form_window(), skip_press={1, 4})
+    assert "pid" not in g and '"press ' not in g
+
+
+def test_slots_from_a_tail_with_several_things_gives_no_slot():
+    for several in ("type Jordan Lee as the name and jordan@example.com as the email",
+                    "type Robin, Sample", "type note: buy milk", "type milk then eggs",
+                    "fill the name field with Robin; Sample", "type a card saying hi",
+                    "type a file called notes", "type a tag named work", "type tea with milk"):
+        assert slots_from(several)[1] == {}, several
+    assert slots_from("type hello world")[1] == {"$1": "hello world"}
+    assert slots_from('type "Robin, Sample" in the name')[1] == {"$1": "Robin, Sample"}   # quotes still a slot

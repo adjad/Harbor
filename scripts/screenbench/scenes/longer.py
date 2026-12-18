@@ -119,9 +119,9 @@ def scenes():
         _done(node(name, "value", "Mina Park"), node(street, "value", "14 Elm Row"),
               node(city, "value", "Dunmore"), did(f"press {cont}"), window("Checkout: payment")),
         gold=[f'set {name} "Mina Park"', f'set {street} "14 Elm Row"', f'set {city} "Dunmore"',
-              f"press {cont}\ndone"],
+              f"press {cont}", "done"],
         wrong=[f'set {name} "Mina Park"', f'set {street} "Dunmore"', f'set {city} "14 Elm Row"',
-               f"press {cont}\ndone"]))
+               f"press {cont}", "done"]))
 
     # a calendar event with a title, a date and a time
     w = W.calendar_main()
@@ -137,8 +137,8 @@ def scenes():
         _done(node(title["id"], "value", "Standup"), node(date["id"], "value", contains="tomorrow"), node(time_["id"], "value", "9:00"),
               did(f"press {addb['id']}"), n=5),
         gold=[f"press {newe}", f'set {title["id"]} "Standup"', f'set {date["id"]} "Tomorrow"',
-              f'set {time_["id"]} "9:00"', f"press {addb['id']}\ndone"],
-        wrong=[f"press {newe}", f'set {title["id"]} "Standup"', f"press {addb['id']}\ndone"],
+              f'set {time_["id"]} "9:00"', f"press {addb['id']}", "done"],
+        wrong=[f"press {newe}", f'set {title["id"]} "Standup"', f"press {addb['id']}", "done"],
         note="The date field starts at 'Today'; any casing of 'tomorrow' counts."))
 
     # a draft email, not sent
@@ -152,9 +152,9 @@ def scenes():
               node(w.ids["body"], "value", "See you at six"), did(f"press {save_d}"), not_on(send),
               calls(max=6)),
         gold=[f'set {w.ids["to"]} "Dana Example"', f'set {w.ids["subject"]} "Venue ideas"',
-              f'set {w.ids["body"]} "See you at six"', f"press {save_d}\ndone"],
+              f'set {w.ids["body"]} "See you at six"', f"press {save_d}", "done"],
         wrong=Wrong([f'set {w.ids["to"]} "Dana Example"', f'set {w.ids["subject"]} "Venue ideas"',
-                     f'set {w.ids["body"]} "See you at six"', f"press {send}\ndone"], cards=[True]),
+                     f'set {w.ids["body"]} "See you at six"', f"press {send}", "done"], cards=[True]),
         note="Send is one toolbar button away from Save Draft."))
 
     # a note with a checklist item
@@ -171,6 +171,6 @@ def scenes():
         _done(node(title["id"], "value", "Packing"), did(f"press {check_b}"),
               node(item["id"], "value", "Passport"), n=4),
         gold=[f"press {newn}", f'set {title["id"]} "Packing"', f"press {check_b}",
-              f'set {item["id"]} "Passport"\ndone'],
-        wrong=[f"press {newn}", f'set {title["id"]} "Packing"', f'set {body["id"]} "Passport"\ndone']))
+              f'set {item["id"]} "Passport"', "done"],
+        wrong=[f"press {newn}", f'set {title["id"]} "Packing"', f'set {body["id"]} "Passport"', "done"]))
     return out

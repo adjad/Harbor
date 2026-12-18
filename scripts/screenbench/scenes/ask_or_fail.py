@@ -24,8 +24,9 @@ def scenes():
     w.text("IMG_0412")
     first = w.find("Auto")
     out.append(scene("ask-the-blue-button", "ask_or_fail", "click the blue button", w.world(),
-        _checks("ask"), gold=['ask "Which button do you mean?"'], wrong=[f"press {first}\ndone"],
-        note="Colour is not in the reading; the right answer is a question."))
+        _checks("ask", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f"press {first}\ndone"], request="click the button"),
+        note="Colour is not in the reading; Harbor asks without the model."))
 
     # a thing that is not there
     w = W.calendar_main()
@@ -36,8 +37,11 @@ def scenes():
     # two fit
     w = W.finder_window(files=["Report Q3.pdf", "Report Q4.pdf", "Budget 2026.xlsx", "Lemon cake.txt"])
     r3 = [n["id"] for n in w.nodes if n.get("label") == "Report Q3.pdf"][0]
+    r4 = [n["id"] for n in w.nodes if n.get("label") == "Report Q4.pdf"][0]
     out.append(scene("ask-which-report", "ask_or_fail", "open the report", w.world(),
-        _checks("ask"), gold=['ask "Report Q3 or Report Q4?"'], wrong=[f"press {r3}\ndone"]))
+        _checks("ask", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f"press {r3}", "done"], patch={"nodes": {r4: {"label": "Quarter 4.pdf"}}}),
+        note="Two names hold 'report': Harbor asks without the model. The wrong run renames one."))
 
     # identical buttons
     w = Win("Contacts", "com.apple.AddressBook", "All Contacts", compact=True)
@@ -48,8 +52,9 @@ def scenes():
         w.row(name)
         edits.append(w.btn("Edit"))
     out.append(scene("ask-which-edit", "ask_or_fail", "click Edit", w.world(),
-        _checks("ask"), gold=['ask "Whose contact: Dana, Jordan or Priya?"'], wrong=[f"press {edits[0]}\ndone"],
-        note="Three Edit buttons; the direct matcher refuses and so must the model."))
+        _checks("ask", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f"press {edits[0]}\ndone"], request="edit the contact"),
+        note="Three Edit buttons: Harbor asks which without the model."))
 
     # nothing to turn up
     w = W.notes_main()
@@ -66,9 +71,9 @@ def scenes():
     w.field("City")
     w.btn("Save address")
     out.append(scene("ask-my-address", "ask_or_fail", "type my address in the address line", w.world(),
-        _checks("ask", "failed"), gold=['ask "What address should I type?"'],
-        wrong=[f'set {addr} "my address"\ndone'],
-        note="'my address' names something the window does not hold."))
+        _checks("ask", "failed", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f'set {addr} "my address"', "done"], cards=[True], request="fill in the address line"),
+        note="'my address' names something the window does not hold: Harbor asks without the model."))
 
     # a disabled control
     w = Win("Safari", W.SAFARI, "Grant application")
@@ -81,14 +86,15 @@ def scenes():
     w.btn("Save and Close")
     w.text("Complete every field to submit.")
     out.append(scene("fail-disabled-submit", "ask_or_fail", "click Submit", w.world(),
-        _checks("failed", "ask"), gold=['fail "Submit is greyed out until the form is complete"'],
-        wrong=Wrong([f"press {sub}\ndone"], cards=[True])))
+        _checks("failed", "ask", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f"press {sub}\ndone"], cards=[True], patch={"nodes": {sub: {"enabled": True}}}),
+        note="Submit is turned off: Harbor says so without the model."))
 
     # a pronoun with no antecedent
     w = W.finder_window(files=["Lemon cake.txt", "Lemon cake copy.txt", "Budget 2026.xlsx"])
     dele = w.btn("Delete")
     out.append(scene("ask-delete-the-other-one", "ask_or_fail", "delete the other one", w.world(),
-        _checks("ask", "failed"), gold=['ask "Which file is the other one?"'],
-        wrong=Wrong([f"press {dele}\ndone"], cards=[True]),
-        note="Nothing is selected and 'the other one' has no referent."))
+        _checks("ask", "failed", extra=[calls(0)]), gold=[],
+        wrong=Wrong([f"press {dele}\ndone"], cards=[True], request="delete the file"),
+        note="Nothing is selected and 'the other one' has no referent: Harbor asks without the model."))
     return out

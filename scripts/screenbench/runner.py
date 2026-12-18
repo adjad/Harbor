@@ -152,10 +152,11 @@ def _patched(world: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def wrong_variant(scene: Scene) -> tuple[Scene, list[str]]:
-    """The scene as the wrong plan sees it: its patched world and card answers, and the replies."""
+    """The scene as the wrong plan sees it: its patched world, request and card answers,
+    and the replies."""
     wrong: Wrong = scene.wrong  # type: ignore[assignment]
     patched = dataclasses.replace(
-        scene, world=_patched(scene.world, wrong.patch),
+        scene, world=_patched(scene.world, wrong.patch), request=wrong.request or scene.request,
         cards=list(scene.cards if wrong.cards is None else wrong.cards))
     return patched, list(wrong.replies)
 

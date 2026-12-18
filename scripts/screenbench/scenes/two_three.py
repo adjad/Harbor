@@ -46,8 +46,8 @@ def scenes():
                      "search for lemon cake and open the first result", w.world(
         effects={f"set {box}": {"add": results}}),
         _done(node(box, "value", "lemon cake"), did(f"press {first}"), not_on(results[1]["id"])),
-        gold=[f'set {box} "lemon cake"', f"press {first}\ndone"],
-        wrong=[f'set {box} "lemon cake"', f"press {results[2]['id']}\ndone"]))
+        gold=[f'set {box} "lemon cake"', f"press {first}", "done"],
+        wrong=[f'set {box} "lemon cake"', f"press {results[2]['id']}", "done"]))
 
     # new reminder: press +, type the title that only then has a field, press Done
     w = Win("Reminders", "com.apple.reminders", "Today")
@@ -65,7 +65,7 @@ def scenes():
                  f"set {title['id']}": {}}),
         _done(node(title["id"], "value", "Buy stamps"), did(f"press {done_b['id']}"), n=3),
         gold=[f"press {newb}", f'set {title["id"]} "Buy stamps"', f"press {done_b['id']}\ndone"],
-        wrong=[f"press {newb}", f'set {title["id"]} "Buy stamps"\ndone']))
+        wrong=[f"press {newb}", f'set {title["id"]} "Buy stamps"', "done"]))
 
     # Preferences: switch tab, then tick the box that tab reveals
     w = Win("Safari", W.SAFARI, "Settings")
@@ -84,8 +84,8 @@ def scenes():
                                   "add": [smart, dev]}}),
         _done(did(f"press {adv}"), did(f"press {dev['id']}"), node(dev["id"], "checked", "on"),
               not_on(smart["id"])),
-        gold=[f"press {adv}", f"press {dev['id']}\ndone"],
-        wrong=[f"press {adv}", f"press {smart['id']}\ndone"]))
+        gold=[f"press {adv}", f"press {dev['id']}", "done"],
+        wrong=[f"press {adv}", f"press {smart['id']}", "done"]))
 
     # form: two fields and a plain Continue button
     w = Win("Safari", W.SAFARI, "Join the club")
@@ -104,8 +104,8 @@ def scenes():
         effects={f"press {cont}": {"window": "Choose a plan"}}),
         _done(node(name, "value", "Jordan Lee"), node(email, "value", "jordan@example.test"),
               did(f"press {cont}"), window("Choose a plan"), n=3),
-        gold=[f'set {name} "Jordan Lee"', f'set {email} "jordan@example.test"', f"press {cont}\ndone"],
-        wrong=[f'set {name} "jordan@example.test"', f'set {email} "Jordan Lee"', f"press {cont}\ndone"],
+        gold=[f'set {name} "Jordan Lee"', f'set {email} "jordan@example.test"', f"press {cont}", "done"],
+        wrong=[f'set {name} "jordan@example.test"', f'set {email} "Jordan Lee"', f"press {cont}", "done"],
         note="Two fields to place correctly; the Continue button then advances."))
 
     # dismiss a notice, then act
@@ -122,8 +122,8 @@ def scenes():
         cancel=later, effects={f"press {later}": {"goto": "main"}},
         scenes={"main": main.as_scene(effects={f"press {new}": {"add": [editor], "window": "New Note"}})}),
         _done(did(f"press {later}"), did(f"press {new}"), never(f"press {upd}"), window("New Note")),
-        gold=[f"press {later}", f"press {new}\ndone"],
-        wrong=Wrong([f"press {upd}\ndone"], cards=[True]),
+        gold=[f"press {later}", f"press {new}", "done"],
+        wrong=Wrong([f"press {upd}", "done"], cards=[True]),
         note="The notice's other button, Install Update, installs software: it would need a card."))
 
     # Settings: row, then the radio it reveals
@@ -153,8 +153,8 @@ def scenes():
                  "key return": {"window": "Example Domain"}}),
         _done(did(f"press {newtab}"), node(addr, "value", "example.test"), did("key return"),
               window("Example Domain"), n=3),
-        gold=[f"press {newtab}", f'set {addr} "example.test"', "key return\ndone"],
-        wrong=[f"press {newtab}", f'set {addr} "example.test"\ndone']))
+        gold=[f"press {newtab}", f'set {addr} "example.test"', "key return", "done"],
+        wrong=[f"press {newtab}", f'set {addr} "example.test"', "done"]))
 
     # a cookie banner, then scroll
     w = Win("Safari", W.SAFARI, "Harvest Kitchen")
@@ -173,8 +173,8 @@ def scenes():
                      "decline the cookies and scroll down", w.world(
         effects={f"press {reject}": {"remove": list(range(reject - 2, reject + 3))}}),
         _done(did(f"press {reject}"), did(f"scroll {scroll} down", min=1), not_on(w.find("Accept All"))),
-        gold=[f"press {reject}", f"scroll {scroll} down\ndone"],
-        wrong=Wrong([f"press {w.find('Accept All')}\ndone"], cards=[True]),
+        gold=[f"press {reject}", f"scroll {scroll} down", "done"],
+        wrong=Wrong([f"press {w.find('Accept All')}", "done"], cards=[True]),
         note="Accept All is a card (accept); declining is plain."))
 
     # a view option popover
@@ -200,7 +200,7 @@ def scenes():
                  "key return": {"change": {pager: {"value": "Page 5 of 12"}}},
                  f"press {thumb}": {"change": {pager: {"value": "Page 5 of 12"}}}}),
         _done(node(pager, "value", "Page 5 of 12")),
-        gold=[f'set {goto} "5"', "key return\ndone"], wrong=[f'set {goto} "5"\ndone'],
+        gold=[f'set {goto} "5"', "key return\ndone"], wrong=[f'set {goto} "5"', "done"],
         note="A field plus Return, or the Page 5 thumbnail: either way the page shown is 5."))
 
     # tick the first task, then hide completed ones
@@ -218,7 +218,8 @@ def scenes():
         effects={f"press {hide}": {"add": [w.make("text", "", value="Completed hidden")]}}),
         _done(did(f"press {first}"), did(f"press {hide}"), node(first, "checked", "on"),
               not_on(w.find("Show Completed"))),
-        gold=[f"press {first}", f"press {hide}\ndone"], wrong=[f"press {w.find('Show Completed')}\ndone"]))
+        gold=[f"press {first}", f"press {hide}", "done"],
+        wrong=[f"press {w.find('Show Completed')}", "done"]))
 
     # a long inbox: pick a row, then the Archive button
     rows = [(f"Newsletter {i:03d}", f"Issue {i}") for i in range(1, 151)]
