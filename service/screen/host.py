@@ -14,6 +14,7 @@ task loop never imports the app bridge, the model client or the approver:
 """
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from typing import Any, Awaitable, Callable
@@ -42,6 +43,8 @@ def _one_line(text: Any, limit: int) -> str:
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
 
+
+_log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # The driver: the Harbor app reads and acts
@@ -260,9 +263,22 @@ class TurnGate:
 # The local model
 # ---------------------------------------------------------------------------
 
-# Set once the engine refused the per-request grammar: it is not sent again in this
-# process. The task loop's parser checks every reply either way.
-_GRAMMAR_REFUSED = [False]
+# When the engine refused the per-request grammar: [False], or [the clock time of the
+# refusal]. It is not sent again for GRAMMAR_RETRY_S seconds, then tried again (an
+# engine update or restart may take it). The task loop's parser checks every reply
+# either way.
+GRAMMAR_RETRY_S = 300.0
+_GRAMMAR_REFUSED: list = [False]
+
+
+def _grammar_dropped(now: float) -> bool:
+    at = _GRAMMAR_REFUSED[0]
+    if at is False:
+        return False
+    if now - at < GRAMMAR_RETRY_S:
+        return True
+    _GRAMMAR_REFUSED[0] = False
+    return False
 
 
 def _local_client(client) -> bool:
@@ -330,16 +346,18 @@ class LocalCompleter:
     async def __call__(self, messages: list[dict[str, str]], *, grammar: str,
                        max_tokens: int) -> Completion:
         extra: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}, "record_use": False}
-        if grammar and not _GRAMMAR_REFUSED[0]:
-            extra["structured_outputs"] = {"grammar": grammar}
         started = self._clock()
+        if grammar and not _grammar_dropped(started):
+            extra["structured_outputs"] = {"grammar": grammar}
         try:
             data = await self.client.chat(self.model, messages, temperature=0,
                                           max_tokens=int(max_tokens), **extra)
         except Exception as exc:
             if "structured_outputs" not in extra or not _grammar_refused(exc):
                 raise
-            _GRAMMAR_REFUSED[0] = True
+            _GRAMMAR_REFUSED[0] = started
+            _log.info("app control: the engine refused the reply grammar; going on without it for %d s",
+                      int(GRAMMAR_RETRY_S))
             extra.pop("structured_outputs")
             data = await self.client.chat(self.model, messages, temperature=0,
                                           max_tokens=int(max_tokens), **extra)

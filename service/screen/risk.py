@@ -38,7 +38,8 @@ confirm (both paths)
 - quit, log out, lock and force-quit combos; cmd+delete; cmd+shift+d in mail.
 - pressing a control whose label, value or placeholder holds a CONFIRM_WORDS word
   (a pop-up, menu button or tab only opens a list: its choice is judged instead; a
-  list row or cell selects an item, and its name is not an action); a label that
+  list row or cell selects an item and is judged only when its label reads as an
+  action, `row_reason`); a label that
   is only a price ("$4.99", "US$4.99", "4,99 EUR"); a label that is a CONFIRM_ALONE
   word, or, on a button, link or menu item, starts with one of FIRST_WORD_ALONE
   ("Call Mum", "Order now").
@@ -61,7 +62,11 @@ confirm (both paths)
 
 confirm (model path only, `read_untrusted`: window text has been shown to the model)
 - `open` of an app the request does not name ("Switch to X?").
-- a `set` whose text is not from the request, in every app.
+- a `set` whose text is not from the request, in every app; a `set` into a
+  multi-line text area that already holds text (it would all be replaced).
+  "From the request": in the task AND, inside a use_app call, in the person's own
+  message for the turn (turn.person_said); the same for an app named in `open`.
+- a price anywhere in a pressed control's name ("Rent $3.99", "$4.99/month").
 - pressing a control with no name (except list rows and cells), or one whose name
   has a word mixing Latin with Cyrillic or Greek letters (a look-alike); the same
   for a menu title.
@@ -81,6 +86,7 @@ import unicodedata
 from .actions import combo_parts, normalise_combo
 from .contract import Action, Node, Snapshot, Verdict
 from .say import combo_text, menu_text, node_name
+from .turn import person_words
 
 # ---------------------------------------------------------------------------
 # Never: apps. (reason, exact names, bundle ids, bundle id prefixes, name prefixes)
@@ -97,19 +103,23 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
                 "com.bitwarden.desktop", "com.dashlane.dashlane", "com.lastpass.lastpass",
                 "org.keepassxc.keepassxc", "in.sinew.enpass-desktop", "com.nordsec.nordpass",
                 "me.proton.pass.electron", "com.apple.passwords", "com.apple.keychainaccess",
-                "com.hicknhacksoftware.macpass", "in.sinew.enpass"}),
+                "com.hicknhacksoftware.macpass", "in.sinew.enpass", "com.agilebits.onepassword4",
+                "com.dashlane.dashlanephonefinal", "com.keepersecurity.passwordmanager",
+                "com.lastpass.lastpassmacdesktop", "com.markmcguill.strongbox.mac"}),
      ("com.1password.", "com.agilebits.", "com.bitwarden.", "com.dashlane.", "com.lastpass.",
       "org.keepassxc.", "com.nordsec.", "me.proton.pass", "in.sinew.enpass", "com.markmcguill.strongbox",
       "com.keepersecurity."),
      ()),
     ("Harbor doesn't touch sign-in or permission dialogs.",
      frozenset({"securityagent", "coreauthui", "coreautha", "coreauthd", "usernotificationcenter",
-                "coreservicesuiagent", "tccd", "universalaccessauthwarn", "loginwindow", "authorizationhost"}),
+                "coreservicesuiagent", "coreservices ui agent", "tccd", "universalaccessauthwarn", "loginwindow",
+                "authorizationhost", "localauthenticationuiagent"}),
      frozenset({"com.apple.securityagent", "com.apple.coreauthui", "com.apple.localauthentication.uiagent",
                 "com.apple.usernotificationcenter", "com.apple.coreservicesuiagent", "com.apple.tccd",
                 "com.apple.universalaccessauthwarn", "com.apple.loginwindow", "com.apple.authorizationhost",
-                "com.apple.coreauthd"}),
-     ("com.apple.tcc", "com.apple.localauthentication"), ()),
+                "com.apple.coreauthd", "com.apple.coreautha", "com.apple.coreservices.uiagent",
+                "com.apple.accessibility.universalaccessauthwarn"}),
+     ("com.apple.tcc", "com.apple.tcc.", "com.apple.localauthentication"), ()),
     ("Harbor doesn't use terminal apps.",
      frozenset({"terminal", "iterm", "iterm2", "warp", "kitty", "wezterm", "alacritty", "ghostty", "hyper",
                 "tabby", "rio", "cool-retro-term"}),
@@ -125,29 +135,43 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
                 "pycharm", "webstorm", "goland", "clion", "rider", "rubymine", "phpstorm", "datagrip",
                 "rustrover", "appcode", "aqua", "dataspell", "kiro", "trae", "void", "positron", "code - oss",
                 "bbedit", "textmate", "emacs", "macvim", "script debugger", "keyboard maestro",
-                "keyboard maestro editor", "hammerspoon"}),
+                "keyboard maestro editor", "hammerspoon", "aquamacs"}),
      frozenset({"com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
                 "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.vscodium",
                 "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.apple.dt.xcode",
                 "com.panic.nova", "com.google.android.studio", "com.visualstudio.code.oss",
-                "com.barebones.bbedit", "org.gnu.emacs", "org.vim.macvim", "org.hammerspoon.hammerspoon"}),
+                "com.barebones.bbedit", "org.gnu.emacs", "org.vim.macvim", "org.hammerspoon.hammerspoon",
+                "org.gnu.aquamacs", "com.macromates.textmate.preview", "com.rstudio.positron", "com.sublimetext.3",
+                "com.sublimetext.4", "com.trae.app", "com.voideditor.code", "com.vscodium.codium",
+                "dev.kiro.desktop", "dev.zed.zed", "dev.zed.zed-preview", "com.latenightsw.scriptdebugger8",
+                "com.stairways.keyboardmaestro.editor", "com.stairways.keyboardmaestro.engine"}),
      ("com.microsoft.vscode", "com.vscodium.", "dev.zed.", "com.jetbrains.", "com.sublimetext.", "com.apple.dt.",
       "com.google.android.studio", "com.exafunction.", "com.macromates.textmate", "com.barebones.bbedit",
-      "com.latenightsw.scriptdebugger", "com.stairways.keyboardmaestro"),
+      "com.latenightsw.scriptdebugger", "com.stairways.keyboardmaestro", "com.trae.", "com.voideditor.",
+      "dev.kiro.", "com.rstudio.positron"),
      ("intellij idea ", "pycharm ", "webstorm ", "goland ", "clion ", "rider ", "rubymine ", "phpstorm ",
       "datagrip ", "rustrover ", "android studio ", "sublime text ", "xcode-")),
     ("Harbor doesn't use remote control apps.",
      frozenset({"screen sharing", "remote desktop", "apple remote desktop", "teamviewer", "anydesk"}),
-     frozenset({"com.apple.screensharing", "com.apple.remotedesktop", "com.philandro.anydesk"}),
+     frozenset({"com.apple.screensharing", "com.apple.remotedesktop", "com.philandro.anydesk",
+                "com.apple.remotedesktopagent", "com.teamviewer.teamviewer"}),
      ("com.teamviewer.", "com.philandro."), ()),
+    ("Harbor doesn't use launchers or system tools.",
+     frozenset({"raycast", "alfred", "launchbar", "activity monitor", "disk utility", "migration assistant",
+                "boot camp assistant", "directory utility", "console"}),
+     frozenset({"com.raycast.macos", "at.obdev.launchbar", "com.apple.activitymonitor", "com.apple.diskutility",
+                "com.apple.migrateassistant", "com.apple.bootcampassistant", "com.apple.directoryutility",
+                "com.apple.console"}),
+     ("com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar"), ("alfred ",)),
     ("Harbor doesn't use virtual machines or container tools.",
      frozenset({"docker", "docker desktop", "utm", "parallels desktop", "vmware fusion", "virtualbox"}),
-     frozenset({"com.docker.docker", "com.utmapp.utm", "com.vmware.fusion", "org.virtualbox.app.virtualbox"}),
+     frozenset({"com.docker.docker", "com.utmapp.utm", "com.vmware.fusion", "org.virtualbox.app.virtualbox",
+                "com.parallels.desktop.console"}),
      ("com.docker.", "com.utmapp.", "com.parallels.", "com.vmware.", "org.virtualbox."), ()),
     ("Harbor doesn't change System Settings with app control.",
      frozenset({"system settings", "system preferences"}),
      frozenset({"com.apple.systempreferences", "com.apple.settings"}),
-     ("com.apple.systempreferences.", "com.apple.settings."), ()),
+     ("com.apple.systempreferences.", "com.apple.settings.", "com.apple.systemsettings"), ()),
 )
 
 # Harbor's own bundle ids, for the integrator to fill. Any bundle id containing
@@ -165,6 +189,7 @@ HARBOR_BUNDLE_IDS: frozenset[str] = frozenset({"com.harbor.assistant"})
 CONFIRM_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This sends or posts something for others to see.",
      ("send", "resend", "unsend", "post", "repost", "publish", "tweet", "retweet", "submit", "upload",
+      "deploy", "release", "enable sharing", "merge",
       # the send word of a few other languages, best effort (the Mac itself must be English)
       "senden", "envoyer", "enviar", "inviare", "verzenden", "verstuur")),
     ("This deletes or throws something away.",
@@ -174,9 +199,11 @@ CONFIRM_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This replaces or resets what is there now.",
      ("overwrite", "replace", "format", "reset", "restore", "revert")),
     ("This spends money or places an order.",
-     ("buy", "purchase", "pay", "checkout", "check out", "place order", "order now",
-      "complete order", "submit order", "confirm order", "cancel order", "subscribe", "unsubscribe",
-      "cancel subscription", "transfer", "donate", "withdraw")),
+     ("buy", "purchase", "pay", "checkout", "check out", "place order", "place your order", "order now",
+      "complete order", "submit order", "confirm order", "cancel order", "pre order", "preorder", "reorder",
+      "subscribe", "unsubscribe", "cancel subscription", "free trial", "start trial", "upgrade", "transfer",
+      "donate", "withdraw", "deposit", "invest", "redeem", "rent", "bid", "sell", "trade", "swap", "stake",
+      "book now", "reserve now")),
     ("This installs or removes software.", ("install", "uninstall")),
     ("This runs a program or a script.", ("run", "execute", "open anyway")),
     ("This signs, agrees or gives a permission.",
@@ -184,7 +211,8 @@ CONFIRM_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This shares something with other people.", ("share", "invite")),
     ("This reports someone or something.", ("report",)),
     ("This calls someone, answers or ends a call, or leaves a conversation.",
-     ("audio call", "video call", "voice call", "call back", "start call", "join call", "end call",
+     ("audio call", "video call", "voice call", "call back", "start call", "join call", "join meeting",
+      "end call",
       "hang up", "facetime", "decline", "leave")),
     ("This blocks or unblocks someone.", ("block", "unblock")),
     ("This prints.", ("print",)),
@@ -202,10 +230,12 @@ CONFIRM_ALONE: dict[str, str] = {
     "call": "This calls someone, answers or ends a call, or leaves a conversation.",
     "book": "This books or reserves something.",
     "reserve": "This books or reserves something.",
+    "tip": "This spends money or places an order.",
+    "join": "This joins a call, a meeting or a group.",
 }
 # The CONFIRM_ALONE words that also ask as the first word of a pressed label. "get"
 # is not one: "Get Directions", "Get Started" are everyday.
-FIRST_WORD_ALONE = frozenset({"order", "call", "book", "reserve"})
+FIRST_WORD_ALONE = frozenset({"order", "call", "book", "reserve", "tip", "join"})
 # Labels starting like this are not the first-word case: they sort or list.
 FIRST_WORD_EXCEPTIONS: tuple[str, ...] = ("order by", "call history", "call log")
 # Roles whose press is the label's action (the first-word rule applies).
@@ -227,16 +257,49 @@ CONFIRM_EXCEPTIONS: frozenset[str] = frozenset({
     "get info", "get help", "get started", "call history", "call log", "clear search", "clear text",
     "clear filter", "clear filters", "clear selection", "clear formatting", "block quote", "code block",
     "print preview",
+    # second set (third audit): editing commands and notes that share a word with an action
+    "release notes", "merge cells", "merge all windows", "swap lines", "join lines",
 })
+
+# Two-word nouns taken out of a label before the words are looked for, because the
+# confirm word in them is part of a name, not an action: "Post office hours".
+# Only these exact two words go; any other confirm word in the label still asks.
+NOUN_COMPOUNDS: tuple[str, ...] = ("post office", "trade winds", "release notes")
+
+# A list row or a cell selects an item, and its label is usually the item's name
+# ("Report.pdf", "Trash", "Order 1042 from Lopez Print Shop", a reminder "Call the
+# plumber"). It is judged like a button only when the label reads as an action:
+# it begins with a CONFIRM_WORDS word or phrase ("Delete me later", "Pay $4,000 now"),
+# or holds a price together with a money word ("Invoice 12: pay $40"). Not when it is
+# one of these single-word names of a place (mailboxes, folders), or a file name.
+ROW_NAME_WORDS = frozenset({"trash", "junk", "spam", "bin", "report", "sent", "drafts", "archive", "print",
+                            "post", "share", "transfer", "release", "trade"})
+_FILE_NAME = re.compile(r"^[^\s/]+\.[a-z0-9]{1,5}$", re.I)
 
 # A menu item whose title ends in "…" opens a dialog, where the real choice is made.
 # These words do not ask there (menu paths only: their titles come from the app).
 # Destructive and outward words (delete, clear, quit, send, install…) still ask.
 DIALOG_WORDS = frozenset({"print", "share", "export", "find", "replace", "save", "open", "import"})
 
-# A label that is only a price ("$4.99", "US$4.99", "USD 4.99", "4,99 €") buys something.
 _CURRENCY_CODES = ("usd|eur|gbp|jpy|inr|cad|aud|nzd|chf|cny|rmb|hkd|sgd|sek|nok|dkk|pln|czk|huf|mxn|brl|"
                    "krw|zar|try|rub|ils|aed|sar|thb|idr|php|myr|twd|vnd")
+# Inside a longer label "try 3 times" and "PHP 8" are not prices: those two codes count
+# only when the label is nothing but the price.
+_CODES_ANYWHERE = "|".join(c for c in _CURRENCY_CODES.split("|") if c not in ("try", "php"))
+
+# A price anywhere in a label ("Rent $3.99", "$4.99/month", "4.99 USD/yr", "9.99 per
+# month"): a currency symbol or code right next to an amount, or an amount per a
+# period. Plain numbers, "10 PTS", "USB 3", dates, times, pages and percentages are not.
+_SYM = "$€£¥₹₩₽₺₪"
+_PRICE_ANYWHERE = re.compile(
+    r"(?:^|[^\w])[a-z]{0,3}[" + _SYM + r"]\s?\d"
+    r"|\d[\d.,]*\s?[" + _SYM + r"]"
+    r"|\b(?:" + _CODES_ANYWHERE + r")\s?\d|\d[\d.,]*\s?(?:" + _CODES_ANYWHERE + r")\b"
+    r"|\d+[.,]\d\d\s?(?:/|per\s)\s?(?:month|mo|year|yr|week|wk|day)\b", re.I)
+# Money words a row's label must hold, with a price, to count as a payment.
+ROW_MONEY_WORDS = ("pay", "buy", "purchase", "order", "checkout", "transfer", "donate", "tip", "rent", "bid")
+
+# A label that is only a price ("$4.99", "US$4.99", "USD 4.99", "4,99 €") buys something.
 _SYMBOL = r"(?:[a-z]{0,3}[$€£¥₹₩₽₺₪]|(?:" + _CURRENCY_CODES + r")\b)"
 _AMOUNT = r"\d[\d.,\s]*\d|\d"
 _PRICE = re.compile(r"^\s*(?:" + _SYMBOL + r"\s?(?:" + _AMOUNT + r")|(?:" + _AMOUNT + r")\s?(?:[$€£¥₹₩₽₺₪]|(?:"
@@ -258,13 +321,14 @@ MENU_BAR_TITLES = frozenset({"apple", "file", "edit", "view", "format", "window"
 # asks: an app's own shortcuts can delete, send or move things, and Harbor can't
 # know them. Return/Enter, Space on a focused control, delete/forwarddelete (no card
 # only in a focused text element) and single printable keys have their own rules.
-# Not listed: cmd+p (prints), cmd+w (closes), cmd+v (pastes), cmd+q (quits).
+# Not listed: cmd+p (prints), cmd+w (closes), cmd+v (pastes), cmd+q (quits), cmd+o
+# (in Finder it opens the selected file, which can be a script).
 _ARROWS = ("up", "down", "left", "right")
 _ARROW_MODS = ("", "shift+", "alt+", "cmd+", "shift+alt+", "cmd+shift+", "cmd+alt+", "cmd+shift+alt+")
 MODEL_KEYS_ALLOWED: frozenset[str] = frozenset(
     {"escape", "tab", "shift+tab", "pageup", "pagedown", "home", "end", "space"}
     | {m + a for m in _ARROW_MODS for a in _ARROWS}
-    | {f"cmd+{k}" for k in ("a", "c", "f", "g", "z", "s", "n", "t", "l", "r", "b", "i", "u", "o", "equal",
+    | {f"cmd+{k}" for k in ("a", "c", "f", "g", "z", "s", "n", "t", "l", "r", "b", "i", "u", "equal",
                              "minus", "comma", "leftbracket", "rightbracket")}
     | {f"cmd+{d}" for d in "0123456789"}
     | {"cmd+shift+g", "cmd+shift+z"}
@@ -372,6 +436,8 @@ def confirm_reason(label: str, *, first_word: bool = False, dialog: bool = False
     whole = norm.strip()
     if whole in CONFIRM_EXCEPTIONS:
         return None
+    norm = _without_compounds(norm)
+    whole = norm.strip()
     if whole in CONFIRM_ALONE:
         return CONFIRM_ALONE[whole]
     first = whole.split(" ", 1)[0] if whole else ""
@@ -384,6 +450,32 @@ def confirm_reason(label: str, *, first_word: bool = False, dialog: bool = False
                 continue
             if f" {w} " in norm:
                 return reason
+    return None
+
+
+def _without_compounds(norm: str) -> str:
+    for compound in NOUN_COMPOUNDS:
+        norm = norm.replace(f" {compound} ", " ")
+    return norm
+
+
+_MONEY = "This spends money or places an order."
+
+
+def row_reason(label: str) -> str | None:
+    """The reason a list row's or cell's label reads as an action, else None (it
+    names the item it selects). See ROW_NAME_WORDS."""
+    text = canonical(label).strip()
+    norm = normalise_words(label)
+    whole = norm.strip()
+    if not whole or whole in ROW_NAME_WORDS or whole in CONFIRM_EXCEPTIONS or _FILE_NAME.match(text):
+        return None
+    if _PRICE_ANYWHERE.search(text) and any(f" {w} " in norm for w in ROW_MONEY_WORDS):
+        return _MONEY
+    whole = _without_compounds(norm).strip()
+    for reason, words in _WORDS:
+        if any(whole == w or whole.startswith(w + " ") for w in words):
+            return reason
     return None
 
 
@@ -452,15 +544,27 @@ def _norm_text(text: str) -> str:
 
 
 def from_request(text: str, request: str) -> bool:
-    """True when `text` (normalised) is part of the person's request. Empty is not."""
+    """True when `text` (normalised) is part of the request. Empty is not.
+
+    `request` is the use_app task, written by the main model. Inside a use_app call
+    (service/screen/tools.py binds `turn.person_said`) the text must also be part of
+    the person's own message for the turn, so a task steered by something the main
+    model read cannot make its own words card-free."""
     norm = _norm_text(text)
-    return bool(norm) and norm in _norm_text(request)
+    if not norm or norm not in _norm_text(request):
+        return False
+    words = person_words()
+    return words is None or norm in _norm_text(words)
 
 
 def app_named(app: str, request: str) -> bool:
-    """True when the request names this app as whole words ("open Mail", "in Safari")."""
+    """True when the request names this app as whole words ("open Mail", "in Safari"),
+    and, inside a use_app call, the person's own message names it too."""
     name = normalise_words(app_key(app)).strip()
-    return bool(name) and f" {name} " in normalise_words(request)
+    if not name or f" {name} " not in normalise_words(request):
+        return False
+    words = person_words()
+    return words is None or f" {name} " in normalise_words(words)
 
 
 def _app(snap: Snapshot) -> str:
@@ -493,15 +597,19 @@ def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted:
             where = f"Press {how} on an unnamed button" if how else "Press an unnamed button"
             return Verdict("confirm", reason=_UNNAMED, title=f"{where} in {app}")
         return Verdict("allow")
-    if node.role in SELECT_ROLES:
-        return Verdict("allow")         # selects an item: its name is not an action
     shown = name if canonical(node.label) or canonical(node.placeholder) else _clip(node.value, 32)
     title = f'Press {how} on "{shown}" in {app}' if how else f'Press "{shown}" in {app}'
     if read_untrusted and any(mixes_scripts(n) for n in names):
         return Verdict("confirm", reason=_MIXED, title=title)
+    if node.role in SELECT_ROLES:
+        # selects an item: judged only when its label reads as an action (row_reason)
+        reason = next((r for r in (row_reason(n) for n in names if canonical(n)) if r), None)
+        return Verdict("confirm", reason=reason, title=title) if reason else Verdict("allow")
     first_word = node.role in ACTION_ROLES
     reason = next((r for r in (confirm_reason(n, first_word=first_word) for n in names if canonical(n)) if r),
                   None)
+    if reason is None and read_untrusted and any(_PRICE_ANYWHERE.search(canonical(n)) for n in names):
+        reason = _MONEY                 # a price anywhere in a control's name, on the model path
     if reason:
         return Verdict("confirm", reason=reason, title=title)
     return Verdict("allow")
@@ -561,6 +669,11 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
         if is_chat_app(snapshot) and "\n" in action.text:
             return Verdict("confirm", reason="A new line here sends the message.",
                            title=f'Type in "{name}" in {app}')
+        if (read_untrusted and target is not None and target.role == "textarea"
+                and canonical(target.value)):
+            # `set` replaces the whole value: a note or a message body would be wiped.
+            return Verdict("confirm", reason="Everything already in this field would be replaced.",
+                           title=f'Replace the text in "{name}" in {app}')
         if read_untrusted and action.text and not from_request(action.text, request):
             return Verdict("confirm", reason="This text was put together from what is on screen, "
                                              "not taken from your words.",

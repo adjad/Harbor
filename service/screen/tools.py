@@ -27,7 +27,7 @@ from typing import Any
 
 from service.screen import host, settings
 from service.screen.contract import Action, Outcome, Step, limits_for
-from service.screen.turn import REMOTE_REFUSAL, on_this_mac
+from service.screen.turn import REMOTE_REFUSAL, on_this_mac, person_said
 from service.screen.turn import current as current_turn
 from service.tools.registry import not_done, register
 
@@ -196,9 +196,12 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
     # still audited with the steps it performed.
     progress = Outcome(status="stopped", summary="")
     try:
-        outcome = await run_task(request, driver=wrapped, complete=completer, gate=gate,
-                                 limits=limits_for(getattr(completer, "model", "")), task_id=task_id,
-                                 outcome=progress)
+        # Text typed and apps opened without a card must be in the task AND in the
+        # person's own message for the turn (service/screen/risk.py from_request).
+        with person_said(turn.prompt if turn is not None else ""):
+            outcome = await run_task(request, driver=wrapped, complete=completer, gate=gate,
+                                     limits=limits_for(getattr(completer, "model", "")), task_id=task_id,
+                                     outcome=progress)
     except asyncio.CancelledError:
         progress.status, progress.summary, progress.error = "stopped", "Stopped", "cancelled"
         progress.ms = int((time.monotonic() - started) * 1000)

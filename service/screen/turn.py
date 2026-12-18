@@ -32,6 +32,9 @@ class Turn:
     emit: Any = None
     client: Any = None
     model: str = ""
+    # The person's own message for this turn (the last user message run_agent was
+    # given), "" when there is none. Added for service/screen/risk.py.
+    prompt: str = ""
 
 
 _TURN: ContextVar[Turn | None] = ContextVar("harbor_screen_turn", default=None)
@@ -43,8 +46,43 @@ _POSITIONAL = ("client", "model", "messages", "emit", "approver")
 _ON_THIS_MAC: ContextVar[bool] = ContextVar("harbor_screen_on_this_mac", default=False)
 
 
+# Inside a use_app call: the person's own words for the turn ("" when unknown). None
+# outside one (unit tests, the bench), where the task alone is the request.
+_PERSON: ContextVar[str | None] = ContextVar("harbor_screen_person_words", default=None)
+
+
 def current() -> Turn | None:
     return _TURN.get()
+
+
+def person_words() -> str | None:
+    return _PERSON.get()
+
+
+@contextmanager
+def person_said(text: str) -> Iterator[None]:
+    """Bind the person's own words while one use_app task runs (service/screen/tools.py)."""
+    token = _PERSON.set(text if isinstance(text, str) else "")
+    try:
+        yield
+    finally:
+        _PERSON.reset(token)
+
+
+def last_user_text(messages: Any) -> str:
+    """The text of the last user message in a chat message list, or ""."""
+    if not isinstance(messages, (list, tuple)):
+        return ""
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return " ".join(part.get("text", "") for part in content
+                                if isinstance(part, dict) and isinstance(part.get("text"), str))
+            return ""
+    return ""
 
 
 def on_this_mac() -> bool:
@@ -77,7 +115,8 @@ def scoped(function):
         given = dict(zip(_POSITIONAL, args))
         given.update({k: kwargs[k] for k in _POSITIONAL if k in kwargs})
         token = _TURN.set(Turn(approver=given.get("approver"), emit=given.get("emit"),
-                               client=given.get("client"), model=str(given.get("model") or "")))
+                               client=given.get("client"), model=str(given.get("model") or ""),
+                               prompt=last_user_text(given.get("messages"))))
         try:
             return await function(*args, **kwargs)
         finally:

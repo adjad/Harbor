@@ -113,6 +113,9 @@ the backend asked for; `service/screen/risk.py` and
 - remote-control apps (Screen Sharing, Remote Desktop, TeamViewer, AnyDesk), which
   pass keys to another computer, and virtual machines and containers (Docker
   Desktop, UTM, Parallels Desktop, VMware Fusion, VirtualBox);
+- launchers and system tools that run, open or change anything on the Mac (Raycast,
+  Alfred, LaunchBar, Activity Monitor, Disk Utility, Migration Assistant, Boot Camp
+  Assistant, Directory Utility, Console);
 - `open` with a path, a file name ending in `.app` that names a never-list app, or a
   link: apps are opened by name only;
 - `open` or a menu item whose name holds a hidden character (control, zero-width or
@@ -130,14 +133,23 @@ Names are judged as the app would match them: accents, compatibility forms
 **A card every time** (not something "always allow" can cover):
 
 - a control whose label, value or placeholder says it sends, posts, submits,
-  uploads, deletes, clears, empties, reverts, pays, buys, donates, withdraws,
-  approves, reports, installs, runs, signs, declines, leaves, blocks, prints, shuts
-  down or restarts something, or is only a price ("$4.99", "US$4.99", "4,99 EUR").
-  Words are whole words. "Call", "Order", "Book" and "Reserve" ask on their own or
-  as the first word of a button, link or menu item ("Call Mum", "Order now"), not in
-  a reminder called "Call the plumber". List rows and cells select an item, so
-  their names ("Report.pdf") are not read as actions. A short list of whole labels
-  ("Get Info", "Clear Search") never asks; "Clear Search History" does;
+  uploads, publishes, deploys, releases or merges; deletes, clears, empties or
+  reverts; pays, buys, orders, rents, bids, sells, trades, swaps, stakes,
+  subscribes, starts a free trial, upgrades, donates, deposits, invests, redeems,
+  transfers or withdraws; approves, signs, accepts, allows or grants; reports,
+  installs, runs, declines, leaves, blocks, prints, shuts down or restarts
+  something, or is only a price ("$4.99", "US$4.99", "4,99 EUR"). Words are whole
+  words. "Call", "Order", "Book", "Reserve", "Tip" and "Join" ask on their own or as
+  the first word of a button, link or menu item ("Call Mum", "Order now", "Join
+  meeting"), not in a reminder called "Call the plumber". "Accept" asks wherever it
+  is, cookie banners included. A short list of whole labels ("Get Info", "Clear
+  Search", "Release Notes", "Merge Cells", "Join Lines") never asks; "Clear Search
+  History" does. A few two-word names ("Post office", "Release notes") are not read
+  as actions;
+- a list row or cell only when its label reads as an action: it begins with one of
+  those words ("Delete me later", "Pay $4,000 now"), or holds a price with a money
+  word. A row that names an item ("Report.pdf", "Trash", "Order 1042 from Lopez
+  Print Shop") is a selection;
 - a menu item when any part of its path says one of those things. A last item
   ending in "…" opens a dialog where the real choice is made, so Print…, Share…,
   Export…, Find…, Replace…, Save…, Open… and Import… don't ask; Delete…, Clear
@@ -161,7 +173,13 @@ line and does not ask, except in chat apps.
 written by anyone):
 
 - typing text that is not taken from your request, in any app (the card shows the
-  text and the field);
+  text and the field). "Your request" means both the task Harbor's main model wrote
+  and your own message for the turn: text typed, and apps opened, without a card
+  must be in both;
+- typing into a multi-line text area that already holds text, because the whole
+  text would be replaced ("Replace the text in "Note body" in Notes");
+- a price anywhere in a control's name ("Rent $3.99", "$4.99/month"); plain numbers,
+  dates, times, pages and percentages are not prices;
 - Return in a browser field whose text is not from your request; Return with a
   modifier in a text area, unless its text is from your request; Return in any other
   text field holding text not from your request, when no default button would be
@@ -171,8 +189,9 @@ written by anyone):
   and cmd+grave;
 - every other key combo except a short list kept as data in `risk.py`: Escape, Tab,
   arrows (also with Shift, Option or Command), Page Up/Down, Home, End, Space, and
-  cmd+A, C, F, G, shift+G, Z, shift+Z, S, N, T, L, R, B, I, U, O, =, -, comma, [, ]
-  and 0 to 9. Delete and Forward Delete run only with a text element focused. An
+  cmd+A, C, F, G, shift+G, Z, shift+Z, S, N, T, L, R, B, I, U, =, -, comma, [, ]
+  and 0 to 9. (cmd+O is not on it: in Finder it opens the selected file, which can
+  be a script.) Delete and Forward Delete run only with a text element focused. An
   app's own shortcuts can delete, send or move things, and Harbor can't know them;
 - pressing a button with no name, or one whose name mixes Latin letters with
   Cyrillic or Greek ones in a word (a look-alike).
@@ -191,8 +210,10 @@ to the audit log with the steps it took.
 
 App control runs only for a request made on this Mac: a turn from a paired phone is
 refused ("App control only runs when you ask on this Mac."), and so are its instant
-commands ("click Export"). The phone gateway marks the turns it forwards; the phone
-cannot set or clear that mark.
+commands ("click Export"). The backend tells them apart by the key a request came in
+with: the phone gateway's link key means the phone, and while the backend requires
+the Harbor app's per-launch key, only a request holding it counts as this Mac. The
+gateway also marks the turns it forwards; the phone cannot set or clear that mark.
 
 The cards name the task as "The task: …", because the task is written by Harbor's
 main model, not quoted from you.

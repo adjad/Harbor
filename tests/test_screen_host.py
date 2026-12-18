@@ -379,12 +379,21 @@ def test_one_call_with_the_grammar_thinking_off_and_temperature_zero():
                       "record_use": False}            # never in "Learn from my use" (finding 8)
 
 
-def test_an_engine_that_refuses_the_grammar_is_asked_again_without_it_and_never_again():
-    engine = Engine(refused('{"detail": "unknown field structured_outputs"}'), answer(), answer())
-    complete = host.LocalCompleter(engine, "m")
-    assert run(complete(MESSAGES, grammar="g", max_tokens=40)).text == "press 3"
-    run(complete(MESSAGES, grammar="g", max_tokens=40))
-    assert ["structured_outputs" in call[2] for call in engine.calls] == [True, False, False]
+def test_an_engine_that_refuses_the_grammar_is_asked_again_without_it_for_five_minutes(caplog):
+    now = [100.0]
+    engine = Engine(refused('{"detail": "unknown field structured_outputs"}'), answer(), answer(),
+                    refused('{"detail": "unknown field structured_outputs"}'), answer(), answer())
+    complete = host.LocalCompleter(engine, "m", clock=lambda: now[0])
+    with caplog.at_level("INFO", logger="service.screen.host"):
+        assert run(complete(MESSAGES, grammar="g", max_tokens=40)).text == "press 3"
+        now[0] += host.GRAMMAR_RETRY_S - 1
+        run(complete(MESSAGES, grammar="g", max_tokens=40))          # still within the five minutes
+        now[0] += 2
+        run(complete(MESSAGES, grammar="g", max_tokens=40))          # tried again, refused again
+        run(complete(MESSAGES, grammar="g", max_tokens=40))
+    assert ["structured_outputs" in call[2] for call in engine.calls] == [True, False, False, True, False, False]
+    dropped = [r for r in caplog.records if "grammar" in r.getMessage()]
+    assert len(dropped) == 2                                         # once per refusal, not per call
 
 
 @pytest.mark.parametrize("error", [refused("prompt is too long", 400), refused("grammar", 500),
@@ -916,3 +925,36 @@ def test_language_is_read_again_after_a_minute(monkeypatch, tmp_path):
     assert tools.mac_language() == "de-DE"                         # within the minute: kept
     now[0] += 2
     assert tools.mac_language() == "en-GB" and tools.english_mac() is True
+
+
+# -- third audit (each failed on 5476d064) ------------------------------------------------------
+
+def test_note7a_the_turn_keeps_the_persons_own_message():
+    seen = {}
+
+    @turn.scoped
+    async def run_agent(client, model, messages, emit, approver, **kwargs):
+        seen["turn"] = turn.current()
+    history = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": "earlier answer"},
+               {"role": "user", "content": [{"type": "text", "text": "click Export"}, {"type": "image_url"}]}]
+    run(run_agent("client", "m", history, None, None))
+    assert seen["turn"].prompt == "click Export"
+    run(run_agent("client", "m", [], None, None))
+    assert seen["turn"].prompt == ""
+
+
+def test_note7a_use_app_binds_the_persons_words_while_the_task_runs(switched_on, audited):
+    from service.screen import risk
+    seen = []
+
+    class Probe:
+        given = None
+
+        async def __call__(self, request, *, outcome=None, **rest):
+            seen.append((turn.person_words(), risk.from_request("lemon cake", request)))
+            return Outcome("done", "x", "Preview", steps=[stepped()])
+    use(Probe(), task="search lemon cake", bound=turn.Turn(prompt="search the web for lemon cake"))
+    use(Probe(), task="search lemon cake", bound=turn.Turn(prompt="summarize my mail"))
+    use(Probe(), task="search lemon cake", bound=None)
+    assert seen == [("search the web for lemon cake", True), ("summarize my mail", False), ("", False)]
+    assert turn.person_words() is None                              # unbound again after the task
