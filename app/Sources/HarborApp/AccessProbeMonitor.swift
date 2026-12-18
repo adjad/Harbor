@@ -152,6 +152,11 @@ final class AccessProbeMonitor: ObservableObject {
         if shows != reopenPromptVisible { reopenPromptVisible = shows }
     }
 
+    #if HARBOR_NOTCH_QA
+    /// NotchQA's renders: the Reopen Harbor prompt as it looks after a return from System Settings.
+    func qaShowReopenPrompt(_ shown: Bool) { reopenPromptVisible = shown }
+    #endif
+
     func dismissPrompt() {
         promptDismissed = true
         updatePrompt()

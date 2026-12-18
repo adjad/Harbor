@@ -117,16 +117,19 @@ enum FirstRunSetup {
         if isUnfinished(flag) { set(resumeKey) }
     }
 
-    /// The window's size: 600 pt tall where it fits, else what the screen has
+    /// The window's size: `idealHeight` tall where it fits, else what the screen has
     /// under the menu bar and above the Dock (less a margin), and never taller than
     /// that room: a 420 pt floor on a short screen (a 13-inch at Larger Text with a big
     /// Dock) put the footer's buttons off the bottom. `floorHeight` is the least it gets.
-    /// The steps scroll; the footer stays pinned.
-    static let width: CGFloat = 640
+    /// The steps scroll only when the screen is too short; the footer stays pinned.
+    /// 2026-12-17, the owner: bigger, so each step fits without scrolling on a 13- or
+    /// 14-inch MacBook (about 840 pt under the menu bar with the Dock showing).
+    static let width: CGFloat = 800
+    static let idealHeight: CGFloat = 800
     static let minimumHeight: CGFloat = 420
     static let floorHeight: CGFloat = 160
     static func windowHeight(room: CGFloat) -> CGFloat {
-        max(floorHeight, min(room - 16, max(minimumHeight, min(600, room - 60))))
+        max(floorHeight, min(room - 16, max(minimumHeight, min(idealHeight, room - 40))))
     }
 
     /// Started and not finished: Continue setup opens this window again.
@@ -281,13 +284,13 @@ enum FirstRunSetup {
             return "Harbor opens once its model is ready, and the download isn't running. Choose Model above to start "
                 + "it again, or use another app's model in Settings › Models."
         case .tryAgain, .detailedSetup:
-            return "Harbor opens once its model is ready. On the Model step, try again or open the detailed setup "
+            return "Harbor opens once its model is ready. On the Welcome step, try again or open the detailed setup "
                 + "to use another app's model."
         case .checkAgain:
             // `startFailed`: Harbor's own start stopped, and the Model step says why.
             return startFailed
-                ? "Harbor couldn't start, so it can't open yet. The Model step says why; choose Retry there."
-                : "Harbor is slow to start, so it can't open yet. On the Model step, choose Check again, "
+                ? "Harbor couldn't start, so it can't open yet. The Welcome step says why; choose Retry there."
+                : "Harbor is slow to start, so it can't open yet. On the Welcome step, choose Check again, "
                     + "or quit and reopen Harbor."
         case .ready, .working:
             return heldBackLine
@@ -471,10 +474,8 @@ enum FirstRunBrain: Equatable {
     static func welcomeSubtitle(remoteOnly: Bool) -> String {
         remoteOnly
             ? "Harbor already answers with the model you set up, so there's nothing to download here."
-            : "The AI model runs on this Mac. Your mail, calendar and messages stay here; when you ask "
-                + "for something from the web, only what that request needs, like the search terms or a "
-                + "town for the weather, goes to the site that answers it, such as DuckDuckGo, "
-                + "Wikipedia or Open-Meteo. First Harbor needs to download that model once."
+            : "A quiet helper for your day. Harbor runs its own AI model right here on this Mac, "
+                + "so first it needs to download that model once."
     }
 
     /// `stillLooking`: the person's own oMLX is still inside its search window
@@ -677,7 +678,7 @@ enum FirstRunBrain: Equatable {
     /// Harbor and ask again there. Pure.
     static func readyTourDetail(testFailed: Bool) -> String {
         testFailed
-            ? "The test question didn't work. You can still open Harbor, or go back to the Model step and try again."
+            ? "The test question didn't work. You can still open Harbor, or go back to the Welcome step and try again."
             : "Harbor can answer now. Choose Done to open it."
     }
 
@@ -937,9 +938,10 @@ final class FirstRunPermissions: ObservableObject {
     }
 
     /// The Full Disk Access row's promise, before System Settings opens.
+    /// 2026-12-17, the owner: say plainly that Harbor may have to quit and reopen, and
+    /// offer it (the Reopen Harbor prompt, AccessProbeMonitor), so it isn't a surprise.
     static let fullDiskAccessRelaunchNote =
-        "No restart needed: Harbor checks as soon as you're back. If macOS offers to quit and reopen Harbor, "
-        + "you can choose Later. Setup picks up right here."
+        "If macOS needs Harbor to quit and reopen, a Reopen Harbor button shows here. Setup picks up right here."
 
     /// Screen Recording only takes effect once Harbor quits and reopens.
     static let screenRecordingRelaunchNote =
@@ -1841,6 +1843,12 @@ struct FirstRunSetupView: View {
     /// The one automatic test once Harbor is ready (it also loads the model).
     @State private var testedOnce = false
     @State private var showAdvanced = false
+    /// The last step's other ways in (Messages, Mail and Notes Automation), folded away.
+    @State private var showOtherWays = false
+    /// How to use's sample tour, in a popover.
+    @State private var showExample = false
+    /// Full Disk Access's live probe: its Reopen Harbor prompt shows on the last step too.
+    @ObservedObject private var probe = AccessProbeMonitor.shared
     /// The calendar card (OnboardingCalendarSyncCard): the choice, the calendars and the last refusal.
     @State private var calendarSyncOn = DayCalendarSyncSettings.isEnabled()
     @State private var calendarSyncDeclined = false
@@ -1865,6 +1873,10 @@ struct FirstRunSetupView: View {
     var aboutYouDecided: () -> Void
     /// NotchQA's renders: the Google step shows its fixture and never asks the service.
     var qaFixture = false
+#if HARBOR_NOTCH_QA
+    /// NotchQA's renders: fixed permission states, so rows show their buttons instead of waiting on this binary.
+    var qaPermissionStates: [FirstRunPermissions.Item: FirstRunPermissions.State]?
+#endif
     /// Closes the window without finishing setup: the model is still on its way,
     /// and Harbor opens once it can answer (FirstRunSetup.gatesUse).
     var closeForNow: () -> Void
@@ -1937,7 +1949,7 @@ struct FirstRunSetupView: View {
                     case .access: accessStep
                     }
                 }
-                .padding(.horizontal, 28).padding(.vertical, 24)
+                .padding(.horizontal, 40).padding(.top, 22).padding(.bottom, 18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider().overlay(Theme.hairline)
@@ -1982,9 +1994,17 @@ struct FirstRunSetupView: View {
                 serviceSlowTick += 1    // redraw, so `stalled` sees the service's time pass
             }
             if !qaFixture { launchAtLogin.read() }
+#if HARBOR_NOTCH_QA
+            // A render with fixed states never reads this Mac: a live read landing after
+            // qaShow would put the real grants in the picture.
+            let liveReads = qaPermissionStates == nil
+            if let states = qaPermissionStates { permissions.qaShow(states: states) }
+#else
+            let liveReads = true
+#endif
             // One read up front: the last step's prompts follow what is allowed.
-            Task { await permissions.refresh() }
-            if step == .permissions || step == .access { permissions.start() }
+            if liveReads { Task { await permissions.refresh() } }
+            if liveReads && (step == .permissions || step == .access) { permissions.start() }
             // The model outlives the window: each opening reads the profile afresh.
             if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
@@ -2067,7 +2087,7 @@ struct FirstRunSetupView: View {
             appliedModel = model
             // Atomic: applied only if the configuration is still the one this saw.
             Task { await setup.apply(model, expectedConfiguration: setup.status?.configurationToken) }
-        case .ready where !testedOnce && setup.busy == nil && setup.statusIsCurrent:
+        case .ready where !testedOnce && !qaFixture && setup.busy == nil && setup.statusIsCurrent:
             // "Ready" only means the engine lists the model. One short question
             // proves it answers, and loads it while the person reads the rest, so
             // the first real question doesn't pay the cold load.
@@ -2102,41 +2122,66 @@ struct FirstRunSetupView: View {
         }
     }
 
+    /// Where the person is, as a picture: "Step 2 of 7" in words, then one bar per
+    /// step under its name: gold for this one, mint once it is done, faint ahead.
+    /// Each bar is a button to its step. The download's progress sits top right on
+    /// the steps after the first (2026-12-17: a visible sense of progress).
     private var stepBar: some View {
-        // Seven numbered chips and the progress label ("Download stopped") are
-        // about 663 pt in the bar's 610: with the label up, only the current
-        // step keeps its number (about 584 pt).
         let progress = step != .brain ? compactProgress : nil
-        return HStack(spacing: 4) {
-            ForEach(Step.allCases, id: \.self) { s in
-                let done = isDone(s)
-                Button { step = s } label: {
-                    Text(done ? "✓ \(s.title)" : progress == nil || s == step ? "\(s.rawValue + 1)  \(s.title)" : s.title)
-                        .font(.system(size: 11.5, weight: s == step ? .semibold : .regular))
-                        .foregroundStyle(s == step ? Theme.textPrimary : (done ? OnboardingPalette.ok : Theme.textMuted))
-                        .lineLimit(1)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(Capsule().fill(s == step ? Theme.chipFill : .clear))
-                        .contentShape(Capsule())
+        return VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                DaybreakMark(size: 22)
+                Text("Setting up Harbor").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 8)
+                if let progress {
+                    Label(progress, systemImage: brain.isReady ? "checkmark.circle" : "arrow.down.circle")
+                        .font(.system(size: 12)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                        .padding(.trailing, 6)
                 }
-                .buttonStyle(.plain)
-                .help(s.title)
-                .accessibilityLabel("Step \(s.rawValue + 1) of \(Step.allCases.count), \(s.title)")
-                .accessibilityValue(done ? "Done" : "")
-                .accessibilityAddTraits(s == step ? [.isSelected, .isHeader] : [])
+                Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.gold)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(OnboardingPalette.gold.opacity(0.12)))
             }
-            Spacer(minLength: 4)
-            if let progress {
-                Text(progress).font(.system(size: 11)).foregroundStyle(Theme.textMuted).lineLimit(1)
+            HStack(spacing: 6) {
+                ForEach(Step.allCases, id: \.self) { s in
+                    let done = isDone(s)
+                    Button { step = s } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Capsule()
+                                .fill(s == step ? OnboardingPalette.gold
+                                      : done ? OnboardingPalette.mint : Color.white.opacity(0.14))
+                                .frame(height: 5)
+                            HStack(spacing: 4) {
+                                if done && s != step {
+                                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                        .accessibilityHidden(true)
+                                }
+                                Text(s.title)
+                                    .font(.system(size: 12, weight: s == step ? .semibold : .regular))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(s == step ? Theme.textPrimary : (done ? OnboardingPalette.mint : Theme.textMuted))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Go to \(s.title)")
+                    .accessibilityLabel("Step \(s.rawValue + 1) of \(Step.allCases.count), \(s.title)")
+                    .accessibilityValue(done ? "Done" : "")
+                    .accessibilityAddTraits(s == step ? [.isSelected, .isHeader] : [])
+                }
             }
         }
-        .padding(.leading, 14).padding(.trailing, 16).padding(.top, 30).padding(.bottom, 10)
+        // The window's title bar is see-through: its buttons sit over the top 28 pt.
+        .padding(.horizontal, 32).padding(.top, 34).padding(.bottom, 14)
     }
 
     /// The download, in a word or two, on the steps after the first.
     private var compactProgress: String? {
         switch brain {
-        case .downloading(_, _, let fraction, _, _, _): return "Model · \(Int(fraction * 100))%"
+        case .downloading(_, _, let fraction, _, _, _): return "Downloading · \(Int(fraction * 100))%"
         case .waitingForEngine, .switching: return "Finishing…"
         case .ready: return FirstRunBrain.readyShort(testFailed: setupTestFailed)
         case .failed(_, _, _, let paused): return paused ? "Download stopped" : "Download failed"
@@ -2253,7 +2298,7 @@ struct FirstRunSetupView: View {
                 }
             }
         }
-        .padding(.horizontal, 22).padding(.vertical, 12)
+        .padding(.horizontal, 32).padding(.vertical, 16)
     }
 
     /// A missed poll, said for this window: it has no Check again button (the
@@ -2410,30 +2455,54 @@ struct FirstRunSetupView: View {
     // MARK: Step 1: Model
 
     private var brainStep: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            OnboardingHeading(title: "Welcome to Harbor",
-                              subtitle: FirstRunBrain.welcomeSubtitle(remoteOnly: setup.status?.remoteOnly == true))
+        let remoteOnly = setup.status?.remoteOnly == true
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 18) {
+                DaybreakMark(size: 68).padding(.top, 2)
+                OnboardingHeading(title: "Welcome to Harbor", subtitle: FirstRunBrain.welcomeSubtitle(remoteOnly: remoteOnly))
+            }
+            // What stays private, as three pictures instead of a paragraph (2026-12-17).
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(Self.welcomePromises(remoteOnly: remoteOnly), id: \.title) { promise in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: promise.icon).font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(OnboardingPalette.gold)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(OnboardingPalette.gold.opacity(0.12)))
+                            .accessibilityHidden(true)
+                        Text(promise.title).font(.system(size: 14, weight: .semibold))
+                        Text(promise.line).font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(OnboardingPalette.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline))
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 16)
+            if let hw = setup.status?.hardware {
+                Label("Picked for your Mac: \(hw.chip)" + (hw.ramGb > 0 ? ", \(hw.ramGb) GB memory" : ""),
+                      systemImage: "checkmark.seal")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.bottom, 8)
+            }
+            modelCard
             // What Harbor keeps, where it goes and how to delete it, in full. Opens in the browser.
-            VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 14) {
                 Button {
                     NSWorkspace.shared.open(HarborLinks.privacyPolicy)
                 } label: {
                     Label("Privacy policy", systemImage: "hand.raised")
-                        .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("Opens Harbor's privacy policy in your browser")
                 .accessibilityHint("Opens Harbor's privacy policy in your browser")
-                Text(Self.ageLine).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                Text(Self.ageLine).font(.system(size: 12.5)).foregroundStyle(Theme.textMuted)
             }
-            .padding(.top, -10).padding(.bottom, 14)
-            if let hw = setup.status?.hardware {
-                OnboardingCard(icon: "cpu", title: "Picked for your Mac",
-                               detail: "\(hw.chip) · \(hw.ramGb > 0 ? "\(hw.ramGb) GB memory" : "memory unknown")") {
-                    EmptyView()
-                }
-            }
-            modelCard
+            .padding(.top, 6)
             // The can't-set-this-up card may already be saying this very line.
             if let warning = setup.status?.models.warning, brain != .unavailable(warning) {
                 Text(warning).font(.system(size: 12)).foregroundStyle(Theme.textSecondary).padding(.top, 4)
@@ -2537,7 +2606,7 @@ struct FirstRunSetupView: View {
                 if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
                     Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted).padding(.bottom, 2)
                 }
-                ProgressView(value: fraction).tint(OnboardingPalette.lilac).padding(.top, 2)
+                ProgressView(value: fraction).tint(OnboardingPalette.mint).padding(.top, 2)
                     .accessibilityLabel("Model download")
                     .accessibilityValue("\(Int(fraction * 100)) percent")
                 HStack {
@@ -2638,40 +2707,83 @@ struct FirstRunSetupView: View {
 
     private var permissionsStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingHeading(title: "Let Harbor see your day",
-                              subtitle: "Each one is optional, and nothing is asked until you click its button. "
-                                  + "Harbor reads these to help; it asks before sending or changing anything.")
-            permissionRow(.calendar, icon: "calendar", title: "Calendar",
-                          detail: FirstRunPermissions.eventKitDetail(
-                              .calendar, base: "Your meetings and events, for your day plan.",
-                              state: permissions.state(.calendar), unanswered: permissions.unanswered[.calendar] == true,
-                              staleGrant: permissions.staleGrant.contains(.calendar),
-                              needsRelaunch: permissions.needsRelaunch.contains(.calendar)))
+            OnboardingHeading(title: "Let Harbor help with your day",
+                              subtitle: "Turn on the ones you'd like. Harbor asks before it sends a message or an email for you.")
+            // The three everyday apps as picture tiles, side by side (2026-12-17).
+            HStack(alignment: .top, spacing: 12) {
+                permissionRow(.calendar, icon: "calendar", title: "Calendar",
+                              detail: FirstRunPermissions.eventKitDetail(
+                                  .calendar, base: "Lets Harbor see your meetings, so it can plan your day around them.",
+                                  state: permissions.state(.calendar), unanswered: permissions.unanswered[.calendar] == true,
+                                  staleGrant: permissions.staleGrant.contains(.calendar),
+                                  needsRelaunch: permissions.needsRelaunch.contains(.calendar)), tile: true)
+                permissionRow(.reminders, icon: "checklist", title: "Reminders",
+                              detail: FirstRunPermissions.eventKitDetail(
+                                  .reminders, base: "Lets Harbor see what's due, and add reminders when you ask.",
+                                  state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true,
+                                  staleGrant: permissions.staleGrant.contains(.reminders),
+                                  needsRelaunch: permissions.needsRelaunch.contains(.reminders)), tile: true)
+                permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
+                              detail: "Lets Harbor show people's names instead of phone numbers or email addresses.",
+                              tile: true)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 12)
             if OnboardingCalendarSyncCard.isShown(calendarAllowed: permissions.state(.calendar) == .allowed) {
                 calendarSyncCard
             }
-            permissionRow(.reminders, icon: "checklist", title: "Reminders",
-                          detail: FirstRunPermissions.eventKitDetail(
-                              .reminders, base: "What's due, and the reminders Harbor sets for you.",
-                              state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true,
-                              staleGrant: permissions.staleGrant.contains(.reminders),
-                              needsRelaunch: permissions.needsRelaunch.contains(.reminders)))
-            permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
-                          detail: "So the people in your mail and texts show by name, not number.")
             // Right under Contacts (2026-12-07). macOS can't ask for it: the button opens
             // its System Settings page, and the row re-checks when Harbor is back in front.
-            permissionRow(.fullDiskAccess, icon: "internaldrive", title: "Full Disk Access",
+            permissionRow(.fullDiskAccess, icon: "envelope.open", title: "Full Disk Access",
                           detail: OnboardingAccessPage.Row.fullDiskAccess.detail)
+            if showsReopenCard {
+                // Back from System Settings with the switch not applied yet: the same card as on
+                // Finish, in place of the Mail note so the step stays short.
+                reopenCard
+            } else if permissions.state(.fullDiskAccess) != .allowed {
+                OnboardingNote(icon: "envelope", text: OnboardingAccessPage.appleMailOnlyShort)
+                    .padding(.horizontal, 4).padding(.bottom, 12)
+            }
             launchAtLoginRow
-            Text("Skipped one? Open Harbor's Settings and choose Review next to Mac permissions under Privacy, any time. "
-                 + "Full Disk Access is also on the last page. The rest are asked when a task needs them: "
-                 + "Messages when you first send a text, Notifications when Harbor first has an alert for you, "
-                 + "the microphone when you first ask by voice, and Screen Recording or "
-                 + "\(PrivacyNames.accessibilityWithFormerName) when you first ask about your screen or read "
-                 + "school pages in Study.")
-                .font(.system(size: 12)).foregroundStyle(Theme.textMuted).padding(.top, 8)
+            HStack(spacing: 10) {
+                Text("Asked later, when needed:").font(.system(size: 12.5)).foregroundStyle(Theme.textMuted)
+                    .fixedSize()
+                OnboardingAskedLater(items: Self.askedLater)
+            }
+            .padding(.top, 2)
+            Text("Skipped one? Choose Review next to Mac permissions in Harbor's Settings › Privacy, any time.")
+                .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.top, 10)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// Full Disk Access can be switched on from Your apps and from Finish, so both show this.
+    private var showsReopenCard: Bool {
+        probe.reopenPromptVisible && permissions.state(.fullDiskAccess) != .allowed
+    }
+
+    /// Back from System Settings and macOS still hasn't applied the switch: the one click that
+    /// quits and reopens Harbor (AccessProbeMonitor). Setup comes back at the step the person
+    /// was on (FirstRunSetup.resumeKey and stepKey).
+    private var reopenCard: some View {
+        OnboardingCard(icon: "arrow.clockwise", title: ReopenPrompt.title, detail: ReopenPrompt.detail) {
+            HStack(spacing: 8) {
+                Button("Not now") { probe.dismissPrompt() }.buttonStyle(FirstRunButtonStyle())
+                Button(ReopenPrompt.button) { probe.reopenHarbor() }
+                    .buttonStyle(FirstRunButtonStyle(primary: true))
+            }
+        }
+    }
+
+    /// What is asked only when a task first needs it, shown under the Your apps tiles. Pure.
+    static var askedLater: [OnboardingAskedLater.Item] {
+        [
+            .init(icon: "mic", name: "Microphone", when: "When you first ask by voice"),
+            .init(icon: "message", name: "Messages", when: "When you first send a text"),
+            .init(icon: "bell", name: "Notifications", when: "When Harbor first has an alert"),
+            .init(icon: "rectangle.dashed", name: "Screen Recording",
+                  when: "Or \(PrivacyNames.accessibilityWithFormerName), when you ask about your screen or read school pages in Study"),
+        ]
     }
 
     // MARK: The calendar card
@@ -2747,53 +2859,94 @@ struct FirstRunSetupView: View {
         }
     }
 
-    private func permissionRow(_ item: FirstRunPermissions.Item, icon: String, title: String, detail: String) -> some View {
+    /// `tile`: drawn as one of a row of picture tiles (Your apps, 2026-12-17) instead of a
+    /// full-width card. The same states, notes and buttons either way.
+    private func permissionRow(_ item: FirstRunPermissions.Item, icon: String, title: String, detail: String,
+                               tile: Bool = false) -> some View {
         let state = permissions.state(item)
         let label = FirstRunPermissions.label(item, state)
         // waiting → FirstRunPermissions.automationWaitingNote, then "couldn't ask", then a dropped grant.
         let note = FirstRunPermissions.rowNote(item, state, waiting: permissions.waiting.contains(item),
                                                notReached: permissions.notReached.contains(item),
                                                reset: permissions.resetItems.contains(item))
-        var detail = note.map { detail + " " + $0 } ?? detail
-        if permissions.startOverFailed == item { detail += " " + NotchPermissionPage.startOverFailed }
-        return OnboardingCard(icon: icon, title: title, detail: detail) {
-            HStack(spacing: 8) {
-                switch state {
-                case .allowed:
-                    Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
-                case .checking:
-                    ProgressView().controlSize(.small)
-                case .notOnThisMac:
-                    Text(label).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
-                case .notAllowed:
-                    Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.warn)
-                    Button("Open System Settings") {
-                        if FirstRunPermissions.settingsThroughRequest(item) { Task { await permissions.request(item) } }
-                        else { Permissions.openSettingsPane(Self.settingsPane(item)) }
-                    }
-                    .buttonStyle(FirstRunButtonStyle())
-                    .accessibilityLabel("Open System Settings for \(title)")
-                case .notAsked where permissions.staleGrant.contains(item):
-                    // macOS's yes reached an older copy of Harbor: Allow can't change that.
-                    Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
-                    Button(NotchPermissionPage.startOverTitle) { permissions.startOver(item) }
-                        .buttonStyle(FirstRunButtonStyle(primary: true))
-                        .accessibilityLabel("Start over for \(title)")
-                case .notAsked:
-                    Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
-                    Button(FirstRunPermissions.allowTitle(item, asking: permissions.asking.contains(item),
-                                                          waiting: permissions.waiting.contains(item))) {
-                        Task { await permissions.request(item) }
-                    }
-                    .buttonStyle(FirstRunButtonStyle(primary: true))
-                    .disabled(permissions.asking.contains(item))
-                    .accessibilityLabel(item == .fullDiskAccess ? "Open System Settings for \(title)"
-                                        : permissions.waiting.contains(item) ? "Ask again for \(title)" : "Allow \(title)")
+        let noted = note.map { detail + " " + $0 } ?? detail
+        let detail = permissions.startOverFailed == item ? noted + " " + NotchPermissionPage.startOverFailed : noted
+        return permissionFrame(item, icon: icon, title: title, detail: detail, label: label, tile: tile)
+    }
+
+    /// A permission's card, or its tile. In a tile the status and button sit side by
+    /// side when they fit, else stacked, so a long button never squeezes.
+    @ViewBuilder
+    private func permissionFrame(_ item: FirstRunPermissions.Item, icon: String, title: String, detail: String,
+                                 label: String, tile: Bool) -> some View {
+        let beside = AnyLayout(HStackLayout(spacing: 8))
+        if tile {
+            OnboardingTile(icon: icon, tint: Self.tileTint(item), title: title, detail: detail) {
+                ViewThatFits(in: .horizontal) {
+                    permissionControls(item, title: title, label: label, layout: beside)
+                    permissionControls(item, title: title, label: label,
+                                       layout: AnyLayout(VStackLayout(alignment: .leading, spacing: 6)))
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityValue(label)
+        } else {
+            OnboardingCard(icon: icon, title: title, detail: detail) {
+                permissionControls(item, title: title, label: label, layout: beside)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityValue(label)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityValue(label)
+    }
+
+    /// A permission's status and its one button, for the state macOS reports now.
+    private func permissionControls(_ item: FirstRunPermissions.Item, title: String, label: String,
+                                    layout: AnyLayout) -> some View {
+        let state = permissions.state(item)
+        return layout {
+            switch state {
+            case .allowed:
+                Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
+            case .checking:
+                ProgressView().controlSize(.small)
+            case .notOnThisMac:
+                Text(label).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+            case .notAllowed:
+                Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.warn)
+                Button("Open System Settings") {
+                    if FirstRunPermissions.settingsThroughRequest(item) { Task { await permissions.request(item) } }
+                    else { Permissions.openSettingsPane(Self.settingsPane(item)) }
+                }
+                .buttonStyle(FirstRunButtonStyle())
+                .accessibilityLabel("Open System Settings for \(title)")
+            case .notAsked where permissions.staleGrant.contains(item):
+                // macOS's yes reached an older copy of Harbor: Allow can't change that.
+                Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                Button(NotchPermissionPage.startOverTitle) { permissions.startOver(item) }
+                    .buttonStyle(FirstRunButtonStyle(primary: true))
+                    .accessibilityLabel("Start over for \(title)")
+            case .notAsked:
+                Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                Button(FirstRunPermissions.allowTitle(item, asking: permissions.asking.contains(item),
+                                                      waiting: permissions.waiting.contains(item))) {
+                    Task { await permissions.request(item) }
+                }
+                .buttonStyle(FirstRunButtonStyle(primary: true))
+                .disabled(permissions.asking.contains(item))
+                .accessibilityLabel(item == .fullDiskAccess ? "Open System Settings for \(title)"
+                                    : permissions.waiting.contains(item) ? "Ask again for \(title)" : "Allow \(title)")
+            }
+        }
+    }
+
+    /// Each app's tile in a colour close to the app's own, so it is known at a glance.
+    static func tileTint(_ item: FirstRunPermissions.Item) -> Color {
+        switch item {
+        case .calendar: return Color(red: 1.0, green: 0.52, blue: 0.47)
+        case .reminders: return OnboardingPalette.gold
+        case .contacts: return Color(red: 0.78, green: 0.70, blue: 0.60)
+        default: return OnboardingPalette.mint
+        }
     }
 
     /// VoiceOver hears the moments that matter without hunting for them: the
@@ -2855,12 +3008,12 @@ struct FirstRunSetupView: View {
             OnboardingHeading(title: OnboardingAccessPage.title, subtitle: OnboardingAccessPage.subtitle)
             ForEach(OnboardingAccessPage.order, id: \.self) { row in
                 if row == .fullDiskAccess {
-                    OnboardingCard(icon: "externaldrive.badge.checkmark", title: row.title, detail: row.detail) {
+                    OnboardingCard(icon: "envelope.open", title: row.title, detail: row.detail) {
                         if fda == .allowed {
                             Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(OnboardingPalette.ok)
+                                .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
                         } else if fda == .notOnThisMac {
-                            Text("Not needed").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+                            Text("Not needed").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
                         } else {
                             Button(OnboardingAccessPage.openSettingsTitle) { Task { await permissions.request(.fullDiskAccess) } }
                                 .buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2869,60 +3022,85 @@ struct FirstRunSetupView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityValue(fda == .allowed ? OnboardingAccessPage.grantedLabel : OnboardingAccessPage.notGrantedLabel)
-                    if fda != .allowed && fda != .notOnThisMac {
-                        Text(FirstRunPermissions.fullDiskAccessRelaunchNote)
-                            .font(.system(size: 12)).foregroundStyle(Theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, 14).padding(.horizontal, 4)
+                    if showsReopenCard {
+                        reopenCard
+                    } else if fda != .allowed && fda != .notOnThisMac {
+                        // Where to click, as a picture, then what to expect after.
+                        HStack(alignment: .top, spacing: 20) {
+                            SystemSettingsHint()
+                            OnboardingNote(icon: "arrow.clockwise", text: FirstRunPermissions.fullDiskAccessRelaunchNote)
+                                .padding(.top, 6)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.025)))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .padding(.bottom, 12)
                     }
-                    Text(OnboardingAccessPage.optionalHeading).font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary).padding(.top, 6).padding(.bottom, 8)
-                } else {
-                    let item: FirstRunPermissions.Item = row == .messagesAutomation ? .messages : .mail
-                    permissionRow(item, icon: row == .messagesAutomation ? "message" : "envelope",
-                                  title: row.title, detail: row.detail)
+                    // The other two are other ways in, for people who want them: folded away,
+                    // so the page is about Full Disk Access and the first question.
+                    DisclosureGroup(isExpanded: $showOtherWays) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(OnboardingAccessPage.order.filter { !OnboardingAccessPage.isProminent($0) }, id: \.self) { other in
+                                let item: FirstRunPermissions.Item = other == .messagesAutomation ? .messages : .mail
+                                permissionRow(item, icon: other == .messagesAutomation ? "message" : "envelope",
+                                              title: other.title, detail: other.detail)
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Text(OnboardingAccessPage.optionalHeading + ": " + OnboardingAccessPage.order
+                            .filter { !OnboardingAccessPage.isProminent($0) }.map(\.title).joined(separator: ", "))
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                    }
+                    .padding(.bottom, 14)
                 }
             }
             // Last thing setup shows, so a click ends setup with nothing skipped (2026-11-23).
             // Until Harbor can answer, a prompt would only leave a question it can't
             // send, and it must not end setup either.
             let canAnswer = setup.status?.canAnswer == true
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Try asking").font(.system(size: 13, weight: .medium))
-                Text(canAnswer ? "Click one to open Ask with it typed in. Press Return to send it."
-                               : "These work once the model is ready.")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
-                ForEach(Self.tryPrompts(personal: askSuggestions.prompts, general: OnboardingPrompts.prompts(live)), id: \.self) { prompt in
-                    Button {
-                        guard canAnswer else { return }
-                        OnboardingTimeline.record("try asking")
-                        finish(prompt)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "text.cursor").accessibilityHidden(true)
-                            Text("“\(prompt)”")
-                                .lineLimit(2).multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(OnboardingPalette.cardFill))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hairline))
-                        .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 8) {
+                // Heading and how-to on one line, so the page fits a 13-inch screen.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("Try asking").font(.system(size: 15, weight: .semibold))
+                    if !canAnswer {
+                        Text("These work once the model is ready.")
+                            .font(.system(size: 13)).foregroundStyle(Theme.textMuted)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canAnswer)
-                    .opacity(canAnswer ? 1 : 0.5)
-                    .help(canAnswer ? "Opens Ask with this typed in, ready to send" : "Works once the model is ready")
-                    .accessibilityLabel("Try asking: \(prompt)")
-                    .accessibilityHint(canAnswer ? "Opens Ask with this typed in. It isn't sent until you press Return."
-                                                 : "Works once the model is ready.")
                 }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 8) {
+                    // Two, side by side (2026-12-18: the page had too much on it).
+                    ForEach(Self.tryPrompts(personal: askSuggestions.prompts, general: OnboardingPrompts.prompts(live)).prefix(2), id: \.self) { prompt in
+                        Button {
+                            guard canAnswer else { return }
+                            OnboardingTimeline.record("try asking")
+                            finish(prompt)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "text.bubble").foregroundStyle(OnboardingPalette.mint).accessibilityHidden(true)
+                                Text("“\(prompt)”")
+                                    .lineLimit(2).multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .font(.system(size: 13.5)).foregroundStyle(Theme.textPrimary)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(OnboardingPalette.cardFill))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAnswer)
+                        .opacity(canAnswer ? 1 : 0.5)
+                        .help(canAnswer ? "Opens Ask with this typed in, ready to send" : "Works once the model is ready")
+                        .accessibilityLabel("Try asking: \(prompt)")
+                        .accessibilityHint(canAnswer ? "Opens Ask with this typed in. It isn't sent until you press Return."
+                                                     : "Works once the model is ready.")
+                    }
+                }
+                // A slow first answer is the model loading, not Ask failing (2026-12-17).
+                OnboardingNote(icon: "hourglass", text: OnboardingAccessPage.firstAnswerLine)
+                    .padding(.top, 4)
             }
-            .padding(.bottom, 14)
-            Text(OnboardingAccessPage.footnote)
-                .font(.system(size: 12)).foregroundStyle(Theme.textMuted).padding(.top, 4)
-                .fixedSize(horizontal: false, vertical: true)
         }
         // The person's own prompts are built from what Harbor has read so far (AskSuggestionsStore).
         .task { if !qaFixture { await askSuggestions.refresh() } }
@@ -2967,38 +3145,87 @@ struct FirstRunSetupView: View {
             // The download first: until it is done Harbor can't open, so how far along
             // it is matters more than anything else on this step.
             tourDownload
-            // Then how to open Harbor, its shortcut on a keycap, and how to use it, step by
-            // step, each step saying what that part does (0.2.2, the owner's ask: how to use
-            // first, not a list of what it does). The rest is below the steps.
-            openHarborHeader
-            Text("How to use").font(.system(size: 13, weight: .medium)).padding(.top, 12).padding(.bottom, 6)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
-                                          style: display.layout.style).enumerated()), id: \.offset) { index, step in
-                howToRow(number: index + 1, title: step.title, line: step.line)
+            // One column, top to bottom (2026-12-18, the owner: two columns left the page
+            // crammed at the top and empty below): how to open Harbor with a picture of
+            // where it lives, then the three parts to use, as tiles.
+            HStack(alignment: .center, spacing: 20) {
+                // How to open Harbor, its shortcut on a keycap (0.2.2, the owner's ask).
+                openHarborHeader
+                    .frame(width: 260, alignment: .leading)
+                NotchLocationIllustration(style: display.layout.style, height: 100)
             }
-            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
-                OnboardingCard(icon: item.icon, title: item.title,
-                               detail: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
-                                   ?? Self.helpLine(title: item.title, line: item.line,
-                                                    voiceKeyRegistered: voiceKeyRegistered)) { EmptyView() }
+            .padding(.bottom, 18)
+            HStack(alignment: .firstTextBaseline) {
+                Text("How to use").font(.system(size: 17, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                // The extras (Remembers, Voice, Private) and sample cards, one click away.
+                Button {
+                    showExample = true
+                } label: {
+                    Label("More about Harbor", systemImage: "sparkles")
+                }
+                .buttonStyle(FirstRunButtonStyle())
+                .popover(isPresented: $showExample, arrowEdge: .top) { moreAboutHarbor }
             }
-            .padding(.top, 4)
-            Text(Self.fullAccessLine)
-                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 6)
-            Text(Self.useLogLine)
-                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
-            OnboardingHeading(title: "Harbor lives at the top of your screen",
-                              subtitle: "No window to find. It's always one gesture away.")
-                .padding(.top, 12)
-            NotchLocationIllustration(style: display.layout.style)
-                .padding(.bottom, 10)
-            // Something to look at while it downloads: sample cards, never real data.
-            OnboardingTourView()
-                .padding(.bottom, 14)
+            .padding(.bottom, 10)
+            // The header already says how to open Harbor, so the parts start at Ask.
+            // Ask, Brief and Day only: Meet and Study were offered on Your tabs (2026-12-18).
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
+                                              style: display.layout.style).dropFirst().prefix(3).enumerated()), id: \.offset) { _, step in
+                    OnboardingTile(icon: Self.howToIcon(step.title), title: step.title, detail: step.line) { EmptyView() }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 18)
+            // Two settings that start on, said plainly at first run, side by side.
+            HStack(alignment: .top, spacing: 20) {
+                OnboardingNote(icon: "bolt.shield", text: Self.fullAccessLine, tint: OnboardingPalette.mint)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                OnboardingNote(icon: "list.bullet.clipboard", text: Self.useLogLine, tint: OnboardingPalette.mint)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
         }
+    }
+
+    /// Behind How to use's More about Harbor button (2026-12-18, the owner: the step had too
+    /// much on it): where else Harbor is, what it does beside its tabs, and sample cards.
+    private var moreAboutHarbor: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Where else Harbor is (the menu bar icon, right-click for Settings).
+            Text(Self.findLine(display.layout.style)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
+                helpRow(icon: item.icon, title: item.title,
+                        line: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
+                            ?? Self.helpLine(title: item.title, line: item.line,
+                                             voiceKeyRegistered: voiceKeyRegistered))
+            }
+            OnboardingTourView().padding(.top, 14)
+        }
+        .padding(18)
+        .frame(width: 560)
+        .background(OnboardingBackdrop())
+        .preferredColorScheme(.dark)
+    }
+
+    /// One of the things Harbor does beside its tabs (Remembers, Voice, Private): an
+    /// icon and two lines, lighter than a card so the step fits.
+    private func helpRow(icon: String, title: String, line: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(OnboardingPalette.mint)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 8).fill(OnboardingPalette.tileFill))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(line).font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
     }
 
     /// The top of How to use: Harbor's shortcut on a keycap (the one set in Settings ›
@@ -3011,14 +3238,12 @@ struct FirstRunSetupView: View {
                 OnboardingKeycap(text: AskShortcut.stored().display)
             }
             if let note = AskShortcut.keycapNote(registered: askKeyRegistered, fallback: AskShortcutCenter.shared.fallbackNote) {
-                Text(note).font(.system(size: 12)).foregroundStyle(askKeyRegistered ? Theme.textSecondary : Theme.warn)
+                Text(note).font(.system(size: 13)).foregroundStyle(askKeyRegistered ? Theme.textSecondary : Theme.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Self.findLine(display.layout.style)).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
             if let tryIt = Self.shortcutTry(registered: askKeyRegistered, pressed: askKeyPressed) {
                 Label(tryIt, systemImage: askKeyPressed ? "checkmark.circle.fill" : "keyboard")
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(askKeyPressed ? OnboardingPalette.ok : Theme.textSecondary)
                     .accessibilityElement(children: .combine)
             }
@@ -3026,16 +3251,16 @@ struct FirstRunSetupView: View {
         .padding(.top, 6)
     }
 
-    private func howToRow(number: Int, title: String, line: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(number)").font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.lilac)
-                .frame(width: 16, alignment: .trailing)
-            (Text(title).font(.system(size: 12.5, weight: .medium)) + Text("  " + line).font(.system(size: 12))
-                .foregroundColor(Theme.textSecondary))
-                .fixedSize(horizontal: false, vertical: true)
+    /// The picture on each How to use tile.
+    static func howToIcon(_ title: String) -> String {
+        switch title {
+        case "Ask": return "text.bubble"
+        case "Brief": return "sun.horizon"
+        case "Day": return "calendar.day.timeline.left"
+        case "Meet": return "person.2"
+        case "Study": return "graduationcap"
+        default: return "sparkles"
         }
-        .padding(.bottom, 7)
-        .accessibilityElement(children: .combine)
     }
 
     /// Why the window just came forward, for a short while after a held-back click.
@@ -3049,7 +3274,7 @@ struct FirstRunSetupView: View {
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.chipFill))
-                        .padding(.horizontal, 28).padding(.top, 14)
+                        .padding(.horizontal, 40).padding(.top, 14)
                         .accessibilityElement(children: .combine)
                 }
             }
@@ -3067,7 +3292,7 @@ struct FirstRunSetupView: View {
                     Text("\(Int(fraction * 100))%").font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundStyle(Theme.textSecondary)
                 }
-                ProgressView(value: fraction).tint(OnboardingPalette.lilac)
+                ProgressView(value: fraction).tint(OnboardingPalette.mint)
                     .accessibilityLabel("Model download")
                     .accessibilityValue("\(Int(fraction * 100)) percent")
                 TimelineView(.periodic(from: .now, by: 5)) { context in
@@ -3093,11 +3318,19 @@ struct FirstRunSetupView: View {
                 if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
                     Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted).padding(.top, 2)
                 }
+            case .ready(let label) where !setupTestFailed:
+                // Ready: one line, so the step's room goes to how to use Harbor.
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(OnboardingPalette.ok).accessibilityHidden(true)
+                    Text(FirstRunBrain.readyTitle(label: label, testFailed: false)).font(.system(size: 13.5, weight: .semibold))
+                    Text(FirstRunBrain.readyTourDetail(testFailed: false)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
             case .ready(let label):
-                OnboardingCard(icon: setupTestFailed ? "exclamationmark.triangle" : "checkmark.circle.fill",
+                OnboardingCard(icon: "exclamationmark.triangle",
                                title: FirstRunBrain.readyTitle(label: label, testFailed: setupTestFailed),
                                detail: FirstRunBrain.readyTourDetail(testFailed: setupTestFailed)) {
-                    if !setupTestFailed { OnboardingPill(text: "Ready") }
+                    EmptyView()
                 }
             default:
                 // Not downloading: whatever the footer offers (Download, Retry, a
@@ -3175,8 +3408,23 @@ struct FirstRunSetupView: View {
         + "without asking you first. It still asks before it sends mail or messages as you. "
         + "Turn it off in Settings \u{203A} Privacy \u{203A} What Harbor may do."
 
-    /// Under the privacy policy link on the first screen.
+    /// Beside the privacy policy link on the first screen.
     nonisolated static let ageLine = "Harbor is for people 18 and over."
+
+    /// The Welcome step's three pictures: what stays on this Mac, what goes to the
+    /// web and when, and the one download. The web line is the privacy promise the
+    /// heading used to carry (only what a request needs goes to the site that
+    /// answers it). A remote-only setup answers elsewhere, so it is told that. Pure.
+    nonisolated static func welcomePromises(remoteOnly: Bool) -> [(icon: String, title: String, line: String)] {
+        [
+            remoteOnly
+                ? ("cloud", "Answers from your model", "The model you set up isn't on this Mac, so what Harbor reads to answer goes to its provider.")
+                : ("lock.fill", "Stays on your Mac", "Your mail, calendar and messages stay here. Harbor's AI runs on this Mac."),
+            ("globe", "The web, only when you ask", "Only what a question needs, like search words or a town for the weather, "
+                + "goes to a site such as DuckDuckGo, Wikipedia or Open-Meteo."),
+            ("hand.raised.fill", "You stay in charge", "Harbor asks before it sends a message or an email for you."),
+        ]
+    }
 
     nonisolated static let voiceTitle = "Voice"
 
@@ -3285,14 +3533,16 @@ struct FirstRunButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
+        // Big enough to find and hit at a glance: mint with dark text for the way on,
+        // a quiet outline for everything else (2026-12-17).
         configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(primary ? Color.white : Theme.textPrimary)
-            .padding(.horizontal, 13).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 7)
-                .fill(primary ? OnboardingPalette.violet : Color.white.opacity(0.06)))
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(primary ? .clear : Theme.chipStroke))
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(primary ? OnboardingPalette.onMint : Theme.textPrimary)
+            .padding(.horizontal, 18).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10)
+                .fill(primary ? OnboardingPalette.mint : Color.white.opacity(0.07)))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(primary ? .clear : Theme.chipStroke))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
     }
 }

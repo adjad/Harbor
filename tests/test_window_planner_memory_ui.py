@@ -110,7 +110,9 @@ def test_first_run_ok_ink_and_step_bar_fit():
     for name, source in (("OnboardingViews.swift", onboarding), ("FirstRunSetupView.swift", setup)):
         assert "Color.green" not in source, name
     bar = _between(setup, "private var stepBar: some View {", "private var compactProgress")
-    # With the progress label shown, only the current step keeps its number.
+    # 2026-12-17: the numbers moved to one "Step N of 7" badge; each step keeps its
+    # number for VoiceOver.
     assert "let progress = step != .brain ? compactProgress : nil" in bar
-    assert 'progress == nil || s == step ? "\\(s.rawValue + 1)  \\(s.title)" : s.title' in bar
+    assert 'Text("Step \\(step.rawValue + 1) of \\(Step.allCases.count)")' in bar
+    assert '.accessibilityLabel("Step \\(s.rawValue + 1) of \\(Step.allCases.count), \\(s.title)")' in bar
     assert "if let progress {" in bar

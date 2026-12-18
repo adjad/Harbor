@@ -12,13 +12,13 @@ enum OnboardingStep: Int, CaseIterable, Equatable {
 
     var title: String {
         switch self {
-        case .brain: return "Model"
-        case .permissions: return "Permissions"
+        case .brain: return "Welcome"
+        case .permissions: return "Your apps"
         case .google: return "Google"
         case .knowYou: return "About you"
-        case .customize: return "You"
+        case .customize: return "Your tabs"
         case .tour: return "How to use"
-        case .access: return "Get more"
+        case .access: return "Finish"
         }
     }
 

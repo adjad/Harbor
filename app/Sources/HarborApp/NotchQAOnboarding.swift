@@ -67,6 +67,31 @@ enum NotchQAOnboarding {
             ("you-change-list", { choose(.builderLearn) }, true, 1240),
             ("you-change-list-blocked", { choose(.builderLearn) }, true, 1240),
         ]
+        // Every step at the size the window really opens at on a 13-inch MacBook Air
+        // with the Dock showing (about 840 pt under the menu bar), so a review sees
+        // what fits without scrolling. HARBOR_NOTCH_QA_ROOM picks another screen.
+        let room = ProcessInfo.processInfo.environment["HARBOR_NOTCH_QA_ROOM"].flatMap(Double.init).map { CGFloat($0) } ?? 840
+        let windowHeight = FirstRunSetup.windowHeight(room: room)
+        // A new Mac: nothing asked yet. Then the same with Calendar and Full Disk Access allowed.
+        let fresh: [FirstRunPermissions.Item: FirstRunPermissions.State] = [
+            .calendar: .notAsked, .reminders: .notAsked, .contacts: .notAsked, .fullDiskAccess: .notAsked,
+            .mail: .notAsked, .messages: .notAsked, .notifications: .notAsked, .screenRecording: .notAsked,
+            .accessibility: .notAsked]
+        var granted = fresh
+        granted[.calendar] = .allowed
+        granted[.contacts] = .allowed
+        granted[.fullDiskAccess] = .allowed
+        let windowScenes: [(String, OnboardingStep, [FirstRunPermissions.Item: FirstRunPermissions.State])] =
+            OnboardingStep.allCases.map { ("\($0.rawValue + 1)-\($0)", $0, fresh) }
+            + [("2-permissions-some-allowed", .permissions, granted), ("7-access-allowed", .access, granted)]
+        for (name, step, states) in windowScenes {
+            let setup = step == .brain || step == .permissions ? downloading : ready
+            var view = FirstRunSetupView(setup: setup, knowYou: knowYou(), google: google([]), initialStep: step,
+                                         openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
+            view.qaPermissionStates = states
+            add("onboarding-window-\(name)", AnyView(view.frame(height: windowHeight)),
+                size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
+        }
         for (name, step, setup, account, height) in scenes {
             let view = FirstRunSetupView(setup: setup, knowYou: knowYou(), google: account, initialStep: step,
                                          openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
@@ -101,6 +126,32 @@ enum NotchQAOnboarding {
                 try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
                 print("\(name): \(Int(view.bounds.width))×\(Int(view.bounds.height)) pt")
             }
+            // The last step after a return from System Settings, with Full Disk Access still
+            // not applied: the Reopen Harbor prompt (AccessProbeMonitor), drawn alone since
+            // the prompt is shared.
+            AccessProbeMonitor.shared.qaShowReopenPrompt(true)
+            // Your apps offers it as well; "full" is that step at its tallest (Calendar allowed).
+            var calendarOnly = fresh
+            calendarOnly[.calendar] = .allowed
+            let reopenScenes: [(String, OnboardingStep, [FirstRunPermissions.Item: FirstRunPermissions.State])] = [
+                ("2-permissions-reopen", .permissions, fresh), ("2-permissions-reopen-full", .permissions, calendarOnly),
+                ("7-access-reopen", .access, fresh)]
+            for (scene, step, states) in reopenScenes {
+                var reopen = FirstRunSetupView(setup: step == .access ? ready : downloading, knowYou: knowYou(), google: google([]),
+                                               initialStep: step, openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
+                reopen.qaPermissionStates = states
+                add("onboarding-window-\(scene)", AnyView(reopen.frame(height: windowHeight)),
+                    size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
+                guard let (name, window) = windows.last else { continue }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.layoutSubtreeIfNeeded()
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
+                    print("\(name): \(Int(view.bounds.width))×\(Int(view.bounds.height)) pt")
+                }
+            }
+            AccessProbeMonitor.shared.qaShowReopenPrompt(false)
             for (name, prepare, openChange, height) in youScenes {
                 prepare()
                 let view = FirstRunSetupView(setup: downloading, knowYou: knowYou(), google: google([]), initialStep: .customize,

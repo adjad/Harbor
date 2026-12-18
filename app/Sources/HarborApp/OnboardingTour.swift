@@ -127,7 +127,7 @@ struct OnboardingTourView: View {
     private func pageView(_ index: Int) -> some View {
         let current = OnboardingTour.pages[index]
         return VStack(alignment: .leading, spacing: 8) {
-            Text(current.tab).font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.lilac)
+            Text(current.tab).font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.mint)
                 .accessibilityAddTraits(.isHeader)
             Text(current.line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -460,12 +460,14 @@ def test_messages_has_its_own_permission_row():
     # asked through Permissions.requestAccessibility, never prompted here directly.
     assert "com.apple.systemevents" not in setup.lower()
     assert "AXIsProcessTrustedWithOptions" not in setup and "CGRequestScreenCaptureAccess" not in setup
-    footnote = step[step.index('Text("Skipped one?'):]
-    assert "microphone" in footnote and "asked for later" not in footnote
-    # 2026-11-23: Contacts is a setup row and Full Disk Access (Mail, Messages, Notes) is also the last page.
-    for asked_at_use in ("The rest are asked when a task needs them", "Full Disk Access is also on the last page",
-                         "Messages when you first send a text", "Notifications when Harbor first has", "Screen Recording"):
-        assert asked_at_use in footnote, asked_at_use
+    # 2026-12-17: the long footnote became a row of "asked later" chips, each saying when
+    # macOS will ask; Skipped one? still says where to find them again.
+    assert 'Text("Skipped one? Choose Review next to Mac permissions' in step and "asked for later" not in step
+    assert "OnboardingAskedLater(items: Self.askedLater)" in step
+    later = _body(setup, "static var askedLater: [OnboardingAskedLater.Item]")
+    for asked_at_use in ("Microphone", "When you first ask by voice", "When you first send a text",
+                         "When Harbor first has an alert", "Screen Recording"):
+        assert asked_at_use in later, asked_at_use
     # Nothing else in the step: the rest are asked when a task needs them, and
     # only the setup rows count toward "still off".
     assert "DisclosureGroup" not in step and "showMoreAccess" not in setup
@@ -782,7 +784,8 @@ def test_how_to_use_starts_with_the_download():
     tour = _body(setup, "private var tourStep: some View")
     assert tour.lstrip("{ \n").split("\n", 1)[1].lstrip().startswith("// The download first") or \
         tour.index("tourDownload") < tour.index("OnboardingHeading(")
-    assert tour.index("tourDownload") < tour.index("Self.helpsYourDay")
+    # 2026-12-18: the extras sit behind More about Harbor (moreAboutHarbor), after the download.
+    assert tour.index("tourDownload") < tour.index("moreAboutHarbor")
     download = _body(setup, "@ViewBuilder private var tourDownload: some View")
     assert "FirstRunBrain.progressLine(" in download and "speedText" in download
 
@@ -826,7 +829,10 @@ def test_waiting_out_the_download_keeps_people_close():
     assert "harborFrontmost: NSApp.isActive" in watch and "onPermissions: onPermissions" in watch
     tour = _body(sources["FirstRunSetupView.swift"], "private var tourStep: some View")
     # 0.2.2: how to use first; the sample tour waits until after the steps.
-    assert tour.index("tourDownload") < tour.index("Self.howToSteps(") < tour.index("Self.helpsYourDay") < tour.index("OnboardingTourView()")
+    # 2026-12-18: the sample tour is one click away, behind More about Harbor.
+    assert tour.index("tourDownload") < tour.index("Self.howToSteps(") and "OnboardingTourView()" not in tour
+    more = _body(sources["FirstRunSetupView.swift"], "private var moreAboutHarbor: some View")
+    assert more.index("Self.helpsYourDay") < more.index("OnboardingTourView()")
     sample = sources["OnboardingTour.swift"]
     mockups = sources["OnboardingMockups.swift"]
     # Sample cards only: nothing reads data, asks the service, or acts.
@@ -1114,11 +1120,12 @@ def test_setup_window_comes_back_after_a_macos_question_or_settings():
 
 def test_google_step_is_plainly_optional_and_names_the_mail_app():
     """0.2.2, the owner's ask: the Google step says Optional, says Mail on this Mac is
-    used without it (and that it needs Mail access), and Skip weighs the same as Sign in."""
+    used without it (and that it needs Mail access), and Skip weighs the same as Sign in.
+    2026-12-17: said to the person it is for, someone reading Gmail in a web browser."""
     views = _sources()["OnboardingViews.swift"]
     assert 'static let optionalBadge = "Optional"' in views
-    assert '"Optional. Skip this and Harbor uses the Mail app on this Mac instead "' in views
-    assert '"(needs Mail access, offered on the last page)."' in views
+    assert '"Read Gmail in a web browser? Connect it here so Harbor can see it. "' in views
+    assert '"If you use the Apple Mail app, you can skip this (Harbor reads Mail once you allow it in Your apps)."' in views
     step = _body(views, "struct OnboardingGoogleStep: View")
     assert "badge: OnboardingGoogleCopy.optionalBadge" in step
     assert "OnboardingGoogleCopy.optionalLine" in step
@@ -1149,7 +1156,9 @@ def test_how_to_use_opens_with_the_shortcut_then_the_steps():
     setup = _sources()["FirstRunSetupView.swift"]
     tour = _body(setup, "private var tourStep: some View")
     assert tour.index("tourDownload") < tour.index("openHarborHeader") < tour.index('Text("How to use")') \
-        < tour.index("Self.howToSteps(") < tour.index("ForEach(Self.helpsYourDay")
+        < tour.index("Self.howToSteps(")
+    # 2026-12-18: what it does beside the steps is behind More about Harbor.
+    assert "ForEach(Self.helpsYourDay" in _body(setup, "private var moreAboutHarbor: some View")
     assert "What Harbor is for" not in tour and "Self.purposeLine" not in tour
     header = _body(setup, "private var openHarborHeader: some View")
     # 0.2.2: always the key in use (the person's, or the default picked at launch), with
@@ -1188,3 +1197,44 @@ def test_tour_pictures_share_one_frame_and_crossfade():
     assert "DayWeekRow(cards: OnboardingMockups.week" in mocks
     assert "OnboardingTabStripPreview(tabs: OnboardingMockups.strip" in mocks
     assert 'Label("Details", systemImage: "chevron.right")' in mocks
+
+
+def test_setup_says_the_three_things_a_first_timer_trips_on():
+    """2026-12-17, the owner's ask: setup says plainly that the deadline check reads
+    only the Apple Mail app, that Harbor may need to reopen after Full Disk Access
+    (and offers the button there), and that the first answer can take ~20 s.
+    2026-12-18: each said once, where it applies (Finish had too much on it)."""
+    access = _sources()["OnboardingAccess.swift"]
+    assert '"Mail means the Apple Mail app. Read Gmail in a web browser? "' in access
+    assert '"Your first answer can take about 20 seconds. After that, it\'s quicker."' in access
+    views = _sources()["OnboardingViews.swift"]
+    assert '"Read Gmail in a web browser? Connect it here so Harbor can see it. "' in views
+    setup = _sources()["FirstRunSetupView.swift"]
+    page = _body(setup, "private var accessStep: some View")
+    assert "OnboardingAccessPage.firstAnswerLine)" in page
+    assert "SystemSettingsHint()" in page
+    apps = _body(setup, "private var permissionsStep: some View")
+    # Full Disk Access is on both steps, so the reopen card is too (0.2.3 audit).
+    for step in (page, apps):
+        assert re.search(r"if showsReopenCard \{\s*(//[^\n]*\s*)*reopenCard", step)
+    shows = _body(setup, "private var showsReopenCard: Bool")
+    assert "probe.reopenPromptVisible" in shows and "permissions.state(.fullDiskAccess) != .allowed" in shows
+    assert "Button(ReopenPrompt.button) { probe.reopenHarbor() }" in _body(setup, "private var reopenCard: some View")
+    assert "OnboardingAccessPage.appleMailOnlyShort" in apps
+    note = setup[setup.index("static let fullDiskAccessRelaunchNote ="):][:300]
+    assert "If macOS needs Harbor to quit and reopen, a Reopen Harbor button shows here." in note
+    assert "FirstRunPermissions.fullDiskAccessRelaunchNote" in page
+
+
+def test_your_apps_promises_only_what_the_policy_keeps():
+    """0.2.3 audit: the step said Harbor "only reads them, and asks before it changes
+    anything", but Harbor adds reminders when asked and Full access starts on. It now
+    promises what still asks every time: sending a message or an email."""
+    from service.safety.policy import ALWAYS_CONFIRM_CATEGORIES
+
+    setup = _sources()["FirstRunSetupView.swift"]
+    apps = _body(setup, "private var permissionsStep: some View")
+    assert 'subtitle: "Turn on the ones you\'d like. Harbor asks before it sends a message or an email for you.")' in apps
+    for text in _sources().values():
+        assert "only reads them, and asks" not in text and "asks before it changes anything" not in text
+    assert {"email_send", "messages_send"} <= ALWAYS_CONFIRM_CATEGORIES
