@@ -10,7 +10,7 @@ See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
      and the hardcoded-user-references work (PR to come). -->
 
 ### Added
-- **Harbor for Linux.** The first build of Harbor for Linux: Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. See [docs/linux](docs/linux) (#259).
+- **Harbor for Linux, in the source.** Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. The 0.2.3 release offers the Mac app only; see [docs/linux](docs/linux) to build it (#259).
 
 ### Changed
 - **The Day is rebuilt only when something has changed.** New mail, messages, calendar events or reminders still show up, but an idle Mac no longer redoes the plan every few minutes, which saves battery (#261).
