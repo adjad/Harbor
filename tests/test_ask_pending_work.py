@@ -94,6 +94,9 @@ def shown(events):
     ("Dana asked about the deposit. Let me also check older mail now.", "Let me also check older mail now."),
     ("Dana asked about the deposit.\n\nChecking your texts now…", "Checking your texts now…"),
     ("Dana asked about the deposit. I’m now going to check your inbox.", "I’m now going to check your inbox."),
+    ("Dana asked about the deposit.\n\n**I'm also checking your inbox now.**",
+     "**I'm also checking your inbox now.**"),
+    ("Dana asked about the deposit. Hang on.", "Hang on."),
 ])
 def test_closing_promises_are_found(text, tail):
     kept, pending = mo.split_pending_work(text)
@@ -112,6 +115,16 @@ def test_closing_promises_are_found(text, tail):
     "Workshop tomorrow at 14:00. I'll check again later if you like.",
     "I'm running Gemma on this Mac.",                     # an answer, not a look-up
     "15% of 80 is 12. I'll call `calculate` to confirm.",  # the announced-call guard's case
+    # Someone's own words: quoted mail and a letter.
+    "Dana's last email said:\n\n> I'll review the contract tonight.",
+    "Here's a reply you could send Dana:\n\nHi Dana,\nThanks for checking in. I'll check the deposit "
+    "with the venue.",
+    'Dana wrote "I will look into the venue."',
+    # Advice and list items.
+    "Dana is waiting on you. Hang on to that thread until Monday.",
+    "Two emails need replies. Stand by for more updates on the deployment from Ops.",
+    "1. Buy milk\n2. Let me check the oven",
+    "Steps:\n1. Open Finder.\n2. Searching for the file now opens a window.",
 ])
 def test_answers_offers_and_questions_are_kept(text):
     assert mo.split_pending_work(text) == (text, "")
@@ -227,3 +240,81 @@ def test_writing_is_never_trimmed(mail):
     draft = "Hi Dana,\nI'll check the deposit with the venue today."
     client, _, answer = ask([draft, "never reached"], prompt="write a short note to Dana about the deposit")
     assert answer == draft
+
+
+def test_the_headline_question_counts_as_an_owed_reply_question():
+    assert mo.emails_to_answer_question("Which emails do I still owe a reply?")
+    assert mo.emails_to_answer_question("What messages do I owe an answer?")
+
+
+@pytest.mark.parametrize("prompt, writing", [
+    ("What should I write back to Dana's email about the deposit?", True),
+    ("Draft a reply to Sam's email about the venue", True),
+    ("Reply to Dana's email and say yes", True),
+    ("What do I say to her?", True),
+    (QUESTION, False), ("Which emails need a reply?", False), ("Do I owe anyone a reply?", False),
+])
+def test_requests_for_wording(prompt, writing):
+    assert mo.write_request(prompt) is writing
+
+
+def test_a_reply_draft_after_a_mail_read_is_never_cut(mail):
+    draft = ("Here's a reply you could send Dana: Thanks for checking in. "
+             "I'll check the deposit with the venue.")
+    client, _, answer = ask([[call("summarize_emails")], draft, "never reached"],
+                            prompt="What should I write back to Dana's email about the deposit?")
+    assert len(client.requests) == 2 and answer == draft
+    assert not any(PENDING_NOTE in last_note(r) for r in client.requests)
+
+
+def test_quoted_mail_after_a_read_is_never_cut(mail):
+    quoted = "Dana's last email said:\n\n> I'll review the contract tonight."
+    client, _, answer = ask([[call("summarize_emails")], quoted, "never reached"],
+                            prompt="What did Dana say in her last email?")
+    assert len(client.requests) == 2 and answer == quoted
+
+
+def test_no_event_ever_shows_the_dropped_promise(mail):
+    # Answers are checked before they are published (the loop never streams
+    # them), so the promise must not reach any text or delta event either.
+    _, events, answer = ask([[call(mo.DAY_PLAN_TOOL, day="today")], PROMISE, PROMISE])
+    assert answer == KEPT
+    assert not any("checking the recent inbox" in (e.get("text") or "") for e in events
+                   if e["type"] in ("text", "delta"))
+
+
+def test_with_no_tool_run_the_answer_is_not_trimmed(mail):
+    reply = "Dana asked about the deposit. I'll also look through your texts."
+    client, _, answer = ask([reply, reply, "never reached"], prompt="what did Dana ask about?")
+    assert "look through your texts" in answer
+
+
+@pytest.mark.parametrize("block", ["forbidden", "unavailable"])
+def test_the_forced_read_never_offers_a_blocked_mail_tool(mail, block):
+    effects, state = mail
+    state["text"] = PLAN_CAPPED
+    kwargs = {}
+    if block == "forbidden":
+        kwargs["forbidden_tools"] = frozenset(mo.ASK_MAIL_READS)
+    else:
+        for name in mo.ASK_MAIL_READS:
+            if name in registry.REGISTRY:
+                registry.REGISTRY[name].unavailable_reason = "Mail is not connected."
+    client, _, answer = ask([[call(mo.DAY_PLAN_TOOL, day="today")], KEPT, "never reached"], **kwargs)
+    assert not any(MAIL_NOTE in last_note(r) for r in client.requests)
+    assert all(r.get("tool_choice") != "required" or not r.get("tools") or
+               not {s["function"]["name"] for s in r["tools"]} & set(mo.ASK_MAIL_READS)
+               for r in client.requests[1:])
+    assert [name for name, _ in effects] == [mo.DAY_PLAN_TOOL]
+
+
+def test_a_scoped_turn_is_never_widened_to_mail_tools(mail):
+    effects, state = mail
+    state["text"] = PLAN_CAPPED
+    client, _, answer = run([[call(mo.DAY_PLAN_TOOL, day="today")], KEPT, "never reached"],
+                            prompt=QUESTION, ask_quality=True, model_led_discovery=False,
+                            tools=[mo.DAY_PLAN_TOOL])
+    assert not any(MAIL_NOTE in last_note(r) for r in client.requests)
+    assert all(not {s["function"]["name"] for s in r.get("tools") or []} & set(mo.ASK_MAIL_READS)
+               for r in client.requests)
+    assert [name for name, _ in effects] == [mo.DAY_PLAN_TOOL]

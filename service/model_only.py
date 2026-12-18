@@ -857,6 +857,7 @@ _OWE_REPLY = re.compile(
     r"|\b(?:any|which|what)\s+(?:e-?mails?|mail)\b[^.?!]{0,30}\b(?:i\s+(?:need|have|should|must|ought)\s+to|should\s+i)\s+"
     r"(?:answer|repl\w+|respond)\b"
     r"|\bdo\s+i\s+owe\s+(?:anyone|anybody|someone|people)\s+(?:a\s+|an\s+)?(?:repl\w+|answer|response|e-?mail)\b"
+    r"|\b(?:which|what|any)\s+(?:e-?mails?|mail|messages?)\b[^.?!]{0,30}?\b(?:do|should)\s+i\s+(?:still\s+)?owe\b"
     r"|\bwho\s+(?:is|are)\s+(?:waiting\s+(?:on|for)\s+(?:a\s+)?(?:repl\w+|response|answer)|"
     r"(?:still\s+)?waiting\s+to\s+hear)\b"
     r"|\bwho\s+(?:do|should)\s+i\s+(?:need\s+to\s+)?(?:repl\w+\s+to|respond\s+to|answer|write\s+back)\b"
@@ -924,32 +925,64 @@ _PENDING_WORK = re.compile(
     r"(?:i(?:'m|\s+am)\s+(?:(?:also|now|just|still|currently|quickly|going\s+to|about\s+to)\s+)*"
     r"(?:checking|looking|searching|reading|pulling|scanning|going\s+through|digging|reviewing|fetching"
     r"|grabbing|check|look|search|read|pull|scan|go\s+through|dig|review|fetch"
-    r"|grab|see\s+(?:if|whether|what)|find)"
+    r"|grab|see\s+(?:if|whether|what)|find)\b"
     r"|(?:i(?:'ll|\s+will)|let\s+me)\s+(?:(?:also|now|just|quickly|then|next|go\s+ahead\s+and)\s+)*"
     r"(?:check|look|search|read|pull|scan|go\s+through|dig|review|fetch|grab"
-    r"|see\s+(?:if|whether|what)|find|take\s+a\s+look)"
-    r"|(?:checking|looking\s+through|searching|scanning|reading)\b[^.!?]{0,80}\bnow\b"
-    r"|one\s+moment|give\s+me\s+a\s+(?:moment|sec(?:ond)?)|hang\s+on|stand\s+by)\b", re.I)
-_PENDING_NOT = re.compile(r"\?|:\s*\S|\bif\s+you\b|\blet\s+me\s+know\b|\bwould\s+you\b|\bwant\s+me\b"
+    r"|see\s+(?:if|whether|what)|find|take\s+a\s+look)\b"
+    # "Checking your texts now…" ends on "now"; "Searching for it now opens Finder" doesn't.
+    r"|(?:checking|looking\s+through|searching|scanning|reading)\b[^.!?]{0,80}\bnow\W*$"
+    # A bare filler only as the whole sentence: "Hang on to that thread" is advice.
+    r"|(?:one\s+moment|give\s+me\s+a\s+(?:moment|sec(?:ond)?)|hang\s+on|stand\s+by)\W*$)", re.I)
+_PENDING_NOT = re.compile(r"\?|:\s*\S|[\"“”]|\bif\s+you\b|\blet\s+me\s+know\b|\bwould\s+you\b|\bwant\s+me\b"
                           r"|\bshould\s+i\b|\bif\s+(?:needed|necessary)\b", re.I)
 _REPLY_SENTENCE = re.compile(r"[^\n.!?…]*(?:[.!?…]+|\n|$)")
-_MARKUP_EDGE = re.compile(r"^[\s*_>#-]+|[\s*_]+$")
+_MARKUP_EDGE = re.compile(r"^[\s*_#]+|[\s*_]+$")
+# A list item's line ("2. Let me check the oven", "- Look through the drawer").
+_LIST_LINE = re.compile(r"\s*(?:\d+[.)]|[-*•+])\s")
+# Text the user may copy or asked to see, where a "promise" is someone's words:
+# quoted mail ("> I'll review the contract tonight") or a letter ("Hi Dana,").
+_QUOTED_OR_LETTER = re.compile(r"^\s*>|^\s*[\"“]?(?:hi|hey|hello|dear|good\s+(?:morning|afternoon|evening))\b"
+                               r"[^\n]{0,40},", re.I | re.M)
 
 
 def split_pending_work(text: str) -> tuple[str, str]:
     """(the reply without its closing "I'm also checking X now…" sentences,
-    those sentences). The second is "" when the reply ends on anything else."""
+    those sentences). The second is "" when the reply ends on anything else, or
+    holds quoted mail or a letter, whose "I'll check…" is someone's own words."""
     text = text or ""
-    cut = len(text)
+    if _QUOTED_OR_LETTER.search(text):
+        return text, ""
+    cut, found = len(text), False
     spans = [m.span() for m in _REPLY_SENTENCE.finditer(text) if m.group().strip()]
     for start, end in reversed(spans):
         sentence = _MARKUP_EDGE.sub("", text[start:end].strip().replace("’", "'"))
-        if _PENDING_NOT.search(sentence) or not _PENDING_WORK.match(sentence):
+        if not sentence:            # a closing "**" or "_" around the last sentence
+            cut = start
+            continue
+        line = text[text.rfind("\n", 0, start) + 1:]
+        if (_LIST_LINE.match(line) or _PENDING_NOT.search(sentence)
+                or not _PENDING_WORK.match(sentence)):
             break
-        cut = start
-    if cut == len(text):
+        cut, found = start, True
+    if not found:
         return text, ""
     return text[:cut].rstrip(), text[cut:].strip()
+
+
+# A request for text the user will send or keep ("What should I write back to
+# Dana's email?", "Draft a reply to Sam's email"): the answer is that text, so a
+# "promise" in it is the user's own commitment, never trimmed or nudged away.
+_WRITE_REQUEST = re.compile(
+    r"\b(?:draft|write|compose|word|rephrase|rewrite|reword)\b"
+    r"|\bwhat\s+(?:should|do|could|can|would)\s+i\s+(?:say|write|reply|respond|tell|text|send|answer)\b"
+    r"|\b(?:repl(?:y|ies)|respond|answer)\s+to\s+(?:[\w'’-]+\s+){1,3}(?:e-?mail|message|text|note)\b"
+    r"|\b(?:repl(?:y|ies)|respond|answer)\s+(?:to\s+)?(?:him|her|them|it)\b", re.I)
+
+
+def write_request(prompt: str) -> bool:
+    """Asks for wording the user will send or keep, not for what is waiting."""
+    text = (prompt or "").replace("’", "'")
+    return bool(_WRITING.match(text) or _COMPOSE.match(text) or _WRITE_REQUEST.search(text))
 
 
 _EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
