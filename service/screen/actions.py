@@ -10,10 +10,12 @@ One action per line, no prose:
     open "Safari"
     ask "Which account?"
     done
-    fail "There is no Export button here"
+    fail
 
 A reply is one to `actions_per_turn` action lines, optionally followed by `done`
 (these actions finish the task), or a single ending line (`ask`, `done`, `fail`).
+The grammar offers `fail` bare; the parser still takes words after it, and the loop
+never shows them.
 
 `parse` is tolerant of what a small model writes without a grammar (blank lines, a
 code fence, a "- " or "1." in front of a line, smart quotes, trailing spaces) and

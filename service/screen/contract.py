@@ -318,8 +318,9 @@ class Limits:
     max_seconds: float = 90.0       # wall clock for the whole task
 
 
-# Gemma 4 E2B plans one action at a time on a short reading; E4B may chain a few.
-# These are starting points to be replaced by measured values (scripts/toolbench).
+# Both models write one action per reply and see what it did before the next: measured
+# on real runs, a reply that chained actions pressed ids chosen before the window changed.
+# E4B reads a longer window and gets more steps (scripts/run_screenbench_model.py).
 LIMITS_SMALL = Limits(observation_tokens=350, max_nodes=250, max_steps=6,
                       actions_per_turn=1, max_output_tokens=40)
 LIMITS_STANDARD = Limits(observation_tokens=600, max_nodes=400, max_steps=10,
