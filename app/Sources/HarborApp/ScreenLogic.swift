@@ -442,22 +442,33 @@ enum ScreenLogic {
 
     // MARK: - Menus
 
-    /// A menu title as compared: trimmed, without a trailing "…" or "...",
-    /// whitespace collapsed, case and diacritics folded.
-    static func menuKey(_ title: String) -> String {
-        var text = clean(title, limit: 400).trimmingCharacters(in: .whitespaces)
-        while text.hasSuffix("…") || text.hasSuffix("...") {
-            text = text.hasSuffix("…") ? String(text.dropLast()) : String(text.dropLast(3))
-            text = text.trimmingCharacters(in: .whitespaces)
+    /// Whether a requested menu title carries a character that can't be seen or
+    /// typed as text: control, format (zero-width, soft hyphen, direction
+    /// marks), private-use, surrogate or unassigned. Such a request is refused,
+    /// never cleaned up: the backend judged the text it saw, not this one.
+    static func menuTitleHasHiddenCharacters(_ title: String) -> Bool {
+        title.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .privateUse, .surrogate, .unassigned: return true
+            default: return false
+            }
         }
-        return text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
-    /// The index of the title matching `wanted`, or nil.
+    /// A menu title as compared, on both sides: trimmed, runs of white space
+    /// collapsed to one space, "..." read as "…", lower-cased. Nothing else:
+    /// no accent folding and no characters removed, so "Dēlete" is not "Delete".
+    static func menuForm(_ title: String) -> String {
+        let collapsed = title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return collapsed.replacingOccurrences(of: "...", with: "…").lowercased()
+    }
+
+    /// The index of the first title equal to `wanted` in `menuForm`, or nil.
+    /// A literal comparison, never a pattern.
     static func menuMatch(_ wanted: String, in titles: [String]) -> Int? {
-        let key = menuKey(wanted)
-        guard !key.isEmpty else { return nil }
-        return titles.firstIndex { menuKey($0) == key }
+        let key = menuForm(wanted)
+        guard !key.isEmpty, !menuTitleHasHiddenCharacters(wanted) else { return nil }
+        return titles.firstIndex { menuForm($0) == key }
     }
 
     /// The `not_found` detail for a menu level: what is there, briefly.
@@ -487,7 +498,8 @@ enum ScreenLogic {
             return folded
         }.filter { !$0.isEmpty }
         let own = harborBundleID.lowercased()
-        if (!own.isEmpty && bundle == own) || ScreenFloor.harborBundlePrefixes.contains(where: { bundle.hasPrefix($0) }) {
+        if (!own.isEmpty && bundle == own) || ScreenFloor.harborBundlePrefixes.contains(where: { bundle.hasPrefix($0) })
+            || bundle.contains(ScreenFloor.harborBundleWord) {
             return "Harbor doesn't use its own windows."
         }
         for group in ScreenFloor.groups {
@@ -536,12 +548,14 @@ enum ScreenLogic {
 
     // MARK: - Menus (refused paths)
 
-    /// Why a menu path is refused before it is looked up, or nil: the Apple menu
-    /// (as its first title) and the Services menu (anywhere in the path) are
-    /// never used. Titles compared after `menuKey` normalisation, literally.
+    /// Why a menu path is refused before it is looked up, or nil: a title with
+    /// hidden characters, the Apple menu (as its first title) and the Services
+    /// menu (anywhere in the path).
     static func menuPathRefusal(_ path: [String]) -> String? {
-        let keys = path.map(menuKey)
-        // The Apple logo is a private-use character, which menuKey removes.
+        if path.contains(where: menuTitleHasHiddenCharacters) {
+            return "That menu title has hidden characters; Harbor won't guess what it means."
+        }
+        let keys = path.map(menuForm)
         if let first = keys.first, first == "apple" || first.isEmpty {
             return "Harbor never uses the Apple menu."
         }
@@ -637,22 +651,74 @@ enum ScreenLogic {
 
     // MARK: - The person takes over
 
-    static let takeoverWindow: Double = 0.4
+    /// Input up to this long after Harbor's own posted event is taken as Harbor's.
     static let ownEventGrace: Double = 0.25
 
-    /// Whether the person is using the Mac: real input in the last 0.4 s that is
-    /// not Harbor's own posted event (input within 0.25 s after Harbor's last
-    /// posted event counts as Harbor's). Never for a task's first action: the
-    /// person just pressed a key to ask. Times are seconds on one clock.
-    static func userTookOver(secondsSinceInput: Double, now: Double, lastPostedAt: Double?,
-                             firstAction: Bool) -> Bool {
+    /// The kinds of input that mean the person is using the Mac. Pointer
+    /// movement alone is not one of them.
+    enum InputKind: CaseIterable, Hashable { case key, click, scroll }
+
+    /// Whether the person took over: a key press, a click or a scroll wheel
+    /// event after Harbor's last answer for this task or its last own posted
+    /// event (plus the grace), whichever is later, that was not aimed at Harbor.
+    /// `secondsSince` is the system's seconds since the last input of each kind;
+    /// `aimedAtHarbor` says, per kind, that it went to a Harbor window. Never
+    /// for a task's first action: the person just typed or clicked to ask.
+    /// Times are seconds on one clock (systemUptime).
+    static func userTookOver(secondsSince: [InputKind: Double], aimedAtHarbor: [InputKind: Bool], now: Double,
+                             lastPostedAt: Double?, lastAnswerAt: Double?, firstAction: Bool) -> Bool {
         if firstAction { return false }
-        guard secondsSinceInput >= 0, secondsSinceInput < takeoverWindow else { return false }
-        let inputAt = now - secondsSinceInput
-        if let posted = lastPostedAt, inputAt >= posted - 0.02, inputAt <= posted + ownEventGrace {
-            return false
+        var reference: Double?
+        if let posted = lastPostedAt { reference = posted + ownEventGrace }
+        if let answered = lastAnswerAt { reference = max(reference ?? answered, answered) }
+        guard let reference else { return false }
+        for kind in InputKind.allCases {
+            guard let seconds = secondsSince[kind], seconds.isFinite, seconds >= 0 else { continue }
+            if now - seconds > reference, aimedAtHarbor[kind] != true { return true }
         }
-        return true
+        return false
+    }
+
+    /// Whether Harbor itself received input of a kind at about the moment the
+    /// system last saw that kind (it went to a Harbor window, wherever the
+    /// pointer or the key window is now).
+    static func harborReceived(lastHarborEventAt: Double?, inputAt: Double) -> Bool {
+        guard let at = lastHarborEventAt else { return false }
+        return at >= inputAt - 0.05
+    }
+
+    // MARK: - Binding actions to the judged app
+
+    /// Why a key, a menu item or a window-level scroll must not go to the app
+    /// in front, or nil: there is no snapshot yet, or the front app or the app
+    /// holding the keyboard is not the one the last snapshot was read from.
+    /// `keyboardPID` is nil when only Harbor (or nothing readable) holds it.
+    static func frontBindingProblem(snapshotPID: Int32?, frontPID: Int32, keyboardPID: Int32?) -> String? {
+        guard let snapshotPID else { return "Harbor hasn't read this window yet." }
+        if frontPID != snapshotPID { return "A different app is in front now." }
+        if let keyboardPID, keyboardPID != snapshotPID { return "Another app has the keyboard now." }
+        return nil
+    }
+
+    /// Why an action on an element must not go ahead, or nil: no snapshot yet,
+    /// or the element's process is neither the snapshot's app nor one the
+    /// snapshot's walk accepted.
+    static func elementBindingProblem(ownerPID: Int32?, snapshotPID: Int32?, accepted: Set<Int32>) -> String? {
+        guard let snapshotPID else { return "Harbor hasn't read this window yet." }
+        guard let ownerPID else { return "Harbor couldn't tell which app that element belongs to." }
+        if ownerPID == snapshotPID || accepted.contains(ownerPID) { return nil }
+        return "That element belongs to an app Harbor hasn't read in this task."
+    }
+
+    // MARK: - Walk limits
+
+    /// How deep the walk of a window goes, counting every element on the way.
+    static let maxWalkDepth = 40
+
+    /// Whether the walk enters an element: not past the depth cap and not one
+    /// already visited in this walk (an app can report a cycle).
+    static func walkEnters(level: Int, alreadyVisited: Bool) -> Bool {
+        !alreadyVisited && level <= maxWalkDepth
     }
 
     // MARK: - Settling

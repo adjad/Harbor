@@ -57,10 +57,7 @@ enum ScreenActor {
         guard ["press", "set", "key", "menu", "scroll", "open"].contains(request.kind) else {
             return ScreenLogic.failure(ScreenLogic.errFailed, "Harbor can't do \"\(ScreenLogic.clean(request.kind, limit: 20))\" in an app.")
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
-        if ScreenLogic.userTookOver(secondsSinceInput: idle, now: now, lastPostedAt: lastPostedAt,
-                                    firstAction: state.actions == 0), !inputIsForHarbor() {
+        if personTookOver(state: state) {
             return ScreenLogic.failure(ScreenLogic.errUserActive, "You're using the Mac")
         }
         state.actions += 1
@@ -70,15 +67,16 @@ enum ScreenActor {
         case "press": outcome = press(request, state: state)
         case "set": outcome = set(request, state: state)
         case "key": outcome = key(request, state: state)
-        case "menu": outcome = menu(request)
+        case "menu": outcome = menu(request, state: state)
         case "scroll": outcome = scroll(request, state: state)
         default: outcome = open(request)
         }
 
         var answer: [String: Any]
         switch outcome {
-        case .done(let settledMS):
+        case .done(let settledMS, let extra):
             answer = ["ok": true, "settled_ms": settledMS]
+            answer.merge(extra) { mine, _ in mine }
         case .failed(let failure, let settledMS):
             answer = failure.wire
             answer["settled_ms"] = settledMS
@@ -90,22 +88,87 @@ enum ScreenActor {
         return answer
     }
 
-    /// Whether the person's last input was aimed at Harbor itself: answering one of
-    /// its cards or typing in its panel is not taking over the app in front, and an
-    /// approved step arrives a moment after that very click. The highlight ignores
-    /// the mouse, so the pointer resting on the outlined control does not count.
-    private static func inputIsForHarbor() -> Bool {
-        DispatchQueue.main.sync {
-            if NSApp.isActive { return true }
-            let pointer = NSEvent.mouseLocation
-            return NSApp.windows.contains { window in
-                window.isVisible && !window.ignoresMouseEvents && window.frame.contains(pointer)
+    // MARK: The person takes over
+
+    /// When Harbor's own windows last received each kind of input
+    /// (systemUptime), recorded by a local event monitor on the main thread.
+    private static let harborInputLock = NSLock()
+    private static var harborInputAt: [ScreenLogic.InputKind: Double] = [:]
+    private static var monitorInstalled = false
+
+    /// Installs, once, the monitor that notes input Harbor's own windows get
+    /// (a click on a card, typing in the panel). Call on the main thread.
+    static func installInputMonitor() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { installInputMonitor() }
+            return
+        }
+        guard !monitorInstalled else { return }
+        monitorInstalled = true
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        _ = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            let kind: ScreenLogic.InputKind
+            switch event.type {
+            case .keyDown: kind = .key
+            case .scrollWheel: kind = .scroll
+            default: kind = .click
             }
+            harborInputLock.lock()
+            harborInputAt[kind] = event.timestamp
+            harborInputLock.unlock()
+            return event
         }
     }
 
+    /// Whether the person took over since Harbor's last answer or own event:
+    /// a key press, a click or a scroll, each read separately from the system
+    /// (pointer movement does not count), not aimed at Harbor.
+    private static func personTookOver(state: ScreenTaskState) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        func since(_ type: CGEventType) -> Double {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        }
+        let secondsSince: [ScreenLogic.InputKind: Double] = [
+            .key: since(.keyDown),
+            .click: min(since(.leftMouseDown), since(.rightMouseDown), since(.otherMouseDown)),
+            .scroll: since(.scrollWheel),
+        ]
+        let aimed = aimedAtHarbor(secondsSince: secondsSince, now: now)
+        return ScreenLogic.userTookOver(secondsSince: secondsSince, aimedAtHarbor: aimed, now: now,
+                                        lastPostedAt: lastPostedAt, lastAnswerAt: state.lastAnswerAt,
+                                        firstAction: state.actions == 0)
+    }
+
+    /// Per kind of input, whether it went to Harbor: Harbor's own windows
+    /// received it at that moment, or, as it stands now, a key press while a
+    /// Harbor window is the key window, and a click or scroll with the pointer
+    /// inside a visible Harbor window that takes the mouse (the highlight
+    /// doesn't).
+    private static func aimedAtHarbor(secondsSince: [ScreenLogic.InputKind: Double],
+                                      now: Double) -> [ScreenLogic.InputKind: Bool] {
+        harborInputLock.lock()
+        let received = harborInputAt
+        harborInputLock.unlock()
+        let (keyWindow, pointerInside): (Bool, Bool) = DispatchQueue.main.sync {
+            let key = NSApp.keyWindow?.isVisible == true
+            let pointer = NSEvent.mouseLocation
+            let inside = NSApp.windows.contains { window in
+                window.isVisible && !window.ignoresMouseEvents && window.frame.contains(pointer)
+            }
+            return (key, inside)
+        }
+        var aimed: [ScreenLogic.InputKind: Bool] = [:]
+        for kind in ScreenLogic.InputKind.allCases {
+            let inputAt = now - (secondsSince[kind] ?? .infinity)
+            let byEvent = ScreenLogic.harborReceived(lastHarborEventAt: received[kind], inputAt: inputAt)
+            aimed[kind] = byEvent || (kind == .key ? keyWindow : pointerInside)
+        }
+        return aimed
+    }
+
     private enum Outcome {
-        case done(Int)
+        /// Done, with the milliseconds it took to settle and extra answer keys.
+        case done(Int, [String: Any] = [:])
         case failed(ScreenFailure, Int)
 
         static func fail(_ code: String, _ detail: String) -> Outcome { .failed(ScreenFailure(code, detail), 0) }
@@ -120,9 +183,16 @@ enum ScreenActor {
         }
         let resolved = ScreenTree.resolve(id, fp: request.fp, state: state)
         guard case .success(let record) = resolved else { return resolved }
+        // The element's process now must be the last snapshot's app or one its
+        // walk accepted: an element from an earlier window is not acted on.
+        let owner = ScreenAX.pid(record.element)
+        if let problem = ScreenLogic.elementBindingProblem(ownerPID: owner, snapshotPID: state.snapshotPID,
+                                                           accepted: state.acceptedPIDs) {
+            return .failure(ScreenFailure(ScreenLogic.errStale, problem))
+        }
         // The never list, by the resolved app of the process that owns the
         // element now, checked on every action.
-        if let blocked = ScreenTree.floorCheck(pid: ScreenAX.pid(record.element) ?? record.pid) {
+        if let blocked = ScreenTree.floorCheck(pid: owner ?? record.pid) {
             return .failure(blocked)
         }
         return .success(record)
@@ -133,6 +203,19 @@ enum ScreenActor {
     /// an app holding the keyboard, that is on it.
     private static func frontTarget() -> Result<ScreenTree.Front, ScreenFailure> {
         ScreenTree.front()
+    }
+
+    /// The app in front, checked against the never list and bound to the last
+    /// snapshot: `stale` unless it, and the app holding the keyboard, are the
+    /// app that snapshot was read from (for key, menu and window-level scroll).
+    private static func boundFront(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
+        let found = frontTarget()
+        guard case .success(let front) = found else { return found }
+        if let problem = ScreenLogic.frontBindingProblem(snapshotPID: state.snapshotPID, frontPID: front.pid,
+                                                         keyboardPID: ScreenTree.keyboardPID()) {
+            return .failure(ScreenFailure(ScreenLogic.errStale, problem))
+        }
+        return .success(front)
     }
 
     private static func highlight(_ element: AXUIElement) {
@@ -217,8 +300,9 @@ enum ScreenActor {
         Thread.sleep(forTimeInterval: 0.05)
         if text.isEmpty {
             post(keyCode: 0x33, flags: [], pid: record.pid)
-        } else {
-            paste(text, pid: record.pid)
+        } else if !paste(text, into: el, pid: record.pid) {
+            return .failed(ScreenFailure(ScreenLogic.errFailed, "The field lost the cursor before Harbor could paste."),
+                           settler.wait())
         }
         let settled = settler.wait()
         if holds(el, text) { return .done(settled) }
@@ -250,38 +334,55 @@ enum ScreenActor {
         return norm(now) == norm(text)
     }
 
-    /// Puts `text` on the pasteboard as a transient, concealed item (clipboard
-    /// managers skip those), pastes it into `pid` with ⌘V, then puts the
-    /// person's pasteboard back, unless something else changed it meanwhile.
-    private static func paste(_ text: String, pid: pid_t) {
-        let saved: [[(String, Data)]] = DispatchQueue.main.sync {
+    /// Pastes exactly `text` into the field `el` of `pid` with ⌘V, then gives
+    /// the person's clipboard back.
+    ///
+    /// The text is written for this Mac only (no Universal Clipboard) and
+    /// marked transient and concealed, so clipboard managers skip it. Right
+    /// before ⌘V the field (or something inside it) must still hold the
+    /// keyboard in the app in front; otherwise the clipboard is given back at
+    /// once and this answers false. The person's clipboard is put back only
+    /// once the field holds the text or after 1.5 s, and only if nothing else
+    /// wrote to the pasteboard meanwhile.
+    private static func paste(_ text: String, into el: AXUIElement, pid: pid_t) -> Bool {
+        let (saved, ours): ([[(String, Data)]], Int) = DispatchQueue.main.sync {
             let board = NSPasteboard.general
             let items = (board.pasteboardItems ?? []).map { item in
                 item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
             }
-            board.clearContents()
-            let item = NSPasteboardItem()
-            item.setString(text, forType: .string)
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-            board.writeObjects([item])
-            return items
+            _ = board.prepareForNewContents(with: .currentHostOnly)
+            _ = board.setString(text, forType: .string)
+            _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            return (items, board.changeCount)
         }
-        let ours = DispatchQueue.main.sync { NSPasteboard.general.changeCount }
-        post(keyCode: keyCode(for: "v", fallback: 0x09), flags: .maskCommand, pid: pid)
-        Thread.sleep(forTimeInterval: 0.25)
-        DispatchQueue.main.sync {
-            let board = NSPasteboard.general
-            guard board.changeCount == ours else { return }
-            board.clearContents()
-            guard !saved.isEmpty else { return }
-            let items: [NSPasteboardItem] = saved.map { pairs in
-                let item = NSPasteboardItem()
-                for (type, data) in pairs { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
-                return item
+        func giveBack() {
+            DispatchQueue.main.sync {
+                let board = NSPasteboard.general
+                guard board.changeCount == ours else { return }
+                board.clearContents()
+                guard !saved.isEmpty else { return }
+                let items: [NSPasteboardItem] = saved.map { pairs in
+                    let item = NSPasteboardItem()
+                    for (type, data) in pairs { _ = item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
+                    return item
+                }
+                _ = board.writeObjects(items)
             }
-            board.writeObjects(items)
         }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, holdsFocus(el, pid: pid),
+              !IsSecureEventInputEnabled() else {
+            giveBack()
+            return false
+        }
+        post(keyCode: keyCode(for: "v", fallback: 0x09), flags: .maskCommand, pid: pid)
+        let started = ProcessInfo.processInfo.systemUptime
+        repeat {
+            Thread.sleep(forTimeInterval: 0.05)
+            if holds(el, text) { break }
+        } while ProcessInfo.processInfo.systemUptime - started < 1.5
+        giveBack()
+        return true
     }
 
     // MARK: key
@@ -290,12 +391,9 @@ enum ScreenActor {
         guard let combo = ScreenLogic.parseCombo(request.combo) else {
             return .fail(ScreenLogic.errFailed, "Harbor doesn't know the key \"\(ScreenLogic.clean(request.combo, limit: 40))\".")
         }
-        // A key is judged against a window the backend has seen.
-        guard state.keyTarget != nil else {
-            return .fail(ScreenLogic.errStale, "Harbor hasn't read this window yet.")
-        }
+        // A key goes only to the app the backend judged it against.
         let front: ScreenTree.Front
-        switch frontTarget() {
+        switch boundFront(state: state) {
         case .failure(let failure): return .failed(failure, 0)
         case .success(let found): front = found
         }
@@ -382,7 +480,7 @@ enum ScreenActor {
 
     // MARK: menu
 
-    private static func menu(_ request: ScreenActRequest) -> Outcome {
+    private static func menu(_ request: ScreenActRequest, state: ScreenTaskState) -> Outcome {
         let path = request.path.map { $0.trimmingCharacters(in: .whitespaces) }
         guard !path.isEmpty, path.count <= 6, !path.contains(where: { $0.isEmpty }) else {
             return .fail(ScreenLogic.errFailed, "A menu path needs one to six titles.")
@@ -391,7 +489,7 @@ enum ScreenActor {
             return .fail(ScreenLogic.errBlocked, refusal)
         }
         let front: ScreenTree.Front
-        switch frontTarget() {
+        switch boundFront(state: state) {
         case .failure(let failure): return .failed(failure, 0)
         case .success(let found): front = found
         }
@@ -402,6 +500,7 @@ enum ScreenActor {
         }
         var items = ScreenAX.children(bar)
         var current: AXUIElement?
+        var matched: [String] = []
         for (level, wanted) in path.enumerated() {
             let titles = items.map { item -> String in
                 AXUIElementSetMessagingTimeout(item, ScreenLogic.messagingTimeout)
@@ -414,10 +513,11 @@ enum ScreenActor {
             if level == 0, index == 0 {
                 return .fail(ScreenLogic.errBlocked, "Harbor never uses the Apple menu.")
             }
-            if ScreenLogic.menuKey(titles[index]) == "services" {
+            if ScreenLogic.menuForm(titles[index]) == "services" {
                 return .fail(ScreenLogic.errBlocked, "Harbor never uses the Services menu.")
             }
             current = items[index]
+            matched.append(ScreenLogic.clip(titles[index], limit: 200))
             if level < path.count - 1 {
                 // A menu bar item or a submenu item holds one AXMenu with the items.
                 let menu = ScreenAX.children(items[index]).first {
@@ -436,7 +536,7 @@ enum ScreenActor {
         let action = ScreenLogic.pressActions.first(where: { actions.contains($0) }) ?? "AXPress"
         let error = AXUIElementPerformAction(item, action as CFString)
         let settled = settler.wait()
-        if error == .success || error == .cannotComplete { return .done(settled) }
+        if error == .success || error == .cannotComplete { return .done(settled, ["matched": matched]) }
         return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't accept that menu item."), settled)
     }
 
@@ -461,7 +561,7 @@ enum ScreenActor {
             candidate = scrollArea(containing: record.element)
         } else {
             let front: ScreenTree.Front
-            switch frontTarget() {
+            switch boundFront(state: state) {
             case .failure(let failure): return .failed(failure, 0)
             case .success(let found): front = found
             }

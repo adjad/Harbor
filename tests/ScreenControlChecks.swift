@@ -161,10 +161,23 @@ struct ScreenControlChecks {
               "malformed combinations refused")
 
         // Menu titles.
-        check(L.menuKey("Export…") == "export" && L.menuKey("Export...") == "export", "ellipses ignored")
-        check(L.menuKey("  Résumé ") == "resume", "diacritics and case folded")
-        check(L.menuMatch("export as pdf", in: ["Export", "Export as PDF…", "Print…"]) == 1, "matched")
+        check(L.menuForm("  Export   as PDF... ") == "export as pdf…", "trimmed, spaces collapsed, ... is …, lower case")
+        check(L.menuMatch("export as pdf...", in: ["Export", "Export as PDF…", "Print…"]) == 1, "matched")
+        check(L.menuMatch("Export as PDF…", in: ["Export as PDF..."]) == 0, "… and ... are the same")
+        check(L.menuMatch("Export", in: ["Export…"]) == nil, "the ellipsis is part of the title")
         check(L.menuMatch("Save", in: ["Save As…"]) == nil && L.menuMatch("", in: ["File"]) == nil, "no partial match")
+        check(L.menuMatch("Résumé", in: ["Resume"]) == nil && L.menuMatch("Dēlete", in: ["Delete"]) == nil,
+              "no accent folding")
+        check(L.menuMatch("résumé", in: ["Résumé"]) == 0, "case still folded")
+        check(L.menuMatch("Dele\u{200B}te", in: ["Delete"]) == nil && L.menuMatch("Del\u{00AD}ete", in: ["Delete"]) == nil,
+              "zero-width and soft hyphen never match")
+        for hidden in ["Dele\u{200B}te", "Del\u{00AD}ete", "Delete\u{202E}", "\u{E000}Delete", "Dele\u{0007}te",
+                       "\u{FEFF}Delete"] {
+            check(L.menuTitleHasHiddenCharacters(hidden), "hidden character in \(hidden.unicodeScalars.map { $0.value })")
+            check(L.menuPathRefusal(["Edit", hidden]) != nil, "a path with a hidden character is refused")
+        }
+        check(!L.menuTitleHasHiddenCharacters("Export as PDF…") && !L.menuTitleHasHiddenCharacters("Dēlete"),
+              "visible text is not hidden")
         let missing = L.menuMissingDetail("Exprot", titles: ["New", "Open…", "Save"])
         check(missing.contains("Exprot") && missing.contains("Open…") && missing.count <= 280, "not found lists titles")
 
@@ -213,6 +226,25 @@ struct ScreenControlChecks {
             check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
         }
         check(L.floorReason(bundleID: "", appName: "cool-retro-term") != nil, "cool-retro-term by name")
+        let moreRefused: [(String, String)] = [
+            ("dev.kiro.desktop", "Kiro"), ("com.trae.app", "Trae"), ("com.voideditor.code", "Void"),
+            ("com.rstudio.positron", "Positron"), ("com.visualstudio.code.oss", "Code - OSS"),
+            ("com.barebones.bbedit", "BBEdit"), ("com.macromates.TextMate", "TextMate"), ("org.gnu.Emacs", "Emacs"),
+            ("org.vim.MacVim", "MacVim"), ("com.latenightsw.ScriptDebugger8", "Script Debugger"),
+            ("com.stairways.keyboardmaestro.editor", "Keyboard Maestro"), ("org.hammerspoon.Hammerspoon", "Hammerspoon"),
+            ("com.docker.docker", "Docker Desktop"), ("com.utmapp.UTM", "UTM"),
+            ("com.parallels.desktop.console", "Parallels Desktop"), ("com.vmware.fusion", "VMware Fusion"),
+            ("org.virtualbox.app.VirtualBox", "VirtualBox"), ("com.apple.CoreAuthUI", "coreauthui"),
+            ("com.yourcompany.cool-retro-term", "cool-retro-term"),
+        ]
+        for (bundle, name) in moreRefused {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by bundle id")
+            check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
+        }
+        for bundle in ["com.apple.dt.Instruments", "com.exafunction.anything", "com.nordsec.nordvpn",
+                       "com.example.HarborPreview", "dev.harbor.helper"] {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by prefix or word")
+        }
         check(L.floorReason(bundleID: "com.example.unknown", appNames: ["Notes", "Visual Studio Code.app"]) != nil,
               "any of the names counts, .app ignored")
         check(L.floorReason(bundleID: "com.apple.Notes", appName: "Notes") == nil
@@ -271,14 +303,55 @@ struct ScreenControlChecks {
               "app names")
 
         // The person takes over.
-        check(!L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: nil, firstAction: true),
-              "never on a task's first action")
-        check(L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: nil, firstAction: false), "recent input")
-        check(!L.userTookOver(secondsSinceInput: 0.5, now: 100, lastPostedAt: nil, firstAction: false), "older input")
-        check(!L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: 99.85, firstAction: false),
-              "input within 0.25 s after Harbor's own event is Harbor's")
-        check(L.userTookOver(secondsSinceInput: 0.05, now: 100, lastPostedAt: 99.5, firstAction: false),
-              "input well after Harbor's event is the person's")
+        let quiet: [L.InputKind: Double] = [.key: 50, .click: 50, .scroll: 50]
+        let noAim: [L.InputKind: Bool] = [:]
+        func ages(_ kind: L.InputKind, _ seconds: Double) -> [L.InputKind: Double] {
+            var all = quiet
+            all[kind] = seconds
+            return all
+        }
+        // A task answered at 95; now is 100.
+        check(!L.userTookOver(secondsSince: ages(.key, 0.1), aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                              lastAnswerAt: 95, firstAction: true), "never on a task's first action")
+        for kind in L.InputKind.allCases {
+            check(L.userTookOver(secondsSince: ages(kind, 3), aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                                 lastAnswerAt: 95, firstAction: false), "\(kind) after the last answer, even 3 s ago")
+            check(!L.userTookOver(secondsSince: ages(kind, 3), aimedAtHarbor: [kind: true], now: 100, lastPostedAt: nil,
+                                  lastAnswerAt: 95, firstAction: false), "\(kind) aimed at Harbor")
+            check(!L.userTookOver(secondsSince: ages(kind, 6), aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                                  lastAnswerAt: 95, firstAction: false), "\(kind) before the last answer")
+        }
+        check(!L.userTookOver(secondsSince: quiet, aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                              lastAnswerAt: 95, firstAction: false), "nothing since")
+        check(!L.userTookOver(secondsSince: ages(.key, 0.1), aimedAtHarbor: noAim, now: 100, lastPostedAt: 99.8,
+                              lastAnswerAt: 95, firstAction: false), "input within the grace of Harbor's own event")
+        check(L.userTookOver(secondsSince: ages(.click, 0.1), aimedAtHarbor: noAim, now: 100, lastPostedAt: 99.5,
+                             lastAnswerAt: 95, firstAction: false), "input after the grace is the person's")
+        check(!L.userTookOver(secondsSince: ages(.key, 2), aimedAtHarbor: noAim, now: 100, lastPostedAt: 90,
+                              lastAnswerAt: 99, firstAction: false), "the later of answer and own event counts")
+        check(!L.userTookOver(secondsSince: ages(.key, 0.1), aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                              lastAnswerAt: nil, firstAction: false), "no reference yet")
+        check(!L.userTookOver(secondsSince: ages(.key, .infinity), aimedAtHarbor: noAim, now: 100, lastPostedAt: nil,
+                              lastAnswerAt: 95, firstAction: false), "never seen input")
+        check(L.harborReceived(lastHarborEventAt: 97, inputAt: 97.02) && !L.harborReceived(lastHarborEventAt: 96, inputAt: 97)
+              && !L.harborReceived(lastHarborEventAt: nil, inputAt: 97), "Harbor's own windows got it")
+
+        // Every action is bound to the app the last snapshot was read from.
+        check(L.frontBindingProblem(snapshotPID: nil, frontPID: 10, keyboardPID: nil) != nil, "no snapshot is stale")
+        check(L.frontBindingProblem(snapshotPID: 10, frontPID: 10, keyboardPID: nil) == nil
+              && L.frontBindingProblem(snapshotPID: 10, frontPID: 10, keyboardPID: 10) == nil, "same app goes ahead")
+        check(L.frontBindingProblem(snapshotPID: 10, frontPID: 11, keyboardPID: 11) != nil, "another app in front")
+        check(L.frontBindingProblem(snapshotPID: 10, frontPID: 10, keyboardPID: 12) != nil, "another app has the keyboard")
+        check(L.elementBindingProblem(ownerPID: 10, snapshotPID: 10, accepted: []) == nil, "the snapshot's app")
+        check(L.elementBindingProblem(ownerPID: 20, snapshotPID: 10, accepted: [20]) == nil, "a process the walk accepted")
+        check(L.elementBindingProblem(ownerPID: 21, snapshotPID: 10, accepted: [20]) != nil, "another process")
+        check(L.elementBindingProblem(ownerPID: nil, snapshotPID: 10, accepted: []) != nil, "unknown owner")
+        check(L.elementBindingProblem(ownerPID: 10, snapshotPID: nil, accepted: []) != nil, "no snapshot")
+
+        // Walk limits.
+        check(L.maxWalkDepth == 40 && L.walkEnters(level: 40, alreadyVisited: false)
+              && !L.walkEnters(level: 41, alreadyVisited: false) && !L.walkEnters(level: 3, alreadyVisited: true),
+              "depth cap and cycle guard")
 
         // Settling.
         check(!L.settled(elapsed: 0.05, sinceChange: 0.05), "floor of 80 ms")
