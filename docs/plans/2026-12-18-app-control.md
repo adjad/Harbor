@@ -147,10 +147,12 @@ Names are judged as the app would match them: accents, compatibility forms
   Search", "Release Notes", "Merge Cells", "Join Lines") never asks; "Clear Search
   History" does. A few two-word names ("Post office", "Release notes") are not read
   as actions;
-- a list row or cell only when its label reads as an action: it begins with one of
-  those words ("Delete me later", "Pay $4,000 now"), or holds a price with a money
-  word. A row that names an item ("Report.pdf", "Trash", "Order 1042 from Lopez
-  Print Shop") is a selection;
+- a list row or cell of four or fewer meaningful words is judged like a button
+  ("Complete payment", "Yes, delete my account"), unless it names a place or a file
+  ("Trash", "Resume draft.pages"); a longer row asks only when it begins with one of
+  those words ("Delete me later") or holds a price with a money word. A longer row
+  that names an item ("Order 1042 from Lopez Print Shop", "Your order has shipped
+  and is on its way") is a selection;
 - a menu item when any part of its path says one of those things. A last item
   ending in "…" opens a dialog where the real choice is made, so Print…, Share…,
   Export…, Find…, Replace…, Save…, Open… and Import… don't ask; Delete…, Clear
@@ -192,7 +194,15 @@ written by anyone):
   order, book, reserve, donate, fund, wire, transfer, withdraw, deposit, invest,
   trade, bid, hire, rent, lease, loan, borrow, trial, membership, join, enrol, sign
   up, apply, claim, redeem, activate, unlock, top up, cash out, tip, gift, send,
-  billing and their forms) must always be said, on long links too. The same holds
+  billing and their forms) must always be said, on long links too: a phrase ("top
+  up", "cash out") as that phrase, a word as that word, never by a synonym or the
+  safe list. A long link that cancels asks unless you said cancel, and one that
+  opens with yes, OK, confirm, agree or accept always asks. A label that is only an
+  amount ("4.99", "1,299.00") asks unless your request holds that number; whole
+  numbers ("5", "2026") don't. A radio runs only when a word of it is said (a
+  synonym is fine, the safe list is not). In a modal dialog or sheet, Done, OK and
+  Save are not on the safe list: "close this dialog" does not press OK, and Return
+  on the default button is judged the same as pressing it. The same holds
   for Space or Return on a focused control, the last item of a menu path, and boxes,
   radios and switches. Words such as add, new, create, open, start, go, get, try,
   yes, agree, apply, finish, confirm, submit, continue, proceed, enable, allow,
@@ -207,7 +217,7 @@ written by anyone):
   and your own message for the turn: text typed, and apps opened, without a card
   must be in both;
 - typing into a multi-line text area that already holds text, or whose text the app
-  could not read, because the whole text would be replaced ("Replace the text in
+  could not read (that one asks even when you named the typing yourself), because the whole text would be replaced ("Replace the text in
   "Note body" in Notes"); Delete, Backspace and Forward Delete there too;
 - a price anywhere in a control's name ("Rent $3.99", "$4.99/month"); plain numbers,
   dates, times, pages and percentages are not prices;

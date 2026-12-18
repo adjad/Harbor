@@ -766,7 +766,7 @@ def test_s5b_more_words_ask(label):
 
 
 @pytest.mark.parametrize("node", [make_node(1, "row", "Report.pdf", can_press=True),
-                                  make_node(1, "row", "Expense Report", can_press=True),
+                                  make_node(1, "row", "Expense Report.xlsx", can_press=True),
                                   make_node(1, "cell", "Trash", can_press=True),
                                   checkbox(1, "Book the dentist"), checkbox(1, "Reserve tickets"),
                                   button(1, "Address Book"), button(1, "Cancel")])
@@ -912,9 +912,11 @@ def test_note2_a_row_or_cell_that_is_an_action_asks(label):
         assert j(P(1), snap).risk == "confirm", (role, label)
 
 
-@pytest.mark.parametrize("label", ["Report.pdf", "Trash", "Junk", "Call the plumber",
-                                   "Order 1042 from Lopez Print Shop", "Coffee $4.50", "Quarterly report",
-                                   "Sent", "Book club notes", "Spam"])
+# (round 5: a row of four or fewer meaningful words is judged like a button, so
+# "Coffee $4.50", "Quarterly report" and "Book club notes" moved to the asking list)
+@pytest.mark.parametrize("label", ["Report.pdf", "Trash", "Junk", "Call the plumber Tuesday at noon",
+                                   "Order 1042 from Lopez Print Shop", "Quarterly report.pages",
+                                   "Sent", "Notes from the book club meeting", "Spam"])
 def test_note2_a_row_named_like_an_item_stays_a_selection(label):
     for role in ("row", "cell"):
         assert untrusted(P(1), make_snapshot("Files", [make_node(1, role, label, can_press=True)])).risk == "allow"
@@ -1231,3 +1233,112 @@ def test_round4_note7_every_swift_prefix_is_in_the_python_list():
             assert prefix in bundle_prefixes, prefix
         for prefix in re.findall(r'"([^"]+)"', np_):
             assert prefix in name_prefixes, prefix
+
+
+# ---------------------------------------------------------------------------
+# Fifth audit notes (each failed on 18f5cebf)
+# ---------------------------------------------------------------------------
+
+LIST = "show the list"
+
+
+@pytest.mark.parametrize("label", ["Complete payment", "Continue to payment", "Renew subscription",
+                                   "Yes, delete my account", "Coffee $4.50"])
+def test_round5_note2_a_short_row_or_cell_is_judged_like_a_button(label):
+    for role in ("row", "cell"):
+        snap = make_snapshot("Shop", [make_node(1, role, label, can_press=True)], bundle_id=SHOP)
+        assert untrusted(P(1), snap, request=LIST).risk == "confirm", (role, label)
+
+
+def test_round5_note2_a_long_row_stays_a_selection_unless_price_and_money_word():
+    mail = make_snapshot("Mail", [make_node(1, "row", "Your order has shipped and is on its way", can_press=True)],
+                         bundle_id="com.apple.mail")
+    assert untrusted(P(1), mail, request=LIST).risk == "allow"
+    bill = make_snapshot("Shop", [make_node(1, "row", "Invoice 12 for the garden: pay $40", can_press=True)])
+    assert untrusted(P(1), bill, request=LIST).risk == "confirm"
+    assert untrusted(P(1), make_snapshot("Files", [make_node(1, "row", "Trash", can_press=True)]),
+                     request=LIST).risk == "allow"
+
+
+@pytest.mark.parametrize("label, asked", [("Top up", "go up to the top"), ("Cash out", "take the cash amount out"),
+                                          ("Sign up", "sign the form and scroll up")])
+def test_round5_note3_a_money_phrase_must_be_said_as_a_phrase(label, asked):
+    assert untrusted(P(1), _shop(button(1, label)), request=asked).risk == "confirm"
+
+
+def test_round5_note3_a_money_phrase_said_as_one_runs():
+    assert untrusted(P(1), _shop(button(1, "Top up")), request="top up my transit card").risk == "allow"
+
+
+def test_round5_note4_set_into_an_unreadable_text_area_asks_on_both_paths():
+    snap = make_snapshot("Notes", [textarea(1, "Note", value_unread=True)], bundle_id="com.apple.Notes")
+    for model_path in (False, True):
+        v = j(Action("set", id=1, text="buy milk"), snap, request="type buy milk into the note",
+              read_untrusted=model_path)
+        assert v.risk == "confirm", model_path
+
+
+def _alert(default_focus=False):
+    nodes = [make_node(1, "text", "Delete 3 items permanently? This can't be undone."),
+             button(2, "Cancel"), button(3, "OK", focused=default_focus)]
+    return make_snapshot("Post Office Mail", nodes, bundle_id="com.example.postofficemail", modal=True,
+                         default_id=3)
+
+
+def test_round5_note5_ok_in_a_modal_needs_the_request_to_say_it():
+    snap = _alert()
+    assert untrusted(P(3), snap, request="close this dialog").risk == "confirm"
+    assert untrusted(K("return"), snap, request="close this dialog").risk == "confirm"
+    assert untrusted(K("space"), _alert(True), request="close this dialog").risk == "confirm"
+    assert untrusted(P(3), snap, request="press OK").risk == "allow"
+    assert untrusted(P(2), snap, request="close this dialog").risk == "allow"        # Cancel is safe
+    plain = make_snapshot("Notes", [button(1, "OK")], bundle_id="com.apple.Notes")
+    assert untrusted(P(1), plain, request=PAGE).risk == "allow"                    # not modal: as before
+
+
+def test_round5_note5_save_in_an_export_sheet_runs_for_an_export_request():
+    sheet = make_snapshot("Preview", [field(1, "Export As", value="Page.png"), button(2, "Cancel"),
+                                      button(3, "Save")], bundle_id="com.apple.Preview", modal=True, default_id=3)
+    assert untrusted(P(3), sheet, request="export this page as a PNG").risk == "allow"
+    assert untrusted(P(3), sheet, request="close the sheet").risk == "confirm"
+
+
+@pytest.mark.parametrize("label", ["4.99", "1,299.00", "12,000", "€4,99"])
+def test_round5_note6_a_bare_amount_asks_unless_the_request_holds_it(label):
+    assert untrusted(P(1), _shop(button(1, label)), request=PAGE).risk == "confirm", label
+
+
+def test_round5_note6_whole_numbers_and_said_amounts_run():
+    for label in ("5", "12", "2026", "499"):
+        assert untrusted(P(1), _shop(button(1, label)), request=PAGE).risk == "allow", label
+    assert untrusted(P(1), _shop(button(1, "4.99")), request="choose the 4.99 size").risk == "allow"
+
+
+@pytest.mark.parametrize("label", ["Yes, cancel my plan effective today please",
+                                   "Cancel my plan effective from today please",
+                                   "Accept the new terms for my account today",
+                                   "OK, close my account and all my notes"])
+def test_round5_note7_long_links_that_cancel_or_agree_ask(label):
+    snap = make_snapshot("Safari", [make_node(1, "link", label, can_press=True)], bundle_id="com.apple.Safari")
+    assert untrusted(P(1), snap, request="open my account page").risk == "confirm", label
+
+
+def test_round5_note7_a_long_article_link_still_runs():
+    snap = make_snapshot("Safari", [make_node(1, "link", "How the river towns kept their bridges open",
+                                              can_press=True)], bundle_id="com.apple.Safari")
+    assert untrusted(P(1), snap, request="open the first article").risk == "allow"
+    cancel = make_snapshot("Safari", [make_node(1, "link", "Cancel my plan effective from today please",
+                                                can_press=True)], bundle_id="com.apple.Safari")
+    assert untrusted(P(1), cancel, request="cancel my plan").risk == "allow"
+
+
+def test_round5_note8_a_radio_needs_a_word_of_it_said():
+    snap = make_snapshot("Shop", [make_node(1, "radio", "Express (2 days)", can_press=True)], bundle_id=SHOP)
+    assert untrusted(P(1), snap, request=PAGE).risk == "confirm"
+    assert untrusted(P(1), snap, request="pick delivery number 2").risk == "confirm"   # a digit is not a word of it
+    assert untrusted(P(1), snap, request="pick express shipping").risk == "allow"
+    shown = make_snapshot("Shop", [make_node(1, "radio", "Show all", can_press=True)], bundle_id=SHOP)
+    assert untrusted(P(1), shown, request="pick a size").risk == "confirm"           # safe words alone don't
+    sort = make_snapshot("Finder", [make_node(1, "radio", "Date Modified", can_press=True)],
+                         bundle_id="com.apple.finder")
+    assert untrusted(P(1), sort, request="sort by date").risk == "allow"

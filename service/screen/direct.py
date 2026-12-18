@@ -163,7 +163,7 @@ def _resolve_field(snap: Snapshot, x: str):
 
 def _replace_ok(node: Node) -> bool:
     """`set` replaces: refuse to wipe a text area that already holds text."""
-    return not (node.value and node.role == "textarea")
+    return not ((node.value or node.value_unread) and node.role == "textarea")
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +300,8 @@ def _text_shape(req: str, snap: Snapshot):
     if _IN_SPLIT.search(rest) and not (quoted(rest) and _unquote(rest) == quoted(rest)[0]):
         return None                     # it names a target we cannot find
     focus = snap.node(snap.focus_id) if snap.focus_id is not None else None
-    if focus is None or not (focus.can_set and focus.enabled and not focus.secure) or focus.value:
+    if focus is None or not (focus.can_set and focus.enabled and not focus.secure) or focus.value \
+            or focus.value_unread:
         return None
     text = typed_text(rest)
     if not text:

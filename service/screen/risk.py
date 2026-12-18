@@ -392,7 +392,7 @@ SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"export", "save"}), frozenset({"add", "new", "create", "start", "plus", "make"}),
     frozenset({"new", "compose", "write"}), frozenset({"email", "message", "mail"}),
     frozenset({"skip", "next"}), frozenset({"back", "previous"}), frozenset({"find", "search"}),
-    frozenset({"close", "dismiss", "later"}), frozenset({"decline", "reject"}),
+    frozenset({"close", "dismiss", "later"}), frozenset({"decline", "reject"}), frozenset({"save", "keep"}),
 )
 # Whole labels that put something off; a request to close, dismiss, decline or skip
 # covers them ("close the update notice" and "Not Now").
@@ -417,6 +417,8 @@ MONEY_STEMS: tuple[str, ...] = (
 )
 MONEY_PHRASES: tuple[str, ...] = ("sign up", "top up", "cash out")
 LONG_LINK_WORDS = 5
+# A long link that opens with one of these agrees to something: it asks.
+LONG_LINK_AGREE_WORDS = frozenset({"yes", "ok", "okay", "confirm", "agree", "accept"})
 _NOT_POINTED = "Your request did not name this control."
 
 QUIT_COMBOS = frozenset({"cmd+q", "cmd+shift+q", "cmd+alt+shift+q", "cmd+ctrl+q",
@@ -545,6 +547,17 @@ def _without_compounds(norm: str) -> str:
 
 
 _MONEY = "This spends money or places an order."
+
+
+SHORT_ROW_WORDS = 4
+# A file name in a list, spaces allowed ("Resume draft.pages"); the extension starts with a letter.
+_ROW_FILE_NAME = re.compile(r"^[^/]+\.[a-z][a-z0-9]{1,4}$", re.I)
+
+
+def _row_is_a_name(label: str) -> bool:
+    """A row label that names a place or a file ("Trash", "Report.pdf")."""
+    whole = normalise_words(label).strip()
+    return whole in ROW_NAME_WORDS or whole in CONFIRM_EXCEPTIONS or bool(_ROW_FILE_NAME.match(canonical(label).strip()))
 
 
 def row_reason(label: str) -> str | None:
@@ -743,7 +756,21 @@ def _view_only(label: str, words: list[str]) -> bool:
             and not _JOINED.search(label))
 
 
-def covered(label: str, request: str, *, native: bool = True, safe: bool = True) -> bool:
+_AMOUNT = re.compile(r"^\D{0,4}?(\d{1,3}(?:[,.\u00a0' ]\d{3})+(?:[.,]\d{1,2})?|\d+[.,]\d{2})\D{0,4}$")
+
+
+def _amount_unsaid(label: str, request: str) -> bool:
+    """The label is only an amount ("4.99", "1,299.00") the request does not hold."""
+    m = _AMOUNT.match(canonical(label).strip())
+    if not m:
+        return False
+    num = m.group(1)
+    person = person_words()
+    return num not in canonical(request) or (person is not None and num not in canonical(person))
+
+
+def covered(label: str, request: str, *, native: bool = True, safe: bool = True,
+            modal: bool = False) -> bool:
     """True when every meaningful word of `label` is digits, a SAFE_WORDS word (and,
     outside browsers, NATIVE_SAFE_WORDS), or said in the request: in the task and,
     inside a use_app call, in the person's own message too (turn.person_said).
@@ -751,6 +778,8 @@ def covered(label: str, request: str, *, native: bool = True, safe: bool = True)
     ("Show Path Bar", "Sort By Name") only changes the view, so its other words need
     not be said. `safe=False` (money words) takes
     neither shortcut: the words must be said."""
+    if _amount_unsaid(label, request):
+        return False
     words = _meaningful(label)
     if not words:
         text = canonical(label).replace(" ", "")
@@ -764,7 +793,7 @@ def covered(label: str, request: str, *, native: bool = True, safe: bool = True)
         if w.isdigit():
             continue
         st = _stem(w)
-        if safe and (st in _SAFE_STEMS or (native and st in _NATIVE_SAFE_STEMS)) \
+        if safe and (st in _SAFE_STEMS or (native and not modal and st in _NATIVE_SAFE_STEMS)) \
                 and (native or st not in _BROWSER_UNSAFE_STEMS):
             continue
         if not _said(st, task) or (mine is not None and not _said(st, mine)):
@@ -774,7 +803,7 @@ def covered(label: str, request: str, *, native: bool = True, safe: bool = True)
 
 def money_words(label: str) -> list[str]:
     """The money and commitment words (MONEY_STEMS, MONEY_PHRASES) in a label."""
-    norm = normalise_words(label)
+    norm = _without_compounds(normalise_words(label))      # "Trade winds" is weather
     found = [ph for ph in MONEY_PHRASES if f" {ph} " in norm]
     for w in norm.split():
         for stem in MONEY_STEMS:
@@ -786,6 +815,18 @@ def money_words(label: str) -> list[str]:
                 found.append(w)
                 break
     return found
+
+
+def money_said(word: str, request: str) -> bool:
+    """A money word or phrase is covered only when the request (and the person's
+    message, when bound) holds it: a phrase as a contiguous phrase, a single word as
+    the same word (stemmed). No safe word or synonym covers it."""
+    person = person_words()
+    texts = [request] + ([person] if person is not None else [])
+    if " " in word.strip():
+        return all(f" {word.strip()} " in f" {normalise_words(t).strip()} " for t in texts)
+    st = _stem(word)
+    return all(st in _stems(t) for t in texts)
 
 
 _PUT_OFF_STEMS = frozenset(_stem(w) for w in PUT_OFF_WORDS)
@@ -804,17 +845,28 @@ def pointed_reason(names: list[str], role: str, snap: Snapshot, request: str) ->
         return None
     label = next((n for n in names if canonical(n)), "")
     native = not is_browser(snap)
+    modal = snap.modal
     money = money_words(label)
-    if money and not all(covered(m, request, native=native, safe=False) for m in money):
+    if money and not all(money_said(m, request) for m in money):
         return _MONEY if _PRICE_ANYWHERE.search(canonical(label)) else _NOT_POINTED
+    if role in SELECT_ROLES:
+        return None                     # a short row or cell: money words only (see _press_verdict)
     if role == "link" and len(_meaningful(label)) >= LONG_LINK_WORDS:
-        return None                     # a content title: word list, price and money stems only
-    if covered(label, request, native=native):
+        # a content title: word lists, price and money stems only, but a long link
+        # that cancels, or that opens by agreeing, still needs the request to say so
+        lead = (normalise_words(label).split() or [""])[0]
+        if lead in LONG_LINK_AGREE_WORDS:
+            return _NOT_POINTED
+        if any(_stem(w) == "cancel" for w in _meaningful(label)) and not money_said("cancel", request):
+            return _NOT_POINTED
+        return None
+    if role != "radio" and covered(label, request, native=native, modal=modal):
         return None
     if canonical(label) in PUT_OFF_LABELS and _said_by_all(_PUT_OFF_STEMS, request):
         return None
-    if role == "radio" and any(covered(w, request, native=native) for w in _meaningful(label)):
-        return None                     # one option of a group: naming any of its words picks it
+    if role == "radio" and not _amount_unsaid(label, request) and any(
+            not w.isdigit() and covered(w, request, native=native, safe=False) for w in _meaningful(label)):
+        return None                     # one option of a group: a word of it said (a synonym is fine) picks it
     return _NOT_POINTED
 
 
@@ -851,8 +903,22 @@ def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted:
     if read_untrusted and any(mixes_scripts(n) for n in names):
         return Verdict("confirm", reason=_MIXED, title=title)
     if node.role in SELECT_ROLES:
-        # selects an item: judged only when its label reads as an action (row_reason)
+        label = next((n for n in names if canonical(n)), "")
+        if len(_meaningful(label)) > SHORT_ROW_WORDS:
+            # a longer row names an item: judged only when it reads as an action (row_reason)
+            reason = next((r for r in (row_reason(n) for n in names if canonical(n)) if r), None)
+            return Verdict("confirm", reason=reason, title=title) if reason else Verdict("allow")
+        # a short row or cell can be a button in all but role ("Complete payment"):
+        # judged like one, except that it need not be pointed at unless it holds money words
         reason = next((r for r in (row_reason(n) for n in names if canonical(n)) if r), None)
+        if reason is None and not _row_is_a_name(label):
+            reason = next((r for r in (confirm_reason(n, first_word=False) for n in names if canonical(n)) if r),
+                          None)
+        if reason is None and read_untrusted and _PRICE_ANYWHERE.search(canonical(label)) \
+                and not _row_is_a_name(label):
+            reason = _MONEY
+        if reason is None and read_untrusted and not _row_is_a_name(label):
+            reason = pointed_reason(names, node.role, snap, request)
         return Verdict("confirm", reason=reason, title=title) if reason else Verdict("allow")
     first_word = node.role in ACTION_ROLES
     reason = next((r for r in (confirm_reason(n, first_word=first_word) for n in names if canonical(n)) if r),
@@ -934,8 +1000,8 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
         if is_chat_app(snapshot) and "\n" in action.text:
             return Verdict("confirm", reason="A new line here sends the message.",
                            title=f'Type in "{name}" in {app}')
-        if (read_untrusted and target is not None and target.role == "textarea"
-                and holds_text(target)):
+        if (target is not None and target.role == "textarea"
+                and (target.value_unread or (read_untrusted and holds_text(target)))):
             # `set` replaces the whole value: a note or a message body would be wiped.
             return Verdict("confirm", reason="Everything already in this field would be replaced.",
                            title=f'Replace the text in "{name}" in {app}')

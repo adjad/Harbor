@@ -374,3 +374,6 @@ class Outcome:
     output_tokens: int = 0
     ms: int = 0
     error: str = ""                 # an ERR_* code when the driver ended the task
+    # The loop's code, not the model, ended the task after one step: the request may
+    # not be finished ("forward this to Sam" opens a draft).
+    ended_by_code: bool = False

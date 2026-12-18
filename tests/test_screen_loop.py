@@ -1021,3 +1021,23 @@ def test_round4_note6_a_question_carrying_a_number_or_address_is_generic(text):
 @pytest.mark.parametrize("text", ["Which note, Groceries or Trip?", "Page 5 or page 12?", "Save as PDF or PNG?"])
 def test_round4_note6_short_numbers_and_plain_words_stay(text):
     assert loop.safe_question(text) == text
+
+
+def test_round5_note1_a_task_ended_by_code_never_reaches_the_main_model_as_done():
+    from service.screen import tools
+    world = {"app": "Mail", "bundle_id": "com.apple.mail", "window": "Inbox",
+             "nodes": [B(1, "Reply"), B(4, "Forward")],
+             "effects": {"press 4": {"window": "Fwd: Picnic", "add": [F(9, "To:")]}}}
+    outcome, driver, _, _ = run("forward this to Sam", world, ["press 4\ndone"])
+    assert driver.acts == [Action("press", id=4)]
+    assert outcome.status == "done" and outcome.ended_by_code
+    text = tools.result_text(outcome)
+    assert not text.startswith("Done") and "Done:" not in text
+    assert text == "I pressed Forward in Mail. That is one step; I have not checked that the request is finished."
+
+
+def test_round5_note1_the_models_own_done_still_reads_done():
+    from service.screen import tools
+    outcome, _, _, _ = run("make a note called Groceries", notes_world(), ["press 1", 'set 7 "Groceries"', "done"])
+    assert not outcome.ended_by_code
+    assert tools.result_text(outcome).startswith("Done: ")

@@ -90,6 +90,13 @@ def result_text(outcome: Outcome) -> str:
     app = _one_line(outcome.app_name, 60)
     summary = _one_line(outcome.summary, 200).rstrip(".")
     acted = _acted(outcome.steps)
+    if outcome.status == "done" and outcome.ended_by_code:
+        # Code ended the task after one step: never "Done", so the main model can't
+        # read it as the request being finished (registry.classify_tool_outcome).
+        body = summary or "I took one step"
+        if app and app.lower() not in body.lower():
+            body += f" in {app}"
+        return f"{body}. That is one step; I have not checked that the request is finished."
     if outcome.status == "done":
         body = summary or "; ".join(_one_line(s.said, 60) for s in outcome.steps if s.outcome == "ok")
         body = body or "nothing needed doing"

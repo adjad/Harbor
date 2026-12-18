@@ -645,6 +645,7 @@ class _Task:
                 # It says what was done and stops short of "Done": the step may be all
                 # of the request or only its start ("forward this to Sam" opens a draft).
                 note = "" if change.changed or body[-1].kind == "scroll" else " Nothing changed that I can see."
+                self.outcome.ended_by_code = True
                 raise self.end("done", say.did(self.outcome.steps) + note)
             self.shown = set(change.shown)
             seen = self.snap

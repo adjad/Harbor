@@ -448,3 +448,12 @@ def test_settle_pointing_words_ask(request_):
 def test_settle_leaves_the_rest_to_the_model():
     for request_ in ("make it bold", "click Share", "sort by size", 'rename it to "that one"'):
         assert settle(request_, pages()) is None, request_
+
+
+def test_round5_note4_a_text_area_whose_text_could_not_be_read_is_not_replaced():
+    unread = make_snapshot("Notes", [textarea(1, "Note", value_unread=True)])
+    assert match("type buy milk into the note", unread) is None
+    focused = make_snapshot("Notes", [textarea(1, "Note", value_unread=True, focused=True)])
+    assert match("type buy milk", focused) is None
+    assert match("type buy milk into the note", make_snapshot("Notes", [textarea(1, "Note")])) == \
+        [Action("set", id=1, text="buy milk")]
