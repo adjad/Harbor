@@ -370,7 +370,11 @@ def test_the_time_zone_is_this_computers(tmp_path, monkeypatch):
     target.parent.mkdir(parents=True)
     target.touch()
     (tmp_path / "localtime").symlink_to(target)
-    assert S.zone_name(tmp_path / "localtime") == "Europe/Paris" and S.zone_name(tmp_path / "none") == "UTC"
+    absent = tmp_path / "timezone"                   # never this machine's /etc/timezone
+    assert S.zone_name(tmp_path / "localtime", absent) == "Europe/Paris"
+    assert S.zone_name(tmp_path / "none", absent) == "UTC"
+    absent.with_name("named").write_text("Asia/Kolkata\n")
+    assert S.zone_name(tmp_path / "none", absent.with_name("named")) == "Asia/Kolkata"
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     assert S.zone_name(tmp_path / "localtime") == "Asia/Tokyo"
 

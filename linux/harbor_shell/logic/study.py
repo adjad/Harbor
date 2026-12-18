@@ -341,10 +341,10 @@ def uses_24h() -> bool:
     return any(code in pattern for code in ("%H", "%T", "%R"))
 
 
-def zone_name(localtime: Path = Path("/etc/localtime")) -> str:
+def zone_name(localtime: Path = Path("/etc/localtime"), named: Path = Path("/etc/timezone")) -> str:
     """This computer's time zone as the service names it ("America/Los_Angeles")."""
     from .zone import system_zone
-    return system_zone(str(localtime)) or "UTC"
+    return system_zone(str(localtime), str(named)) or "UTC"
 
 
 def moment(ts: float, zone: tzinfo) -> datetime:
