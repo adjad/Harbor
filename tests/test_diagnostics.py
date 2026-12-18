@@ -357,7 +357,7 @@ ENUMS = {
     "native_outcome": ("succeeded", "failed", "unknown"),
     "component": ("agent", "today", "daily_brief", "source_sync", "native"),
     "route_role": ("fast", "agent", "general", "coding", "reasoning"),
-    "route_source": ("rules", "fallback", "default", "semantic", "model"),
+    "route_source": ("rules", "fallback", "default", "semantic", "model", "instant"),
 }
 
 

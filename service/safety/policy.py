@@ -1165,6 +1165,55 @@ _ALWAYS_CONFIRM_TOOL_AUTHORING = {"tool_authoring"}
 # is not covered here (service/mcp).
 _ALWAYS_CONFIRM_EXTENSION = {"mcp_action", "skill_tool"}
 
+# The one carve-out from _ALWAYS_CONFIRM_EXTENSION (owner, 2026-12-18): the
+# volume, mute and playback tools of the mac-controls skill that ships inside
+# Harbor run without a card in the default and full access modes; view-only
+# still refuses the ones that change something. Keyed on the bundled skill's
+# identity (skills.tools.bundled_skill_tool), never on the tool's name alone: a
+# user-installed or imported skill with a tool called mac_mute asks every time.
+# Each call's arguments must also be one of the fixed values below, or it asks.
+# mac_lock_screen is not here: locking keeps its card every time.
+_BUNDLED_CONTROLS_SKILL = "mac-controls"
+_BUNDLED_CONTROLS = {"mac_get_volume": "read", "mac_set_volume": "change",
+                     "mac_mute": "change", "mac_media": "change"}
+_MEDIA_ACTIONS = frozenset({"play", "pause", "next", "previous"})
+_MEDIA_APPS = frozenset({"music", "spotify"})
+
+
+def _volume_level(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        level = value
+    elif isinstance(value, str) and re.fullmatch(r"\d{1,3}", value.strip()):
+        level = int(value.strip())
+    else:
+        return None
+    return level if 0 <= level <= 100 else None
+
+
+def bundled_control(name: str | None, args: dict | None) -> str | None:
+    """"read" or "change" for a call of the bundled mac-controls skill's volume,
+    mute or playback tool whose arguments are all in range; None otherwise
+    (a card, or view-only's refusal, as for any skill tool)."""
+    kind = _BUNDLED_CONTROLS.get(str(name or ""))
+    if kind is None or not isinstance(args, dict):
+        return None
+    if name == "mac_get_volume":
+        ok = not args
+    elif name == "mac_set_volume":
+        ok = set(args) == {"level"} and _volume_level(args.get("level")) is not None
+    elif name == "mac_mute":
+        ok = set(args) == {"state"} and args.get("state") in ("on", "off")
+    else:
+        app = args.get("app")
+        ok = (set(args) <= {"action", "app"} and args.get("action") in _MEDIA_ACTIONS
+              and (app in (None, "") or app in _MEDIA_APPS))
+    if not ok:
+        return None
+    from service.skills.tools import bundled_skill_tool
+    return kind if bundled_skill_tool(str(name), _BUNDLED_CONTROLS_SKILL) else None
+
 # manage_contacts (create, add_phone, add_email). Always confirmed, in every
 # access mode, and never grantable (grants._NEVER_GRANTABLE). A contact card is
 # not a private note: it is the address book every later send resolves
@@ -5988,8 +6037,13 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
                   else f"an MCP tool that can {word} things outside Harbor")
         return Decision(Tier.CONFIRM, reason + " — confirmed even with full access")
     if category == "skill_tool":
+        control = bundled_control(tool, args)
+        if control == "read":
+            return Decision(Tier.ALLOW, "reads the Mac's volume with Harbor's own Mac controls")
         if read_only():
             return Decision(Tier.DENY, "view-only mode: skill tools are disabled")
+        if control == "change":
+            return Decision(Tier.ALLOW, "Harbor's own volume and playback controls run without asking")
         return Decision(Tier.CONFIRM, "a tool from an installed skill runs a command Harbor "
                         "cannot see inside — confirmed even with full access")
 
@@ -6251,6 +6305,8 @@ def opaque_outbound_decision(tool: str, category: str, args: dict, decision: Dec
     from service.router.model_led import OPAQUE_OUTBOUND_TOOLS
     if tool not in OPAQUE_OUTBOUND_TOOLS and category not in categories:
         return decision
+    if category == "skill_tool" and bundled_control(tool, args):
+        return decision     # Harbor's own volume and playback controls (bundled_control)
     if (tool == "run_shell" and set(args) == {"cmd"}
             and read_only_shell_argv(args.get("cmd")) is not None):
         return decision

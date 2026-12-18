@@ -507,13 +507,16 @@ def read_only_question(prompt: str) -> bool:
                          or _DELETE_VERBS.search(text) or _MOVE_VERBS.search(text))
 
 
-def _asks_at_its_own_card(tool) -> bool:
+def _asks_at_its_own_card(tool, args: dict) -> bool:
     """Calls a question may still reach: skill and MCP tools. The user answers
     each one at its card in every access mode, and no standing grant skips it
     (policy._ALWAYS_CONFIRM_EXTENSION). Nothing else: shell commands,
-    AppleScript and app controls stay stopped on a question."""
-    from service.safety.policy import OPAQUE_ACTION_CATEGORIES
-    return tool.category in OPAQUE_ACTION_CATEGORIES
+    AppleScript and app controls stay stopped on a question, and so do the
+    bundled volume and playback controls that change something, which run
+    without a card (policy.bundled_control)."""
+    from service.safety.policy import OPAQUE_ACTION_CATEGORIES, bundled_control
+    return (tool.category in OPAQUE_ACTION_CATEGORIES
+            and bundled_control(tool.name, args) != "change")
 
 
 def _answers_own_question(prompt: str, last_assistant: str) -> bool:
@@ -603,7 +606,7 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         return (f"({name} was NOT run: {why}. Nothing was changed or sent; do not say it ran. "
                 f"{instead})")
 
-    if (read_only_question(prompt) and not _asks_at_its_own_card(tool)
+    if (read_only_question(prompt) and not _asks_at_its_own_card(tool, args)
             and not _answers_own_question(prompt, last_assistant)):
         return stop("the user asked a question and did not ask for any action",
                     "Answer the question from reads only; offer the action if it would help.")

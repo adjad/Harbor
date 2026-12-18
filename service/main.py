@@ -3963,6 +3963,53 @@ async def agent(body: dict[str, Any]):
                 turn_client = TurnInferenceClient(
                     client, (lambda: _prepare_remote_inference(client))
                     if remote_only_profile() is not None else ensure_omlx, emit=emit)
+            # INSTANT COMMANDS (service/router/instant.py): "mute", "next song",
+            # "open Safari" name one tool call outright. It runs through run_agent's
+            # direct dispatch (policy, card, execution, audit) and answers from its
+            # result, with no model call. Only a fresh message in a plain state.
+            from service.router import instant
+            from service.safety.policy import read_only as _view_only, review_only as _review_run
+            from service.memory.subject import awaiting_send as _awaiting_send
+            if instant.enabled() and instant.turn_allows(
+                    test_mode=test_mode, attachments=vision_media, picture=picture_reading is not None,
+                    review=_review_run(), read_only=_view_only(),
+                    last_assistant=last_assistant,
+                    pending_card=any(s.get("sid") == sid and getattr(s.get("approver"), "_pending", None)
+                                     for key, s in list(SESSIONS.items()) if key != req_id),
+                    task=existing_task, workflow=latest_workflow,
+                    awaiting_send=bool(sess and _awaiting_send(store, sid)),
+                    awaiting_forget=bool(forget_listed), active_skill=active_skill,
+                    unresolved_action=bool(sess and store.unresolved_action(sid)),
+                    pending_effects=bool(pending_model_effects), literal_envelope=literal_envelope,
+                    remote_only=remote_only_profile() is not None,
+                    owner_question=task_owner_verdict != "none" or owned_inference_client is not None):
+                from service.tools.registry import REGISTRY as _instant_registry
+                instant_tools = {name for name, tool in _instant_registry.items()
+                                 if not tool.unavailable_reason and name not in model_led_forbidden}
+                found = instant.match(prompt, tools=instant_tools,
+                                      app_control=instant.app_control_enabled(),
+                                      known_apps=instant.installed_app_names())
+                if found is not None:
+                    if trace is not None:
+                        trace.event("routed", route_source="instant")
+                    instant_model = model_led_target.model if model_led_turn else role_to_model("agent")
+
+                    async def instant_dispatch(tool_name, tool_args, reply, final):
+                        return await run_agent(
+                            turn_client, instant_model, [{"role": "user", "content": prompt}],
+                            emit if final else instant.quiet(emit), approver,
+                            tools=[tool_name], direct_calls=[(tool_name, tool_args)],
+                            instant_reply=reply, include_identity_context=False,
+                            include_memory_context=False, model_led_discovery=False, debug=debug)
+                    said = await instant.run(found, instant_dispatch, emit)
+                    persist_user_turn()
+                    store.add_turn(sid, "assistant", captured["text"] or said,
+                                   tool_digest=", ".join(dict.fromkeys(captured["tools"])) or None)
+                    assistant_reply_stored = True
+                    if model_led_turn:
+                        from service.memory.subject import record_turn
+                        record_turn(store, sid, captured["tool_calls"], captured["tool_results"])
+                    return
             # Optional embedding/reranker routing needs the engine before it
             # can retrieve a menu. The default lexical provider uses no model;
             # leave it cold until a real generation is needed.
