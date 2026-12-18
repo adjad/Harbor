@@ -73,9 +73,11 @@ _LEAD = re.compile(
     r"^(?:(?:hey|hi|ok(?:ay)?|yo)[\s,]+harbor\b[\s,.:;!-]*|harbor\b[\s,.:;!-]+|"
     r"please\b[\s,]*|just\b\s*|(?P<ask>(?:can|could|would|will)\s+you)\b\s*(?:please\b[\s,]*)?)",
     re.I)
-# Politeness behind: "please", "now", "right now", "for me", "thanks".
+# Politeness behind: "please", "now", "right now", "for me", "thanks", ", Harbor".
+# "now" only in lower case and "Harbor" only after a comma, so a button called
+# "Send Now" or "Open Harbor" keeps its whole name.
 _TRAIL = re.compile(
-    r"[\s,]*\b(?:please|now|right\s+now|for\s+me|thanks|thank\s+you|harbor)$", re.I)
+    r"[\s,]*\b(?:(?i:please|for\s+me|thanks|thank\s+you)|now|right\s+now)$|,\s*(?i:harbor)$")
 _PUNCT_END = re.compile(r"[\s.!?…]+$")
 
 _QUOTES = re.compile(r"\"[^\"]*\"|“[^”]*”|'[^']+'(?=\s|$)|‘[^’]*’")
@@ -124,8 +126,8 @@ _QUESTION = re.compile(
 # A negation anywhere: "don't mute", "do not pause", "never mind", "not now".
 # "no" counts only as the first word ("no, pause"), so a button called No can
 # still be clicked.
-_NEGATION = re.compile(r"\b(?:not|don't|dont|never|nothing|n't|cannot|stop\s+(?!the\s+music\b|music\b|playing\b))\b|"
-                       r"^no\b|n't\b", re.I)
+_NEGATION = re.compile(r"\b(?:not|don't|dont|never|nothing|cannot|stop\s+(?!the\s+music\b|music\b|playing\b))\b|"
+                       r"n't\b|^no\b", re.I)
 # A condition or a time: "when the timer ends, pause", "pause in 5 minutes",
 # "mute at 9", "if it's loud turn it down".
 _CONDITION = re.compile(

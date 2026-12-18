@@ -195,6 +195,13 @@ def test_each_family_needs_its_tool():
     assert m("open Safari", apps=set()) is None
 
 
+def test_a_button_name_keeps_its_last_word():
+    assert m("hit Send Now") == ("use_app", {"task": "hit Send Now"})
+    assert m("click Open Harbor") == ("use_app", {"task": "click Open Harbor"})
+    assert m("mute, Harbor") == ("mac_mute", {"state": "on"})
+    assert m("pause now") == ("mac_media", {"action": "pause"})
+
+
 def test_lock_screen_is_never_instant():
     for text in ("lock my screen", "lock the screen", "lock my mac", "lock"):
         assert m(text, tools=ALL | {"mac_lock_screen"}) is None
