@@ -168,7 +168,7 @@ def typed_text(raw: str) -> str | None:
         inner = s[1:-1]
         return inner if inner.strip() else None
     s = s.rstrip(" .")
-    if not s or _REFERENT_START.match(s) or _REFERENT_WHOLE.match(s):
+    if not s or _REFERENT_START.match(s) or _REFERENT_WHOLE.match(s) or re.match(r"(?:in|into|on)\s", s, re.I):
         return None
     if _TAIL_ACTION.search(s) or '"' in s:
         return None

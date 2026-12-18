@@ -146,7 +146,11 @@ def header_line(snap: Snapshot) -> str:
 
 
 def _names(node: Node) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", f"{node.label} {node.placeholder}".lower()))
+    """Words that name a node: its label and placeholder, and a text element's words."""
+    words = f"{node.label} {node.placeholder}"
+    if not node.can_set and not node.secure:
+        words += f" {node.value}"
+    return set(re.findall(r"[a-z0-9]+", words.lower()))
 
 
 def _priority(node: Node, snap: Snapshot, keep: frozenset[str]) -> int:

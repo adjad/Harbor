@@ -47,8 +47,8 @@ MENU_TITLES = frozenset({"file", "edit", "view", "format", "window", "help", "in
 # Role words a request may add after a name, and the roles each may mean.
 _PRESS_ROLE_WORDS = {
     "button": ("button", "popup", "menubutton", "link"),
-    "tab": ("tab", "radio", "button"),
-    "link": ("link", "button"),
+    "tab": ("tab", "radio"),
+    "link": ("link",),
     "checkbox": ("checkbox", "switch"),
     "check box": ("checkbox", "switch"),
     "switch": ("switch", "checkbox"),
