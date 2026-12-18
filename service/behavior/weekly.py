@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from service import user_hours
 from service.behavior.evidence import completion_time
 from service.behavior.timeutil import at_minute, day_start, local_dt
 
@@ -60,7 +61,7 @@ def weekly_report(observations, coverage, now, tz, usage_rows=None):
             "count",
             "calendar",
         ),
-        ("calendar_gap_hours", "Unbooked weekday hours, 9am–6pm", "hours", "calendar"),
+        ("calendar_gap_hours", "Unbooked hours on working days, 9am–6pm", "hours", "calendar"),
         (
             "completed_reminders",
             "Reminders marked complete",
@@ -138,9 +139,10 @@ def weekly_report(observations, coverage, now, tz, usage_rows=None):
             1 for a, b in zip(ordered, ordered[1:]) if -300 <= b.ts - a.end_ts <= 600
         )
         gaps = 0.0
+        working_days = user_hours.working_hours().days
         for n in range(7):
             day = first + timedelta(days=n)
-            if day.weekday() >= 5:
+            if day.weekday() not in working_days:
                 continue
             a, b = at_minute(day, 540, tz), at_minute(day, 1080, tz)
             busy = _union(

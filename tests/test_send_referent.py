@@ -1,7 +1,7 @@
-"""'send this to Trishy' sends Harbor's earlier answer (service/memory/send_referent.py).
+"""'send this to Marnie' sends Harbor's earlier answer (service/memory/send_referent.py).
 
-2026-12-03 debug export: a day plan, then "send this to trishe", then the
-recipient question, then "just Trishy" -> the card's text was "Thanks for the
+2026-12-03 debug export: a day plan, then "send this to marnee", then the
+recipient question, then "just Marnie" -> the card's text was "Thanks for the
 clarification! I'm sending this now." Values below are invented."""
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def test_a_message_of_the_users_own_is_never_replaced():
 
 def test_a_new_short_request_after_the_send_is_not_part_of_the_chain():
     sent = "Done — I sent your plan to Robin."
-    weather = "It's 61° and sunny in Santa Cruz right now, with a light breeze off the bay."
+    weather = "It's 61° and sunny in Springfield right now, with a light breeze off the bay."
     history = [("what's tomorrow", PLAN), ("send this to Robin", sent), ("what's the weather", weather)]
     # "send that to dad" now means the weather, not the plan two turns back.
     assert "61°" in sr.referent(history, "send that to dad")
@@ -563,7 +563,7 @@ def test_a_list_asked_of_prose_is_left_to_the_model(prompt):
 # except the kids"), a channel or a time ("as a text", "in the morning"), the
 # formatting, or nothing from the answer.
 UNCHANGED = [
-    "send this to mom", "send this to mom please", "send this to just Trishy", "send this to mom as a text",
+    "send this to mom", "send this to mom please", "send this to just Marnie", "send this to mom as a text",
     "send this to mom as an email", "send this to mom as a message", "send this to mom as a reminder",
     "send this to mom as is", "send this to everyone except Robin", "send this to the family except dad",
     "share this with everyone except my sister", "send this to the family group except the kids",
@@ -711,7 +711,7 @@ def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
 
 
 # ---- Independent review of #33 (BLOCK), each case fixed ----------------------
-GROUP_Q = "Trishy or the family group?"
+GROUP_Q = "Marnie or the family group?"
 
 
 @pytest.mark.parametrize("reply, prompt", [
@@ -738,7 +738,7 @@ def test_harbors_own_question_is_never_sent_on():
 
 
 def test_recipient_answers_still_continue_the_chain():
-    for reply, prompt in ((GROUP_Q, "Trishy"), ("Text or email?", "text"),
+    for reply, prompt in ((GROUP_Q, "Marnie"), ("Text or email?", "text"),
                           ("Do you mean Robin Lee or Robin Park?", "Robin Park")):
         assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN), ("send this to robn", reply)], prompt)
     assert "Problem set 4" in sr.referent([("what's tomorrow", PLAN)], "send this to Robin, please")
@@ -759,21 +759,21 @@ def test_an_either_or_about_the_content_is_not_a_recipient_question(question, an
 # A name only the content part holds, or a closing question about the content,
 # reads as before.
 CONTENT_BEFORE_THE_QUESTION = [
-    ("I'll keep the bullet points as they are. Should it go to Trishy or the family group?", "just Trishy", True),
-    ("Happy to! I can put it in a text. Trishy or the family group?", "just Trishy", True),
-    ("Sure, I'll leave the formatting simple. Trishy or the family group?", "Trishy", True),
-    ("I can include the dinner too if you want. Trishy or the family group?", "the family group", True),
+    ("I'll keep the bullet points as they are. Should it go to Marnie or the family group?", "just Marnie", True),
+    ("Happy to! I can put it in a text. Marnie or the family group?", "just Marnie", True),
+    ("Sure, I'll leave the formatting simple. Marnie or the family group?", "Marnie", True),
+    ("I can include the dinner too if you want. Marnie or the family group?", "the family group", True),
     ("Got it. I'll add it as one text. Should it go to Robin or the family group?", "Robin", True),
     ("I'll keep the times as they are. Robin or Sam?", "Sam", True),
     ("I will put it in one message. Robin Park or Robin Lee?", "Robin Lee", True),
-    ("Okay, I'll skip the markdown. Trishy or the family group?", "just Trishy please", True),
+    ("Okay, I'll skip the markdown. Marnie or the family group?", "just Marnie please", True),
     ("Should I add the Standup too? Robin or the family group?", "Robin", True),
-    ("Trishy or the family group? I'll keep the bullet points as they are.", "Trishy", True),
-    ("I'll keep the bullets.\nTrishy or the family group?", "Trishy", True),
-    ("**I'll keep the bullet points as they are.** Should it go to **Trishy** or the **family group**?",
-     "just Trishy", True),
+    ("Marnie or the family group? I'll keep the bullet points as they are.", "Marnie", True),
+    ("I'll keep the bullets.\nMarnie or the family group?", "Marnie", True),
+    ("**I'll keep the bullet points as they are.** Should it go to **Marnie** or the **family group**?",
+     "just Marnie", True),
     ("I'll keep the bullets. Should it go to Dr. Lee or the family group?", "Dr. Lee", True),
-    ("I'll keep it short. Who should get it, Trishy or the group?", "Trishy", True),
+    ("I'll keep it short. Who should get it, Marnie or the group?", "Marnie", True),
     ("Should I add Robin to the list too? Robin or Sam?", "Robin", True),
     ("I'll keep the bullets. Sam or the family group?", "the family group", True),
     ("Should I add the Standup too?", "standup", False),
@@ -784,16 +784,16 @@ CONTENT_BEFORE_THE_QUESTION = [
     ("Should I include the Zoom link?", "Zoom", False),
     ("I'll put Robin's notes at the top. Want it to go to Sam?", "Robin", False),
     ("Should I add the Standup too? Robin or the family group?", "Standup", False),
-    ("Trishy or the family group? Or should I keep it for later?", "Trishy", False),
+    ("Marnie or the family group? Or should I keep it for later?", "Marnie", False),
     ("Want me to add the 6pm dinner too, or keep it short?", "keep it short", False),
     ("Should I include the dinner or leave it out?", "leave out dinner", False),
     ("Should I keep the **Dinner** item or drop it?", "drop it", False),
     ("I'll keep the Standup in. Should I drop the Dinner?", "Dinner", False),
     ("I'll leave out the Dinner. Should I keep the Standup?", "Standup", False),
     ("Should I mention Mr. Lee too? Or keep it short?", "Mr. Lee", False),
-    ("I'll keep it short. Should it go to Trishy, or should I add the Dinner?", "Trishy", False),
-    ("I'll keep the bullets as they are. Anything else?", "Trishy", False),
-    ("Trishy or the family group?", "just Trishy", True),
+    ("I'll keep it short. Should it go to Marnie, or should I add the Dinner?", "Marnie", False),
+    ("I'll keep the bullets as they are. Anything else?", "Marnie", False),
+    ("Marnie or the family group?", "just Marnie", True),
     ("I'll add the Dinner too. Who should get it?", "Dinner", False),
     ("I'll keep the bullets. Sam or the family group?", "Monday", False),
     ("I'll leave out the Monday part. Sam or the family group?", "Monday", False),
@@ -802,7 +802,7 @@ CONTENT_BEFORE_THE_QUESTION = [
     ("I'll keep it short. What's her number?", "+1 555 010 0123", True),
     ("I'll put Robin's notes at the top. Want it to go to Sam?", "Sam", True),
     ("I'll keep the bullets. Should it go to the family group?", "the family group", True),
-    ("I'll keep the bullets. Trishy, Sam, or the family group?", "Trishy", True),
+    ("I'll keep the bullets. Marnie, Sam, or the family group?", "Marnie", True),
     ("I'll keep the bullets. Robin Park, Sam Lee or the family group?", "Sam Lee", True),
     ("I'll keep the bullets. Should I text it to Robin?", "Robin", True),
     ("I'll keep the bullets. Is the plan for Robin or for Sam?", "Sam", True),
@@ -818,7 +818,7 @@ CONTENT_BEFORE_THE_QUESTION = [
 
 @pytest.mark.parametrize("question, answer, sends", CONTENT_BEFORE_THE_QUESTION)
 def test_a_sentence_about_the_message_before_the_question_keeps_its_names(question, answer, sends):
-    got = sr.referent([("what's tomorrow", PLAN), ("send this to trishe", question)], answer)
+    got = sr.referent([("what's tomorrow", PLAN), ("send this to marnee", question)], answer)
     assert got == (sr.for_text(PLAN) if sends else None)
 
 
@@ -838,9 +838,9 @@ def test_an_answer_about_the_message_is_never_a_recipient(question, answer):
 
 
 @pytest.mark.parametrize("question, answer", [
-    ("Trishy or the family group?", "the family group"),
+    ("Marnie or the family group?", "the family group"),
     ("Mom or Dad?", "mom"),
-    ("Did you mean Trish Kim or Trish Lee?", "trish lee"),
+    ("Did you mean Marn Kim or Marn Lee?", "marn lee"),
     ("What's her number?", "+1 555 010 0123"),
     ("Messages or email?", "email"),
 ])
@@ -1155,7 +1155,7 @@ def contacts():
     ("Who should I send this to?", "jo-jo"),
     ("Who should I send it to?", "Mom"),
     ("Your mom or the family group?", "mom"),
-    ("Did you mean Trish Kim or Trish Lee?", "Trish Lee please"),
+    ("Did you mean Marn Kim or Marn Lee?", "Marn Lee please"),
 ])
 def test_a_recipient_given_to_a_who_question_continues(contacts, question, answer):
     history = [("what's tomorrow", PLAN), ("send this", question)]

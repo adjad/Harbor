@@ -5,7 +5,7 @@ import Foundation
 // Maps phone numbers / email handles to contact NAMES and pushes the map to
 // the backend, so Messages content stops being anonymous.
 //
-// chat.db stores only handles ("+19255576442"), never names — so before this
+// chat.db stores only handles ("+15550100142"), never names — so before this
 // existed, everything downstream saw phone numbers. The profile builder in
 // particular had no way to tell who anyone was and guessed at relationships,
 // which is exactly how it ended up naming the wrong person as the user's
@@ -179,6 +179,8 @@ final class ContactsReader {
             CNContactPhoneNumbersKey as CNKeyDescriptor,
             CNContactEmailAddressesKey as CNKeyDescriptor,
             CNContactBirthdayKey as CNKeyDescriptor,
+            CNContactFormatter.descriptorForRequiredKeysForNameOrder,
+            CNContactFormatter.descriptorForRequiredKeysForDelimiter,
         ]
         var cards: [Card] = []
         // month-day ("MM-DD") -> name, year omitted deliberately: most saved
@@ -193,8 +195,9 @@ final class ContactsReader {
         let req = CNContactFetchRequest(keysToFetch: keys)
         try store.enumerateContacts(with: req) { c, stop in
             guard self.enabled() else { stop.pointee = true; return }
-            let full = [c.givenName, c.familyName]
-                .filter { !$0.isEmpty }.joined(separator: " ")
+            let full = Self.personName(given: c.givenName, family: c.familyName,
+                                       familyFirst: CNContactFormatter.nameOrder(for: c) == .familyNameFirst,
+                                       delimiter: CNContactFormatter.delimiter(for: c))
             // Fall back to nickname, then organization — a contact saved
             // only as a company ("Sprouts") is still far more useful
             // downstream than a bare phone number.
@@ -225,6 +228,12 @@ final class ContactsReader {
                 Extras(aliases: aliases, relations: relations, sharedHandles: resolved.shared))
     }
 
+    /// The name as it is written where it comes from: "Ann Lee", "山田太郎".
+    static func personName(given: String, family: String, familyFirst: Bool, delimiter: String) -> String {
+        (familyFirst ? [family, given] : [given, family]).filter { !$0.isEmpty }
+            .joined(separator: familyFirst ? delimiter : " ")
+    }
+
     /// Other names a card answers to, besides the display name: its nickname,
     /// its organization, and its given-middle-family form. Nothing is dropped
     /// because first and last name exist.
@@ -239,6 +248,11 @@ final class ContactsReader {
         }
         add(nickname)
         add(organization)
+        // Either order, with the space people type: "Taro Yamada", "Yamada Taro".
+        if name != [given, family].filter({ !$0.isEmpty }).joined(separator: " "), !given.isEmpty, !family.isEmpty {
+            add(given + " " + family)
+            add(family + " " + given)
+        }
         if !middle.isEmpty { add([given, middle, family].filter { !$0.isEmpty }.joined(separator: " ")) }
         return out
     }
@@ -326,16 +340,39 @@ final class ContactsReader {
         return (map, shared)
     }
 
-    /// The same key the backend uses: a phone's digits including the country
-    /// code (a bare ten-digit number is read as North American, country code 1),
-    /// or a lowercased email address.
-    static func normalizedHandle(_ handle: String) -> String {
+    /// The same key the backend uses (service/region.py phone_key; change both): a
+    /// phone's digits including the country code, or a lowercased email address. A
+    /// number saved without a country code is in the Mac's own region; with no region,
+    /// ten bare digits are read as North American.
+    static func normalizedHandle(_ handle: String, region: String? = Locale.current.region?.identifier) -> String {
         let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains("@") { return trimmed.lowercased() }
-        var digits = String(trimmed.filter { $0.isASCII && $0.isNumber })
-        if trimmed.hasPrefix("00") { digits = String(digits.dropFirst(2)) }
-        return digits.count == 10 ? "1" + digits : digits
+        let digits = String(trimmed.filter { $0.isASCII && $0.isNumber })
+        if trimmed.hasPrefix("+") { return digits }
+        if trimmed.hasPrefix("00") { return String(digits.dropFirst(2)) }
+        // Only a plain two-letter region reaches the backend ("001" does not).
+        let here = region.flatMap { $0.count == 2 ? $0.uppercased() : nil }
+        let code = here.flatMap { callingCodes[$0] }
+        if here == nil || code == "1" { return digits.count == 10 ? "1" + digits : digits }
+        guard let code, digits.count >= 8 else { return digits }
+        if digits.hasPrefix("0") {
+            return code + (["39", "378"].contains(code) ? digits : String(digits.dropFirst()))
+        }
+        let longestNational = ["55": 11, "86": 11, "49": 11, "43": 11, "62": 12][code] ?? 10
+        if digits.hasPrefix(code), digits.count > longestNational { return digits }
+        return code + digits
     }
+
+    /// Country calling codes by region: CALLING_CODES in service/region.py.
+    static let callingCodes: [String: String] = [
+        "US": "1", "CA": "1", "GB": "44", "IE": "353", "AU": "61", "NZ": "64", "IN": "91", "DE": "49",
+        "FR": "33", "ES": "34", "IT": "39", "NL": "31", "SE": "46", "NO": "47", "DK": "45", "CH": "41",
+        "AT": "43", "BE": "32", "PT": "351", "BR": "55", "MX": "52", "JP": "81", "KR": "82", "SG": "65",
+        "HK": "852", "CN": "86", "ZA": "27", "AE": "971", "IL": "972", "PL": "48", "FI": "358", "IS": "354",
+        "LU": "352", "GR": "30", "CZ": "420", "HU": "36", "RO": "40", "TR": "90", "UA": "380", "AR": "54",
+        "CL": "56", "CO": "57", "PH": "63", "ID": "62", "MY": "60", "TH": "66", "VN": "84", "TW": "886",
+        "SA": "966", "EG": "20", "NG": "234", "PK": "92", "SM": "378", "VA": "39",
+    ]
 
     /// What tells one same-named card from another: the last four digits of
     /// its first phone, else its first email address.

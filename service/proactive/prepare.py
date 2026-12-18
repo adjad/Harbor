@@ -24,6 +24,8 @@ from datetime import datetime, timedelta
 from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
+from service import user_hours
+from service.person_names import is_name
 from service.proactive import draft_context, guard
 from service.proactive.wording import open_link
 
@@ -87,7 +89,7 @@ def _reminder_times(item: dict, now: float, tz: str) -> list[float]:
         return [one] if one is not None else []
     zone = ZoneInfo(tz)
     day = datetime.fromtimestamp(due, zone).date()
-    nine = datetime.combine(day, datetime.min.time(), zone).replace(hour=9).timestamp()
+    nine = user_hours.morning(day, zone).timestamp()
     times = [t for t in (nine, due - DEADLINE_LEAD_S) if now + 5 * 60 <= t < due]
     times = sorted(set(times))
     if len(times) == 2 and times[1] - times[0] < 3600:
@@ -109,7 +111,7 @@ def _reminder_due(item: dict, now: float, tz: str) -> float | None:
         return at if at <= due else None
     zone = ZoneInfo(tz)
     day = datetime.fromtimestamp(due, zone).date()
-    nine = datetime.combine(day, datetime.min.time(), zone).replace(hour=9).timestamp()
+    nine = user_hours.morning(day, zone).timestamp()
     at = max(nine, now + 5 * 60)
     return at if at <= due else None
 
@@ -188,7 +190,7 @@ def _user_names() -> list[str]:
 def _first_name(who: str) -> str:
     """A person's first name; a brand's or an organization's whole name ("One Tap Away")."""
     name = guard.reply_name(who)
-    return name if re.fullmatch(r"[A-Za-z][A-Za-z'’ &.-]{0,40}", name or "") else ""
+    return name if is_name(name, joiners="'’ &.-", most=41) else ""
 
 
 _TEMPLATE_TAIL = "Thanks for reaching out. Sounds good — let me check my schedule and get back to you shortly."

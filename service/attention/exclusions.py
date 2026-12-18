@@ -19,6 +19,7 @@ from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from service.attention.corpus import Item
+from service.public_mail import organisation_domain
 
 _LINK = re.compile(r"https?://|\bwww\.|\b[\w-]+\.(?:com|net|org|co|io|xyz|top|info|club|online|site|link|ly)\b", re.I)
 _SHORTENER = re.compile(r"\b(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|is\.gd|cutt\.ly|rb\.gy)/", re.I)
@@ -71,17 +72,12 @@ _SAFE_HOSTS = frozenset({"maps.apple.com", "maps.app.goo.gl", "meet.google.com",
 # portals (canvas.<school>), and nobody outside it can register a subdomain of it. Those
 # come from the user's own linked addresses at run time, never from a constant here.
 _SAFE_SUFFIXES = ("zoom.us",)
-# Public mail providers: anyone can hold an address there, so their domains prove nothing.
-_PUBLIC_MAIL = frozenset({
-    "gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "outlook.com", "hotmail.com",
-    "live.com", "msn.com", "yahoo.com", "ymail.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
-    "gmx.com", "zoho.com", "fastmail.com", "hey.com", "yandex.com", "mail.com"})
 _OWN_TTL_S = 300.0
 _own_cache: tuple[float, tuple[str, ...]] | None = None
 
 
 def _own_account_suffixes() -> tuple[str, ...]:
-    """Registrable domains (last two labels) of the user's own non-public mail accounts,
+    """The domains the user's own non-public mail accounts belong to,
     from the Mail sync's identity list. Cached for five minutes; empty when unknown."""
     global _own_cache
     now = time.monotonic()
@@ -94,12 +90,9 @@ def _own_account_suffixes() -> tuple[str, ...]:
         emails = []
     found = set()
     for address in emails:
-        domain = str(address).rpartition("@")[2].strip().lower().rstrip(".")
-        labels = [label for label in domain.split(".") if label]
-        if len(labels) >= 2:
-            registrable = ".".join(labels[-2:])
-            if registrable not in _PUBLIC_MAIL:
-                found.add(registrable)
+        # Never a public provider or a country's suffix: "ac.uk" would trust every UK university.
+        if domain := organisation_domain(str(address)):
+            found.add(domain)
     _own_cache = (now, tuple(sorted(found)))
     return _own_cache[1]
 

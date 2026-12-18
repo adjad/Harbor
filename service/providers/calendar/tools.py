@@ -19,7 +19,7 @@ _DESCRIPTIONS = {
 _DESCRIPTIONS["route_to_arrive"] = (
     "Work out when to leave by car to arrive by a deadline: the drive time with no traffic, less an optional "
     "buffer. It has no live traffic, and the answer says so. Needs a starting address: ask for it, never "
-    "infer home or a city. Requires an IANA timezone (for SFO use America/Los_Angeles).")
+    "infer home or a city. Requires the destination's IANA timezone (for Paris, Europe/Paris).")
 _DESCRIPTIONS["travel_time"] = (
     "How far and how long it takes to DRIVE from one place to another. NOTE: this is a free-flow estimate "
     "from speed limits; it does NOT account for live traffic, and the answer says so. Driving only; for "

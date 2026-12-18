@@ -73,9 +73,12 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from service import hostplatform
+from service import hostplatform, user_hours
 from service.proactive import guard, host
 from service.proactive.wording import said
+from service.person_names import is_name
+from service.public_mail import is_public_mail
+from service.region import KEEPS_LEADING_ZERO, calling_code as _region_code
 
 MAX_PER_CYCLE = 10
 DAY_S = 86400
@@ -304,38 +307,6 @@ def _resolve(sentence: str, arrival: float, tz: str):
         return None
 
 
-# Country calling codes by locale region, for a saved number that has none. Only used to
-# TIGHTEN a match; an unknown region never loosens one.
-_REGION_CODES = {"US": "1", "CA": "1", "GB": "44", "IE": "353", "AU": "61", "NZ": "64", "IN": "91", "DE": "49",
-                 "FR": "33", "ES": "34", "IT": "39", "NL": "31", "SE": "46", "NO": "47", "DK": "45", "CH": "41",
-                 "AT": "43", "BE": "32", "PT": "351", "BR": "55", "MX": "52", "JP": "81", "KR": "82", "SG": "65",
-                 "HK": "852", "CN": "86", "ZA": "27", "AE": "971", "IL": "972", "PL": "48", "FI": "358", "IS": "354",
-                 "LU": "352", "GR": "30", "CZ": "420", "HU": "36", "RO": "40", "TR": "90", "UA": "380", "AR": "54",
-                 "CL": "56", "CO": "57", "PH": "63", "ID": "62", "MY": "60", "TH": "66", "VN": "84", "TW": "886",
-                 "SA": "966", "EG": "20", "NG": "234", "PK": "92", "SM": "378", "VA": "39"}
-# Where a national number's leading 0 is part of the number, not a trunk prefix to drop:
-# Italy and Vatican City (+39 06…), San Marino.
-_KEEPS_LEADING_ZERO = ("39", "378")
-
-
-def _region_code() -> str:
-    """The user's country calling code, or "" if unknown. From HARBOR_REGION, the region of the
-    Mac's own locale that the app passes to the service when it starts it (an app opened from
-    Finder has no LANG), else from the process locale ("en_US" -> "1"). When the app said a
-    region, that is the answer even if it is one this table does not know (then ""): the
-    locale of whatever shell started the service is never a better guess than the Mac's own."""
-    import os
-    region = (os.environ.get("HARBOR_REGION") or "").strip().upper()
-    if region:
-        return _REGION_CODES.get(region, "")
-    for name in ("LC_ALL", "LC_CTYPE", "LANG"):
-        value = os.environ.get(name) or ""
-        region = value.split(".")[0].rpartition("_")[2].upper()
-        if region in _REGION_CODES:
-            return _REGION_CODES[region]
-    return ""
-
-
 def phones_match(handle: str, saved: str, region: str = "") -> bool:
     """A chat handle and a number as it is saved in Contacts are the SAME number.
 
@@ -362,7 +333,7 @@ def phones_match(handle: str, saved: str, region: str = "") -> bool:
         return digits[2:] == want
     if not region:
         return False
-    national = digits[1:] if digits.startswith("0") and region not in ("1",) + _KEEPS_LEADING_ZERO else digits
+    national = digits[1:] if digits.startswith("0") and region not in ("1",) + KEEPS_LEADING_ZERO else digits
     if len(national) >= 7 and want == region + national:
         return True
     return digits == want and digits.startswith(region) and len(digits) > len(region) + 6
@@ -568,10 +539,6 @@ def _own_name(name: str) -> bool:
     return bool(mine) and " ".join(name.split()).casefold() == mine
 
 
-_FREE_MAIL = frozenset({"gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "yahoo.com",
-                        "outlook.com", "hotmail.com", "live.com", "aol.com", "proton.me", "protonmail.com"})
-
-
 def _same_org(item: dict) -> bool:
     """Mail from the user's own organisation (a professor at the user's
     university): the sender's domain is one of the user's own, and not a
@@ -579,7 +546,7 @@ def _same_org(item: dict) -> bool:
     if item.get("source") != "mail":
         return False
     sender = str((item.get("ref") or {}).get("to") or "").rpartition("@")[2].casefold()
-    if not sender or sender in _FREE_MAIL:
+    if not sender or is_public_mail(sender):
         return False
     try:
         from service.memory.identity import user_emails
@@ -616,7 +583,7 @@ def _duration(sentence: str) -> int:
 
 def _first_name(who: str) -> str:
     word = re.split(r"[\s,]+", (who or "").strip())[0] if who else ""
-    return word if re.fullmatch(r"[A-Za-z][A-Za-z'-]{0,30}", word or "") else ""
+    return word if is_name(word, joiners="'’-", most=31) else ""
 
 
 def _strip_dates(sentence: str, quote: str) -> str:
@@ -811,7 +778,7 @@ def plan_for(item: dict, result: dict | None, *, now: float, tz: str,
         if deadline:
             kind, word = "reminder", deadline.group(1)
             due = got.start.timestamp() if got.has_clock and got.start is not None else \
-                datetime.combine(got.day, datetime.min.time(), zone).replace(hour=9).timestamp()
+                user_hours.morning(got.day, zone).timestamp()
             at = due
         elif got.has_clock and got.start is not None:
             kind, word = "calendar", event.group(1)
@@ -867,7 +834,7 @@ def deadline_alerts(due: float, now: float, tz: str) -> list[float]:
     nearly coincide). The deadline itself when neither is."""
     zone = ZoneInfo(tz)
     day = datetime.fromtimestamp(due, zone).date()
-    nine = datetime.combine(day, datetime.min.time(), zone).replace(hour=9).timestamp()
+    nine = user_hours.morning(day, zone).timestamp()
     times = sorted({t for t in (nine, due - DEADLINE_LEAD_S) if now + 5 * 60 <= t < due})
     if len(times) == 2 and times[1] - times[0] < 3600:
         times = times[1:]

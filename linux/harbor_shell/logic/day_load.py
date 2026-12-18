@@ -66,9 +66,15 @@ def _bare(t: float, zone: str) -> tuple[str, bool]:
 
 def at(hour: int, day_start: float, zone: str) -> float:
     """That hour of the day on the wall clock, so a daylight-saving day is right."""
+    return at_minute(hour * 60, day_start, zone)
+
+
+def at_minute(minute: int, day_start: float, zone: str) -> float:
+    if minute >= 24 * 60:       # 24:00 is the next midnight, which no clock time on this day names
+        return at_minute(24 * 60 - 1, day_start, zone) + 60
     calendar = DayCalendar(zone)
     parts = calendar.components(day_start + 12 * 3600)
-    return calendar.date_from(parts.year, parts.month, parts.day, hour)
+    return calendar.date_from(parts.year, parts.month, parts.day, minute // 60, minute % 60)
 
 
 def union(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -140,9 +146,10 @@ class DayLoad:
 
     @staticmethod
     def assess(events: list[LoadEvent], all_day: list[str], from_: float, day_start: float, is_today: bool,
-               zone: str, locale: str = FIXED_LOCALE) -> DayLoad:
+               zone: str, locale: str = FIXED_LOCALE, work_start: int = 9 * 60, work_end: int = 18 * 60) -> DayLoad:
         """`from_`: now on the current day, the day's start otherwise; earlier events are over.
-        `day_start`: the day's midnight, for the 9-6 window."""
+        `day_start`: the day's midnight, for the working window, which is
+        `work_start` to `work_end` in minutes after midnight."""
         from .day_timeline import DayTimeline
 
         def clk(t: float) -> str:
@@ -151,7 +158,9 @@ class DayLoad:
         def spn(a: float, b: float) -> str:
             return span(a, b, zone, locale)
 
-        window_start, window_end = at(9, day_start, zone), at(18, day_start, zone)
+        if work_end <= work_start:
+            work_start, work_end = 9 * 60, 18 * 60
+        window_start, window_end = at_minute(work_start, day_start, zone), at_minute(work_end, day_start, zone)
 
         # An event with no end, or an end before its start, counts as an hour and reads "about".
         def end(e: LoadEvent) -> float:

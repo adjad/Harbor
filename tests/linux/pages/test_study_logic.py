@@ -39,7 +39,8 @@ def ids(groups):
     "https://app.schoology.com/home", "https://district.powerschool.com/", "https://learn.d2l.com/",
     "https://moodle.school.org/my", "https://edstem.org/us/dashboard", "https://www.gradescope.com/",
     "https://my.example.edu/", "https://district.k12.ca.us/grades", "https://blackboard.example.com/",
-    "https://moodle2.example.ac.uk/my", "https://moodlecloud.example.org/"])
+    "https://moodle2.example.ac.uk/my", "https://moodlecloud.example.org/",
+    "https://www.example.ac.in/", "https://my.example.edu.au/", "https://www.example.kent.sch.uk/"])
 def test_school_sites_are_recognised(url):
     assert K.is_school(url)
 
@@ -47,7 +48,7 @@ def test_school_sites_are_recognised(url):
 @pytest.mark.parametrize("url", [
     "http://canvas.example.edu/", "https://example.com/", "https://google.com/classroom",
     "https://canvasfake.com/",
-    "https://edu.example.com/", "file:///Users/x/edu", "not a url", "https://k12.ca.us/",
+    "https://edu.example.com/", "file:///Users/x/edu", "not a url", "https://k12.ca.us/", "https://ac.uk/",
     "https://instructure.com.evil.net/", "https://notmoodle.example.org/", "https://[bad"])
 def test_other_sites_are_not(url):
     assert not K.is_school(url)

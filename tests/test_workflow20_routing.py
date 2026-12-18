@@ -93,7 +93,8 @@ def test_personal_arrival_clarifies_without_public_search_or_effect(prompt):
     assert 'Clarify' in decision.resolved_request
 
 
-def test_complete_arrival_has_only_exact_checked_read_binding():
+def test_complete_arrival_has_only_exact_checked_read_binding(monkeypatch):
+    monkeypatch.setattr(R, '_arrival_zone', lambda: 'America/Los_Angeles')
     prompt = 'Plan arrival at SFO from 123 Example Road by 2026-10-12T23:00:00-07:00 with a 30-minute buffer'
     decision = asyncio.run(R.route(prompt))
     assert decision.tool_subset == ['route_to_arrive']

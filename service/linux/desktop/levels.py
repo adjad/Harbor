@@ -52,11 +52,15 @@ def _wpctl_read(target: str) -> tuple[int, bool] | None:
         return None
 
 
+# pactl translates "Mute: yes" ("Stumm: ja"); it is read in English whatever the system speaks.
+_ENGLISH = {"LC_ALL": "C", "LANGUAGE": "C"}
+
+
 def _pactl_read(kind: str) -> tuple[int, bool] | None:
     """kind is "sink" or "source". pactl prints one "NN%" per channel and "Mute: yes|no"."""
     default = "@DEFAULT_SINK@" if kind == "sink" else "@DEFAULT_SOURCE@"
-    level = proc.run(["pactl", f"get-{kind}-volume", default], timeout=3.0)
-    mute = proc.run(["pactl", f"get-{kind}-mute", default], timeout=3.0)
+    level = proc.run(["pactl", f"get-{kind}-volume", default], timeout=3.0, env=_ENGLISH)
+    mute = proc.run(["pactl", f"get-{kind}-mute", default], timeout=3.0, env=_ENGLISH)
     found = re.search(r"(\d+)%", level.out) if level.ok else None
     if not found:
         return None

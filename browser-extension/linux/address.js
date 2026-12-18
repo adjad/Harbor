@@ -64,6 +64,7 @@
     if (url.protocol !== 'https:') return false;
     const host = url.hostname.replace(/\.+$/, ''), labels = host.split('.');
     return labels.includes('canvas') || labels.at(-1) === 'edu' || host === 'classroom.google.com' ||
+      (labels.length >= 3 && labels.at(-1).length === 2 && ['edu', 'ac', 'sch'].includes(labels.at(-2))) ||
       (labels.length >= 3 && labels.at(-1) === 'us' && labels.slice(0, -2).includes('k12')) ||
       SCHOOL_SUFFIX.some(name => host.endsWith('.' + name) || (host === name && name !== 'instructure.com')) ||
       labels.some(label => label.startsWith('moodle'));

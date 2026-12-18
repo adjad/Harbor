@@ -89,3 +89,13 @@ def test_part_of_the_day():
     assert DayLoad.part([at(13)], [at(15)], day, "UTC") == "afternoon"
     assert DayLoad.part([at(18)], [at(19)], day, "UTC") == "evening"
     assert DayLoad.part([at(10)], [at(18)], day, "UTC") == "day"
+
+
+def test_the_day_is_measured_over_the_persons_own_working_hours():
+    early = [LoadEvent("Round", at(6), at(8)), LoadEvent("Handover", at(8), at(9)), LoadEvent("Clinic", at(10), at(12))]
+    nine_to_six = DayLoad.assess(early, [], at(5), DAY_START, True, "UTC")
+    own = DayLoad.assess(early, [], at(5), DAY_START, True, "UTC", "en_US", 6 * 60, 14 * 60)
+    assert (nine_to_six.occupied_hours, own.occupied_hours) == (2, 5)
+    assert own.verdict == Verdict.PACKED and own.largest_gap_hours == 2
+    late = DayLoad.assess([], [], at(5), DAY_START, True, "UTC", "en_US", 18 * 60, 24 * 60)
+    assert late.largest_gap_hours == 6

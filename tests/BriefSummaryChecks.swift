@@ -139,8 +139,8 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
     check(BriefV.mailRow(overview: "Office hours", needing: [BriefNeed(title: "Office hours", sender: "John", person: true),
                                                            BriefNeed(title: "Canceled: Office hours", sender: "John", person: true)])
             == "Office hours · 1 needs you", "repeats count once, as the details list them")
-    check(BriefV.mailRow(overview: "Mostly event updates and tech-week promos", needing: inbox)
-            == "Mostly event updates and tech-week promos · 3 need you"
+    check(BriefV.mailRow(overview: "Mostly delivery updates and newsletters", needing: inbox)
+            == "Mostly delivery updates and newsletters · 3 need you"
           && BriefV.mailRow(overview: "12 new, mostly newsletters and promos", needing: [BriefNeed(title: "50% off")])
             == "Nothing needs you · 12 new, mostly newsletters and promos"
           && BriefV.mailRow(overview: "Quiet", needing: [BriefNeed(title: "Private details omitted.")]) == "Quiet · 1 needs you",

@@ -500,8 +500,8 @@ _PLACEHOLDER_OK_RE = re.compile(
 # MEASURED FALSE POSITIVE (2026-09-08, live): a two-week calendar digest the
 # user had already approved for their mom was refused at the last step because
 # two event titles, copied verbatim out of get_upcoming, carry brackets of
-# their own — "Move-in [Hollis Marlow]" and "Community Meetings with your RA
-# [MANDATORY for On-Campus Frosh]". Neither is an unfilled slot; both are the
+# their own — "Check-in [Hollis Marlow]" and "Welcome Meetings with your guide
+# [REQUIRED for New Members]". Neither is an unfilled slot; both are the
 # real value, already filled in, straight from the calendar.
 #
 # So a bracketed span now has to READ like a slot before it counts as one: it

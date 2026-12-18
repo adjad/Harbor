@@ -362,6 +362,12 @@ final class AskShortcutRecorder: ObservableObject {
         return nil
     }
 
+    /// A fixed Harbor key written as this keyboard names it.
+    static func written(_ shortcut: AskShortcut) -> String {
+        AskShortcut(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers,
+                    label: layoutLabel(keyCode: shortcut.keyCode)).compact
+    }
+
     static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
         var out: UInt32 = 0
         if flags.contains(.command) { out |= AskShortcut.command }

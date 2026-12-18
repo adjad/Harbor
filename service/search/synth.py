@@ -283,7 +283,7 @@ def _render_passages(chunks: list[Chunk], picks: list[int]) -> str:
 # passage ("from Prairie Grain to Harvest Mills"); neither can the model's own
 # citations, which were never content-checked. That limit is documented in
 # tests/test_search_verify_grounding.py rather than hidden.
-_TOKEN_RE = re.compile(r"[a-z]{3,}|\d[\d.,%]*")
+_TOKEN_RE = re.compile(r"[^\W\d_]{3,}|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2}|\d[\d.,%]*")
 _NEGATIONS = frozenset({"not", "never", "nothing", "none", "cannot", "without"})
 _STOP = frozenset("""
 the and that this with for was has have are were from into onto its they

@@ -38,6 +38,8 @@ import re
 from datetime import date, datetime, time as day_time, timedelta
 from typing import NamedTuple
 
+from service.region import month_first
+
 DAY_S = 86400
 ASK_AFTER_S = 7 * DAY_S
 ASK_UNTIL_S = 14 * DAY_S
@@ -119,7 +121,9 @@ def _title_date(text: str, anchor: date) -> date | None:
         if re.match(r"\d{4}-", text):
             return date(numbers[0], numbers[1], numbers[2])
         if "/" in text:
-            month, day = numbers[0], numbers[1]
+            month, day = numbers[:2] if month_first() else (numbers[1], numbers[0])
+            if month > 12 >= day:
+                month, day = day, month
             if len(numbers) > 2:
                 year = numbers[2] + (2000 if numbers[2] < 100 else 0)
         else:

@@ -200,19 +200,31 @@ enum PrivacySyncChecks {
             (name: "Ann Lee", phones: ["+1 (555) 010-0150"], emails: []),
             (name: "Bob Lee", phones: ["555-010-0150"], emails: ["bob@example.com"]),
             (name: "Cy Ng", phones: ["+44 20 7946 0958"], emails: []),
-            (name: "Di Ng", phones: ["+1 207 946 0958"], emails: []),
+            (name: "Di Ng", phones: ["+1 207 555 0133"], emails: []),
         ])
         precondition(household.map["+1 (555) 010-0150"] == "Ann Lee / Bob Lee"
                      && household.map["555-010-0150"] == "Ann Lee / Bob Lee", "\(household.map)")
         precondition(household.shared["555-010-0150"] == ["Ann Lee", "Bob Lee"])
         precondition(household.map["bob@example.com"] == "Bob Lee" && household.shared.count == 2)
-        precondition(household.map["+44 20 7946 0958"] == "Cy Ng" && household.map["+1 207 946 0958"] == "Di Ng")
-        precondition(ContactsReader.normalizedHandle("(555) 010-0150") == "15550100150"
-                     && ContactsReader.normalizedHandle("+44 20 7946 0958") == "442079460958")
+        precondition(household.map["+44 20 7946 0958"] == "Cy Ng" && household.map["+1 207 555 0133"] == "Di Ng")
+        precondition(ContactsReader.normalizedHandle("(555) 010-0150", region: "US") == "15550100150"
+                     && ContactsReader.normalizedHandle("(555) 010-0150", region: nil) == "15550100150"
+                     && ContactsReader.normalizedHandle("+44 20 7946 0958", region: "US") == "442079460958")
+        // A number saved without its country code is in the Mac's own country.
+        precondition(ContactsReader.normalizedHandle("98765 43210", region: "IN") == "919876543210"
+                     && ContactsReader.normalizedHandle("07946 095812", region: "GB") == "447946095812"
+                     && ContactsReader.normalizedHandle("06 1234 5678", region: "IT") == "390612345678"
+                     && ContactsReader.normalizedHandle("919876543210", region: "IN") == "919876543210"
+                     && ContactsReader.normalizedHandle("9876543210", region: "KE") == "9876543210")
         let alternates = ContactsReader.alternateNames(
             name: "Robert Smith", given: "Robert", middle: "James", family: "Smith",
             nickname: "Bobby", organization: "Example Co")
         precondition(alternates == ["Bobby", "Example Co", "Robert James Smith"], "\(alternates)")
+        // A family-name-first name stays in its own order, and is found in either.
+        precondition(ContactsReader.personName(given: "太郎", family: "山田", familyFirst: true, delimiter: "") == "山田太郎"
+                     && ContactsReader.personName(given: "Ann", family: "Lee", familyFirst: false, delimiter: "") == "Ann Lee")
+        precondition(ContactsReader.alternateNames(name: "山田太郎", given: "太郎", middle: "", family: "山田",
+                                                   nickname: "", organization: "") == ["太郎 山田", "山田 太郎"])
         precondition(ContactsReader.alternateNames(name: "Dana", given: "Dana", middle: "", family: "",
                                                    nickname: "dana", organization: "").isEmpty)
         // Every Chrome profile is read, Default first, then Profile N numerically.

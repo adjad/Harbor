@@ -1,14 +1,14 @@
-"""What "this" means in "send this to Trishy": Harbor's own previous answer.
+"""What "this" means in "send this to Marnie": Harbor's own previous answer.
 
 2026-12-03 debug export: "what is up for tomorrow" -> a day plan; "send this to
-trishe" -> "Trishy or the family group?"; "just Trishy" -> a send_message card
+marnee" -> "Marnie or the family group?"; "just Marnie" -> a send_message card
 with the text "Thanks for the clarification! I'm sending this now." By the
 third turn nothing told the model that "this" was the day plan two turns back,
 so it wrote a filler line about the clarification instead.
 
 The model does not get to guess. When the user points a send at Harbor's own
-answer ("send this to X", "forward that to mom", "text Trishy this"), or answers
-the clarification that followed one ("just Trishy"), the send's text is bound to
+answer ("send this to X", "forward that to mom", "text Marnie this"), or answers
+the clarification that followed one ("just Marnie"), the send's text is bound to
 that answer, made readable as a text (markdown taken out, the closing "let me
 know" offer dropped). The send still goes through policy and its always-shown
 confirmation card, which now shows the real text.
@@ -50,7 +50,7 @@ _VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoo
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
           r"(?:this|that|the|your)\s+(?:list|plan|schedule|summary|answer|reply|rundown|breakdown|recap|info|agenda)|"
           r"what\s+you\s+(?:just\s+)?(?:said|wrote|sent|told\s+me|gave\s+me))")
-# "send this to Trishy", "can you forward that along to mom", "share this with dad",
+# "send this to Marnie", "can you forward that along to mom", "share this with dad",
 # "send this" alone. The pointer must END or lead into a destination: in
 # "text mom that I'm late" the "that" opens the message itself. What follows
 # is a whole word, so in "send this tool to Sam" or "forward that onboarding
@@ -70,7 +70,7 @@ _DECLINE = re.compile(
     r"|\b(?:(?:i|we)(?:['’]ll|['’]d|\s+will|\s+would)|i['’]m\s+(?:gonna|going\s+to)|let['’]?s)\s+)"
     rf"(?:just\s+)?(?:pass\s+on\s+(?:this|that|these|those)|drop\s+{_THING})"
     r"(?:\s+one)?(?:\s+to\s+be\s+honest)?(?:[\s,]+please)?\s*[.!]*$", re.I)
-# "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
+# "text Marnie this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
 # What comes right before a pointer that asks for no send: it is turned down
@@ -110,7 +110,7 @@ _DICTATED = re.compile(
 _NOT_A_RECIPIENT = re.compile(
     r"\b(?:no|nope|nah|cancel|stop|don['’]?t|do\s+not|never\s*mind|nvm|forget|actually|instead|"
     r"thanks|thank\s+you|wait|hold|later|what|how|why|when|where|tell|say|ask|write|mention|let)\b", re.I)
-# A reply that names a recipient: "just Trishy", "Robin Park", "the family
+# A reply that names a recipient: "just Marnie", "Robin Park", "the family
 # group", "text", an address or a number. Its words must be ones Harbor's own
 # question offered, and every one a name (capitalised there), a group word or a
 # number, so "just the meetings", "keep it short", "only the AM items" and
@@ -311,7 +311,7 @@ def _names_recipient(prompt: str, question: str) -> bool:
     found = re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", asked, re.I) if core else None
     # "Should I add the Standup too?" -> "Standup" is about the message. A
     # sentence about it before the closing question ("I'll keep the bullet
-    # points as they are. Trishy or the family group?") leaves the names that
+    # points as they are. Marnie or the family group?") leaves the names that
     # question offers as recipients: one of an "or" choice, or the one it is
     # sent "to" or "for". "I'll leave out the dentist. Standup too?", "...
     # Should the Retro go in, or not?" and "... Should I change it to Spanish?"
@@ -409,7 +409,7 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
     exchanges: the session's completed (user, assistant) pairs, oldest first,
     not including the current prompt. A turn is in the send chain when it
     points at an answer, or when it is a short reply to Harbor's question
-    about a turn that was ("Trishy or the family group?" -> "just Trishy").
+    about a turn that was ("Marnie or the family group?" -> "just Marnie").
     The referent is Harbor's answer just before the chain began.
     """
     exchanges = [(str(u or ""), str(a or "")) for u, a in exchanges][-(MAX_CHAIN + 1):]

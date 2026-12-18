@@ -488,11 +488,11 @@ _MSG_SYS = (
     # Measured here before porting, 10 runs of _messages_rundown against the
     # live Mom block: 4/10 said "Mom sent a stock update", 0/10 got it right.
     "A GREETING NAMES WHO IT'S FOR, NOT WHO'S SPEAKING. A line like "
-    "'[Hollis Marlow (you) -> Mom] Hi Mom! Here are today's stock updates...' is "
+    "'[Their Name (you) -> Mom] Hi Mom! Here are today's updates...' is "
     "written BY the name before the arrow, TO the name after it — the "
     "greeting 'Hi Mom' does not change that, no matter how naturally it reads "
     "as something Mom would say. Measured failure: this exact line was "
-    "summarized as 'Mom sent a stock update' — flipping an outgoing message "
+    "summarized as 'Mom sent an update' — flipping an outgoing message "
     "from the user INTO Mom, because its own opening words happened to name "
     "her. The arrow, not the wording of the message, is what tells you who "
     "sent it."
@@ -1670,12 +1670,26 @@ def _mail_source(row: dict) -> str:
     """A short source name, never the full sender address or linked account."""
     sender = _clean(row.get("sender", ""), 38)
     address = str(row.get("sender_address", "") or "").lower()
-    if address.endswith("@zybooks.com"):
-        return "zyBooks"
     if sender and "@" not in sender:
         return sender
     domain = address.partition("@")[2]
-    return _clean(domain.split(".")[0], 28) or "Unknown sender"
+    name = _clean(domain.split(".")[0], 28)
+    # A service often writes its own name in the subject: use its spelling ("GitHub", not "github").
+    spelled = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", str(row.get("subject", "") or ""), re.I) if name else None
+    return spelled.group(0) if spelled else name or "Unknown sender"
+
+
+def _mail_group(row: dict, index: int) -> str:
+    """Mail from one sender is one entry: an address, or a whole company domain for mail that
+    names no sender at all (orders@ and no-reply@ of one shop). A public mail provider's
+    domain is many people, so those stay apart."""
+    from service.public_mail import is_public_mail
+    address = str(row.get("sender_address", "") or "").casefold()
+    domain = address.partition("@")[2]
+    sender = str(row.get("sender", "") or "").strip()
+    if domain and not is_public_mail(domain) and (not sender or sender.casefold() == address):
+        return domain
+    return address or f"unknown:{index}"
 
 
 def _mail_bucket(row: dict) -> str:
@@ -1755,9 +1769,7 @@ def _email_section(now: float) -> str:
         return text
     groups: dict[str, list[dict]] = {}
     for index, row in enumerate(mail["rows"]):
-        address = str(row.get("sender_address", "") or "").casefold()
-        key = "zybooks.com" if address.endswith("@zybooks.com") else (address or f"unknown:{index}")
-        groups.setdefault(key, []).append(row)
+        groups.setdefault(_mail_group(row, index), []).append(row)
     newest = max(row["ts"] for row in mail["rows"])
     def daily_rank(row: dict) -> tuple[int, bool, int, float]:
         # Broad display signals include routine receipts and account notices.
@@ -2046,7 +2058,7 @@ _WEEK_WORDS = {2: "two", 3: "three", 4: "four"}
 def rhythm_line() -> str:
     """What Harbor does on its own and when, in one sentence, from the settings
     that decide it: the two summary runs (config.get_daily_summary_times), the
-    evening check-in's hour (checkin.CHECKIN_HOUR) and, while Learn my routines
+    evening check-in's hour (checkin.checkin_hour) and, while Learn my routines
     is on, how many separate weeks a habit needs before it counts
     (miners.HABIT_MIN_WEEKS; calendar history counts, so it can be sooner on a
     Mac with a long calendar). The first Brief and "What can you do?" say it."""
@@ -2054,8 +2066,8 @@ def rhythm_line() -> str:
     times = get_daily_summary_times()
     parts = [f"send a summary at {_hour_label(times['morning'])} and {_hour_label(times['evening'])}"]
     try:
-        from service.assistant.checkin import CHECKIN_HOUR
-        parts.append(f"ask how your day went after {_hour_label(CHECKIN_HOUR)}")
+        from service.assistant.checkin import checkin_hour
+        parts.append(f"ask how your day went after {_hour_label(checkin_hour())}")
     except Exception:  # noqa: BLE001 — say less rather than guess
         pass
     try:

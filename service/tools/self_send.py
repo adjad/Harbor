@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from contextvars import ContextVar
 
+from service.region import calling_code
+
 _named_self: ContextVar[bool] = ContextVar("harbor_user_named_self", default=False)
 
 _VERB = r"(?:e-?mail|mail|text|i?message|send|forward|dm|ping|cc|bcc)"
@@ -118,6 +120,10 @@ def typed_this_turn(handle: str) -> bool:
     digits = re.sub(r"\D", "", want)
     # "925-555-0100" typed, "+19255550100" passed: the same number with its +1.
     forms = [digits] + ([digits[1:]] if len(digits) == 11 and digits.startswith("1") else [])
+    # "98765 43210" typed in India, "+919876543210" passed: the same for the person's own country.
+    code = calling_code()
+    if code and want.startswith("+" + code) and len(digits) - len(code) >= 8:
+        forms.append(digits[len(code):])
     return want in said or ("@" not in want and len(digits) >= 7
                             and any(d in re.sub(r"\D", "", said) for d in forms))
 

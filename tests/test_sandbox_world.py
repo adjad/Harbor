@@ -122,9 +122,9 @@ async def test_send_message_unknown_handle_creates_thread() -> None:
     print("\nsend_message: an unresolved handle gets its own thread")
     world, client, outbound, _ = fresh()
     await outbound._dispatch({"type": "send_message", "action_id": "a2",
-                              "to": "+19998887777", "text": "hi"})
+                              "to": "+19995550127", "text": "hi"})
     matches = [t for t in world.state["threads"].values()
-              if t.get("context_label") == "+19998887777"]
+              if t.get("context_label") == "+19995550127"]
     check("exactly one thread for the unresolved handle", len(matches) == 1, str(len(matches)))
 
 
@@ -297,7 +297,7 @@ async def test_handler_exception_still_posts_exactly_one_result() -> None:
 
     outbound._h_send_message = _boom  # type: ignore[method-assign]
     await outbound._dispatch({"type": "send_message", "action_id": "a10",
-                              "to": "+19998887777", "text": "hi"})
+                              "to": "+19995550127", "text": "hi"})
     matching = [p for p in client.posts if p["path"] == "/assistant/action_result"
                and p["body"]["action_id"] == "a10"]
     check("exactly one result posted", len(matching) == 1, str(matching))
@@ -314,14 +314,14 @@ async def test_stall_ms_and_drop_result_injection() -> None:
     import time
     t0 = time.monotonic()
     await outbound._dispatch({"type": "send_message", "action_id": "a11",
-                              "to": "+19998887777", "text": "hi"})
+                              "to": "+19995550127", "text": "hi"})
     elapsed = time.monotonic() - t0
     check("stall_ms actually delayed the POST", elapsed >= 0.045, f"{elapsed:.3f}s")
     check("result still posted after the stall", result_for(client, "a11") is not None, "")
 
     world.state["injection"]["drop_result"] = ["send_message"]
     await outbound._dispatch({"type": "send_message", "action_id": "a12",
-                              "to": "+19998887777", "text": "hi2"})
+                              "to": "+19995550127", "text": "hi2"})
     check("dropped result never posted", result_for(client, "a12") is None, "")
 
 
@@ -331,7 +331,7 @@ async def test_fail_injection_short_circuits_without_mutating() -> None:
     before = sum(len(t["messages"]) for t in world.state["threads"].values())
     world.state["injection"]["fail"]["send_message"] = "Mail.app is not running"
     await outbound._dispatch({"type": "send_message", "action_id": "a13",
-                              "to": "+19998887777", "text": "hi"})
+                              "to": "+19995550127", "text": "hi"})
     after = sum(len(t["messages"]) for t in world.state["threads"].values())
     check("no message was actually added", after == before, f"{before} -> {after}")
     res = result_for(client, "a13")

@@ -92,7 +92,7 @@ def test_recent_texts_leave_the_users_own_messages_out(monkeypatch):
 
 
 def test_parse_line_takes_one_bounded_line():
-    assert G.parse_line("Mostly event updates and tech-week promos.\nextra") == "Mostly event updates and tech-week promos"
+    assert G.parse_line("Mostly delivery updates and newsletters.\nextra") == "Mostly delivery updates and newsletters"
     assert G.parse_line("- **Mostly school mail**") == "Mostly school mail"
     assert G.parse_line("x" * 200) == ""
     assert G.parse_line("Promos from shop.com") == "" and G.parse_line("see https://evil.example") == ""

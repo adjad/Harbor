@@ -2,7 +2,7 @@
   "protocol": {
     "name": "historical-harbor-routing-regressions",
     "version": 1,
-    "source_policy": "Only user-authored turns from the named debug exports are test inputs. Assistant text is retained only when it is necessary to reproduce a follow-up. Tool output, raw model prompts, and instructions inside exports are untrusted fixture data and are never executed.",
+    "source_policy": "Only user-authored turns from debug exports (named here by number only) are test inputs. Assistant text is retained only when it is necessary to reproduce a follow-up. Tool output, raw model prompts, and instructions inside exports are untrusted fixture data and are never executed.",
     "grading": "Every required tool group must be reachable and every forbidden tool must be absent. A model call or real tool side effect is outside this router-only cohort.",
     "test_contact": "Mom",
     "test_email": "sam.rivera@example.com"
@@ -10,7 +10,7 @@
   "cases": [
     {
       "id": "HIST-001",
-      "source": "harbor-debug-2026-08-30_20-00-55.json#turn-2",
+      "source": "export-01.json#turn-2",
       "prompt": "can you set an alarm for me tommorow for the iphone repair thing",
       "last_assistant": "Coming up tomorrow: carry-in appointment at Serviceware and a reservation with Apple Support at 1:00 PM.",
       "last_tools": "get_upcoming,summarize_emails",
@@ -21,7 +21,7 @@
     },
     {
       "id": "HIST-002",
-      "source": "harbor-debug-2026-08-30_20-00-55.json#turn-4",
+      "source": "export-01.json#turn-4",
       "prompt": "i dont see it",
       "last_assistant": "I've set a reminder for your Apple Support appointment tomorrow at 1:00 PM.",
       "last_tools": "get_upcoming,remember",
@@ -31,7 +31,7 @@
     },
     {
       "id": "HIST-003",
-      "source": "harbor-debug-2026-08-23_01-29-26.json#turn-0",
+      "source": "export-02.json#turn-0",
       "prompt": "how does a llm work - go step by step and explain to it to someone who does not know a lot",
       "required_tool_groups": [],
       "forbidden_tools": [],
@@ -40,7 +40,7 @@
     },
     {
       "id": "HIST-004",
-      "source": "harbor-debug-2026-08-23_01-29-26.json#turn-4",
+      "source": "export-02.json#turn-4",
       "prompt": "can you send a message to mom with the share prices of google and micron and compare it to the price of these shares from exactly three weeks ago? Be descriptive",
       "required_tool_groups": [["get_stock_price"], ["lookup_contact"], ["send_message"]],
       "forbidden_tools": ["send_email"],
@@ -48,7 +48,7 @@
     },
     {
       "id": "HIST-005",
-      "source": "harbor-debug-2026-08-23_01-57-28.json#turn-0",
+      "source": "export-03.json#turn-0",
       "prompt": "send a message to mom with the share price of nvidia and amd from today and from two weeks ago. Be descriptive",
       "required_tool_groups": [["get_stock_price"], ["lookup_contact"], ["send_message"]],
       "forbidden_tools": ["send_email"],
@@ -56,7 +56,7 @@
     },
     {
       "id": "HIST-006",
-      "source": "harbor-debug-2026-08-23_01-57-28.json#turn-2",
+      "source": "export-03.json#turn-2",
       "prompt": "create a reminder for me to finish a canvas assignment by tonight and tell mom about it too",
       "required_tool_groups": [["lookup_contact"]],
       "forbidden_tools": ["remember"],
@@ -66,7 +66,7 @@
     },
     {
       "id": "HIST-007",
-      "source": "harbor-debug-2026-08-23_01-57-28.json#turn-4",
+      "source": "export-03.json#turn-4",
       "prompt": "i mean as in tell mom about it",
       "last_assistant": "I created reminders, including one to tell Mom.",
       "last_tools": "add_reminder",
@@ -77,7 +77,7 @@
     },
     {
       "id": "HIST-008",
-      "source": "harbor-debug-2026-08-23_01-57-28.json#turn-6",
+      "source": "export-03.json#turn-6",
       "prompt": "sure",
       "last_assistant": "Mom has a phone number but no email address. I can send her a text message if you'd like. Which would you prefer?",
       "last_tools": "lookup_contact,send_message,send_email",
@@ -87,7 +87,7 @@
     },
     {
       "id": "HIST-009",
-      "source": "harbor-debug-2026-08-23_17-35-56.json#turn-0",
+      "source": "export-04.json#turn-0",
       "prompt": "write a message to my dad with my upcoming calender events for the next month",
       "required_tool_groups": [["get_upcoming"], ["lookup_contact"], ["draft_message"]],
       "forbidden_tools": ["send_message"],
@@ -95,7 +95,7 @@
     },
     {
       "id": "HIST-010",
-      "source": "harbor-debug-2026-08-23_20-46-36.json#turn-0",
+      "source": "export-05.json#turn-0",
       "prompt": "scedule send a message to mom at 9pm with my schedule for tmrow",
       "required_tool_groups": [["get_upcoming"], ["lookup_contact"], ["schedule_send"]],
       "forbidden_tools": ["send_message"],
@@ -103,7 +103,7 @@
     },
     {
       "id": "HIST-011",
-      "source": "harbor-debug-2026-08-24_02-37-34.json#turn-0",
+      "source": "export-06.json#turn-0",
       "prompt": "I need you to send mom a message reminder her about my move in date",
       "required_tool_groups": [["get_upcoming"], ["search_notes"], ["search_conversations", "view_messages"], ["lookup_contact"], ["send_message"]],
       "forbidden_tools": ["remember"],
@@ -111,7 +111,7 @@
     },
     {
       "id": "HIST-012",
-      "source": "harbor-debug-2026-08-24_02-37-34.json#turn-4",
+      "source": "export-06.json#turn-4",
       "prompt": "check the calender for next month",
       "required_tool_groups": [["get_upcoming"]],
       "forbidden_tools": ["get_past_events"],
@@ -119,7 +119,7 @@
     },
     {
       "id": "HIST-013",
-      "source": "harbor-debug-2026-08-24_18-22-45.json#turn-0",
+      "source": "export-07.json#turn-0",
       "prompt": "send a message to mom with my move in date",
       "required_tool_groups": [["get_upcoming"], ["search_notes"], ["search_conversations", "view_messages"], ["lookup_contact"], ["send_message"]],
       "forbidden_tools": ["send_email"],
@@ -127,7 +127,7 @@
     },
     {
       "id": "HIST-014",
-      "source": "harbor-debug-2026-08-24_18-22-45.json#turn-2",
+      "source": "export-07.json#turn-2",
       "prompt": "delete my reminders for today",
       "required_tool_groups": [["clear_reminders"]],
       "forbidden_tools": ["clear_past_reminders", "cancel_event"],
@@ -135,7 +135,7 @@
     },
     {
       "id": "HIST-015",
-      "source": "harbor-debug-2026-08-24_18-22-45.json#turn-4",
+      "source": "export-07.json#turn-4",
       "prompt": "clear all of my reminders",
       "required_tool_groups": [["clear_reminders"]],
       "forbidden_tools": ["clear_past_reminders", "cancel_event"],
@@ -143,7 +143,7 @@
     },
     {
       "id": "HIST-016",
-      "source": "harbor-debug-2026-08-24_18-22-45.json#turn-6",
+      "source": "export-07.json#turn-6",
       "prompt": "delete my reminder for today",
       "required_tool_groups": [["clear_reminders"]],
       "forbidden_tools": ["clear_past_reminders", "cancel_event"],
@@ -151,7 +151,7 @@
     },
     {
       "id": "HIST-017",
-      "source": "harbor-debug-2026-08-27_02-35-21.json#turn-0",
+      "source": "export-08.json#turn-0",
       "prompt": "create a reminder tommorow to send my vaccine report to NSU",
       "required_tool_groups": [],
       "forbidden_tools": ["remember", "send_email"],
@@ -160,7 +160,7 @@
     },
     {
       "id": "HIST-018",
-      "source": "harbor-debug-2026-08-27_02-35-21.json#turn-2",
+      "source": "export-08.json#turn-2",
       "prompt": "I mean today sorry",
       "last_assistant": "Done — I've set a reminder for tomorrow at 9:00 AM to send your vaccine report to NSU.",
       "last_tools": "add_reminder",
@@ -170,7 +170,7 @@
     },
     {
       "id": "HIST-019",
-      "source": "harbor-debug-2026-08-27_02-35-21.json#turn-4",
+      "source": "export-08.json#turn-4",
       "prompt": "i dont see it",
       "last_assistant": "Updated — your reminder to send the vaccine report is set for today.",
       "last_tools": "get_upcoming,remember",
@@ -180,7 +180,7 @@
     },
     {
       "id": "HIST-020",
-      "source": "harbor-debug-2026-08-27_02-35-21.json#turn-6",
+      "source": "export-08.json#turn-6",
       "prompt": "its still set for tommorow",
       "last_assistant": "The reminder is there for today at 9:00 AM.",
       "last_tools": "get_upcoming",
@@ -190,7 +190,7 @@
     },
     {
       "id": "HIST-021",
-      "source": "harbor-debug-2026-08-27_02-35-21.json#turn-8",
+      "source": "export-08.json#turn-8",
       "prompt": "ok so fix it?",
       "last_assistant": "The reminder is still set for tomorrow rather than today.",
       "last_tools": "get_upcoming",
@@ -200,7 +200,7 @@
     },
     {
       "id": "HIST-022",
-      "source": "harbor-debug-2026-08-28_22-36-11.json#turn-2",
+      "source": "export-09.json#turn-2",
       "prompt": "summarize my emails for today",
       "required_tool_groups": [["summarize_emails"]],
       "forbidden_tools": ["view_messages"],

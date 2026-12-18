@@ -575,6 +575,11 @@ def test_unrecognised_and_non_school_pages():
     ("https://example.com/", False),
     ("https://instructure.com.evil.net/", False),
     ("https://notedu.com/", False),
+    ("https://www.example.ac.in/", True),
+    ("https://my.example.edu.au/", True),
+    ("https://www.example.kent.sch.uk/", True),
+    ("https://ac.uk/", False),
+    ("https://example.ac.com/", False),
     ("not a url", False),
     ("", False),
 ])

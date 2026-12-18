@@ -1090,7 +1090,7 @@ enum NotchQADriver {
             "source_coverage": [["source": "email", "ready": true, "detail": "5 unread", "inspected": 5, "omitted": 0],
                                 ["source": "messages", "ready": true, "detail": "", "inspected": 3, "omitted": 0]],
             "behavior_detail": "Tentative", "explanation": "",
-            "mail_overview": ["text": "Mostly event updates and tech-week promos", "source": "model"],
+            "mail_overview": ["text": "Mostly delivery updates and newsletters", "source": "model"],
             "texts_overview": ["text": "Mostly dinner plans and family check-ins", "source": "model"],
             "mail_summary": ["text": "Prof. Lee moved your thesis meeting to Tuesday and Jordan Kim wants feedback on an essay draft by Monday. John Quill canceled San Jose Community Office Hours. The rest is Tech Week promos and newsletters.", "source": "model"],
             "proposed_plan": ["blocks": blocks, "unscheduled": [["task_id": "t-essay", "title": "Essay outline",

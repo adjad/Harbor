@@ -77,7 +77,7 @@ def decoded(message: dict, name: str) -> str:
 
 def reply_subject(subject: str) -> str:
     subject = _one_line(subject)
-    return subject if re.match(r"re\s*:", subject, re.I) else f"Re: {subject}".strip()
+    return subject if re.match(r"(?:re|aw|sv|vs|antw|res|rif|odp)\s*:", subject, re.I) else f"Re: {subject}".strip()
 
 
 def forward_subject(subject: str) -> str:

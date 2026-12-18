@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from service.hostplatform import say
+from service.public_mail import is_public_mail
 from service.tools.registry import register
 
 _UA = "Harbor/1.0 (local macOS assistant; personal use)"
@@ -112,19 +113,11 @@ def _where_inference_runs() -> str:
     return f"Inference runs on {where}: no question or data is sent to a cloud model."
 
 
-# Personal mail providers: an address anywhere else is a work or school one
-# (for a Google account, a Google Workspace domain).
-_PERSONAL_MAIL = frozenset({
-    "gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "outlook.com", "hotmail.com",
-    "live.com", "msn.com", "yahoo.com", "ymail.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
-    "gmx.com", "gmx.net", "mail.com", "zoho.com", "fastmail.com", "hey.com", "yandex.com",
-    "hotmail.co.uk", "yahoo.co.uk", "outlook.co.uk", "att.net", "verizon.net", "sbcglobal.net",
-    "cox.net", "comcast.net"})
-
-
+# An address at no personal mail provider is a work or school one (for a Google account, a
+# Google Workspace domain).
 def _is_work_address(email: str) -> bool:
     domain = email.rpartition("@")[2].strip().lower()
-    return bool(domain) and domain not in _PERSONAL_MAIL
+    return bool(domain) and not is_public_mail(domain)
 
 
 def _accounts_report() -> str:

@@ -75,14 +75,8 @@ def clock(minute: int, h24: bool) -> str:
 
 def local_zone() -> str:
     """This computer's time zone name, "" when it can't be told."""
-    name = os.environ.get("TZ", "").lstrip(":")
-    if not name:
-        name = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
-    try:
-        ZoneInfo(name)
-    except (ValueError, OSError, LookupError):
-        return ""
-    return name
+    from harbor_shell.logic.zone import system_zone
+    return system_zone()
 
 
 def step(minute: int, way: int, low: int, high: int, other: int) -> int | None:

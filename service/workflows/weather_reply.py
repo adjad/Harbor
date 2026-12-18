@@ -20,9 +20,10 @@ _HEADER = re.compile(
 _NOW = re.compile(r"^\s*now:\s*(?P<body>.+)$")
 _DAY = re.compile(r"^\s*forecast \((?P<date>\d{4}-\d{2}-\d{2})\):\s*(?P<body>.+)$")
 _ASSUMED = re.compile(r"assumed (?P<place>[^;]+?) — say so if you meant a different one")
-_TEMP = re.compile(r"(?P<f>-?\d+(?:\.\d+)?)°F(?: \((?P<c>-?\d+(?:\.\d+)?)°C\))?")
-_FEELS = re.compile(r"feels like (-?\d+(?:\.\d+)?)°F")
-_HIGH_LOW = re.compile(r"high (-?\d+(?:\.\d+)?)°F / low (-?\d+(?:\.\d+)?)°F")
+# The report leads with the person's own unit (service/region.py) and gives the other in brackets.
+_TEMP = re.compile(r"(?P<own>-?\d+(?:\.\d+)?)(?P<unit>°[FC])(?: \((?P<other>-?\d+(?:\.\d+)?)(?P<other_unit>°[FC])\))?")
+_FEELS = re.compile(r"feels like (-?\d+(?:\.\d+)?)°[FC]")
+_HIGH_LOW = re.compile(r"high (-?\d+(?:\.\d+)?)(?P<unit>°[FC]) / low (-?\d+(?:\.\d+)?)°[FC]")
 _RAIN = re.compile(r"(\d+(?:\.\d+)?)% chance of rain")
 
 # A day after today only mentions rain when it is worth planning around.
@@ -31,6 +32,10 @@ _RAIN_WORTH_SAYING = 20
 # One-line optional sections, labelled as get_weather's _WEATHER_EXTRAS does.
 _EXTRA = re.compile(
     r"^  (?P<label>severe-weather alerts|air quality|rain, next hours): (?P<text>\S.*)$")
+
+# The credit the place lookup's licence asks for (web_extras.OPEN_METEO_PLACE_ATTRIBUTION):
+# the report's own line, so it must not read as something the sentences left out.
+_CREDIT = re.compile(r"^  Place lookup by \S.*$")
 
 
 def _place(resolved: str) -> str:
@@ -73,7 +78,8 @@ def _now_parts(body: str) -> dict | None:
     temp = _TEMP.search(body)
     if not temp:
         return None
-    out = {"f": _num(temp["f"]), "c": _num(temp["c"]) if temp["c"] else ""}
+    out = {"own": _num(temp["own"]), "unit": temp["unit"],
+           "other": f" ({_num(temp['other'])}{temp['other_unit']})" if temp["other"] else ""}
     # "61°F (16°C), Sunny, feels like 56°F, humidity 68%, wind 10 mph"
     rest = body[temp.end():].lstrip(", ")
     first = rest.split(",")[0].strip()
@@ -93,7 +99,7 @@ def _day_parts(body: str) -> dict | None:
     if not desc or _RAIN.search(desc) or "chance of rain" in desc:
         desc = ""
     rain = _RAIN.search(body)
-    return {"high": _num(hl[1]), "low": _num(hl[2]), "desc": desc.lower(),
+    return {"high": _num(hl[1]), "low": _num(hl[3]), "unit": hl["unit"], "desc": desc.lower(),
             "rain": float(rain[1]) if rain else None}
 
 
@@ -116,6 +122,7 @@ def format_weather_reply(raw) -> str | None:
     now = None
     days: list[tuple[date, dict]] = []
     extras: list[str] = []
+    credit = ""
     first_raw: date | None = None
     seen_raw = False
     for line in lines[1:]:
@@ -131,6 +138,8 @@ def format_weather_reply(raw) -> str | None:
                 first_raw, seen_raw = day, True
             if parts := _day_parts(m["body"]):
                 days.append((day, parts))
+        elif _CREDIT.match(line):
+            credit = line.strip()
         elif (m := _EXTRA.match(line)) and not m["text"].rstrip().endswith(":"):
             # An optional section the tool appends (alerts, air quality, rain
             # next hours) that fits on one line is already plain text.
@@ -146,10 +155,10 @@ def format_weather_reply(raw) -> str | None:
 
     sentences: list[str] = []
     if now:
-        temp = f"{now['f']}°F" + (f" ({now['c']}°C)" if now["c"] else "")
+        temp = f"{now['own']}{now['unit']}{now['other']}"
         cond = f" and {now['desc']}" if now["desc"] else ""
-        feels = (f" — feels like {now['feels']}°F"
-                 if now["feels"] and now["feels"] != now["f"] else "")
+        feels = (f" — feels like {now['feels']}{now['unit']}"
+                 if now["feels"] and now["feels"] != now["own"] else "")
         sentences.append(f"It's {temp}{cond} in {place} right now{feels}.")
 
     # Without a requested range the report carries three days; two is plenty.
@@ -159,14 +168,14 @@ def format_weather_reply(raw) -> str | None:
         label = labels[index]
         rain = _rain_text(info["rain"])
         if now and index == 0 and label == "Today":
-            bits = [f"high {info['high']}°F", f"low {info['low']}°F"]
+            bits = [f"high {info['high']}{info['unit']}", f"low {info['low']}{info['unit']}"]
             if rain:
                 bits.append(rain)
             sentences.append(f"{label}: {', '.join(bits)}.")
             continue
         lead = f"{label} in {place}" if not sentences else label
         bits = ([info["desc"]] if info["desc"] else [])
-        bits.append(f"{info['high']}°F / {info['low']}°F")
+        bits.append(f"{info['high']}{info['unit']} / {info['low']}{info['unit']}")
         if rain and (index == 0 or (info["rain"] or 0) >= _RAIN_WORTH_SAYING):
             bits.append(rain)
         sentences.append(f"{lead}: {', '.join(bits)}.")
@@ -176,4 +185,6 @@ def format_weather_reply(raw) -> str | None:
         reply += f" (I assumed {assumed['place']} — say so if you meant a different one.)"
     if extras:
         reply += "\n\n" + "\n".join(extras)
+    if credit:
+        reply += "\n\n" + credit
     return reply

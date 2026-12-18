@@ -345,7 +345,7 @@ def test_agent_weather_turn_final_text_is_the_sentence_form(endpoint, monkeypatc
                             "feels like 56°F. Today: high 62°F, low 57°F, 5% chance of rain. "
                             "Tomorrow: partly cloudy, 61°F / 55°F.")
     assert "Weather for" not in final and "forecast (" not in final
-    assert "I assumed San Francisco, California" in final
+    assert "I assumed" not in final        # the place list could not be read, so nothing was chosen
     raw = next(e["result"] for e in events if e["type"] == "tool_result")
     assert raw.startswith("Weather for San Francisco, California")   # model/follow-ups keep the data
     assert final == final.strip()

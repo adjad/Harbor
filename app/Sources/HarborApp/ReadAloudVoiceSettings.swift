@@ -65,7 +65,8 @@ extension ReadAloudVoice {
     /// removed falls back to the automatic one, then the system voice.
     static func apply(to utterance: AVSpeechUtterance, choice: String? = savedChoice,
                       rateMultiple: Double = savedRateMultiple) {
-        if case .voice(let id) = resolve(saved: choice, among: installed()),
+        if case .voice(let id) = resolve(saved: choice, among: installed(),
+                                          language: language(of: utterance.speechString)),
            let voice = AVSpeechSynthesisVoice(identifier: id) {
             utterance.voice = voice
         }

@@ -479,7 +479,7 @@ def test_unbooked_hours_require_complete_current_calendar_coverage(
     assert gap["value"] == expected_gap
     assert metrics["scheduled_meeting_hours"]["value"] == busy_hours
     line = next(line for line in report["summary"].splitlines()
-                if "Unbooked weekday hours" in line)
+                if "Unbooked hours on working days" in line)
     if expected_gap is None:
         assert gap["value_reason"] == "incomplete_calendar_coverage"
         assert "unknown" in line and "coverage" in line
