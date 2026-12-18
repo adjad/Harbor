@@ -115,7 +115,8 @@ the backend asked for; `service/screen/risk.py` and
   Desktop, UTM, Parallels Desktop, VMware Fusion, VirtualBox);
 - launchers and system tools that run, open or change anything on the Mac (Raycast,
   Alfred, LaunchBar, Activity Monitor, Disk Utility, Migration Assistant, Boot Camp
-  Assistant, Directory Utility, Console);
+  Assistant, Directory Utility, Console, Installer) and the firewalls Little Snitch
+  and LuLu;
 - `open` with a path, a file name ending in `.app` that names a never-list app, or a
   link: apps are opened by name only;
 - `open` or a menu item whose name holds a hidden character (control, zero-width or
@@ -172,12 +173,42 @@ line and does not ask, except in chat apps.
 **A card on the model path** (once the model has read a window, whose text may be
 written by anyone):
 
+- pressing anything your request does not point at ("Press "Activate plan" in Shop";
+  "Your request did not name this control."). A press runs without a card only when
+  its control plainly views or moves around (a tab, a pop-up or menu button, a scroll
+  bar, a list row or cell that selects, a radio one of whose words you named), or
+  every meaningful word of its label is covered: said in the task and in your own
+  message (plurals, -ed and -ing folded; "larger" says "Large"), one of a short list
+  of view and navigation words (Back, Next, Close, Cancel, Search, Show, Zoom, Page,
+  Inbox, Bold, Copy and others; Done, OK and Save too outside web browsers), or only
+  digits or an arrow. A few word groups count as the same word: export and save; add,
+  new, create, start, make; new, compose, write; email, message, mail; skip and next;
+  back and previous; find and search; close, dismiss and later; decline and reject.
+  "Open" is covered by open, show or view. A label led by show, hide, view, sort,
+  filter, expand, collapse or zoom only changes the view. "Not Now", "Maybe Later"
+  and "No Thanks" are covered by close, dismiss, decline or skip. A link with five or
+  more meaningful words is a content title (an article) and keeps the word lists
+  only. Money words (pay, purchase, subscribe, renew, premium, upgrade, checkout,
+  order, book, reserve, donate, fund, wire, transfer, withdraw, deposit, invest,
+  trade, bid, hire, rent, lease, loan, borrow, trial, membership, join, enrol, sign
+  up, apply, claim, redeem, activate, unlock, top up, cash out, tip, gift, send,
+  billing and their forms) must always be said, on long links too. The same holds
+  for Space or Return on a focused control, the last item of a menu path, and boxes,
+  radios and switches. Words such as add, new, create, open, start, go, get, try,
+  yes, agree, apply, finish, confirm, submit, continue, proceed, enable, allow,
+  accept, clear, reset, remove, save (in a browser), done and OK are never covered by
+  the list: they must be said. On the direct path ("click Export") the same test runs
+  against your own message when the task's control is not named there. A card for a
+  control repeated on every row names its row ("Press "Delete" for "Mum" in Mail");
+- in Finder, cmd+Down and a menu item "Open" or under "Open With", which open the
+  selected file (it can be a script);
 - typing text that is not taken from your request, in any app (the card shows the
   text and the field). "Your request" means both the task Harbor's main model wrote
   and your own message for the turn: text typed, and apps opened, without a card
   must be in both;
-- typing into a multi-line text area that already holds text, because the whole
-  text would be replaced ("Replace the text in "Note body" in Notes");
+- typing into a multi-line text area that already holds text, or whose text the app
+  could not read, because the whole text would be replaced ("Replace the text in
+  "Note body" in Notes"); Delete, Backspace and Forward Delete there too;
 - a price anywhere in a control's name ("Rent $3.99", "$4.99/month"); plain numbers,
   dates, times, pages and percentages are not prices;
 - Return in a browser field whose text is not from your request; Return with a
@@ -189,9 +220,10 @@ written by anyone):
   and cmd+grave;
 - every other key combo except a short list kept as data in `risk.py`: Escape, Tab,
   arrows (also with Shift, Option or Command), Page Up/Down, Home, End, Space, and
-  cmd+A, C, F, G, shift+G, Z, shift+Z, S, N, T, L, R, B, I, U, =, -, comma, [, ]
+  cmd+C, F, G, shift+G, Z, shift+Z, S, N, T, L, R, B, I, U, =, -, comma, [, ]
   and 0 to 9. (cmd+O is not on it: in Finder it opens the selected file, which can
-  be a script.) Delete and Forward Delete run only with a text element focused. An
+  be a script; cmd+A is not either: with Delete after it, it empties a document.)
+  Delete and Forward Delete run only with a text element focused. An
   app's own shortcuts can delete, send or move things, and Harbor can't know them;
 - pressing a button with no name, or one whose name mixes Latin letters with
   Cyrillic or Greek ones in a word (a look-alike).
@@ -216,7 +248,9 @@ the Harbor app's per-launch key, only a request holding it counts as this Mac. T
 gateway also marks the turns it forwards; the phone cannot set or clear that mark.
 
 The cards name the task as "The task: …", because the task is written by Harbor's
-main model, not quoted from you.
+main model, not quoted from you. A question app control asks you back is replaced by
+a plain "Which one do you mean?" when it holds a web or mail address or a number of
+more than four digits, so window text can't be passed through it.
 
 App control's own model calls read other apps' windows, so they are never written to
 "Learn from my use".

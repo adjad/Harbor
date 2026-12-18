@@ -743,15 +743,15 @@ def test_finding_10c_turning_the_switch_off_stops_the_task(switched_on):
     from service.screen.testing import FakeDriver, ScriptedCompleter
     settings.save(enabled=True)
     world = {"app": "Notes", "bundle_id": "com.apple.Notes",
-             "nodes": [{"id": 1, "role": "checkbox", "label": "A", "can_press": True, "checked": "off"},
-                       {"id": 2, "role": "checkbox", "label": "B", "can_press": True, "checked": "off"}]}
+             "nodes": [{"id": 1, "role": "checkbox", "label": "Milk", "can_press": True, "checked": "off"},
+                       {"id": 2, "role": "checkbox", "label": "Eggs", "can_press": True, "checked": "off"}]}
 
     def then_off(messages):
         settings.save(enabled=False)                # the person flips the switch while the model thinks
         return "press 2\ndone"
     fake = FakeDriver(world)
-    outcome = run(run_task("tick A and then B", driver=fake, complete=ScriptedCompleter(["press 1", then_off]),
-                           gate=host.TurnGate(turn.Turn(), request="tick A and then B"), limits=LIMITS_SMALL,
+    outcome = run(run_task("tick Milk and then Eggs", driver=fake, complete=ScriptedCompleter(["press 1", then_off]),
+                           gate=host.TurnGate(turn.Turn(), request="tick Milk and then Eggs"), limits=LIMITS_SMALL,
                            task_id="t1"))
     assert outcome.status == "stopped" and fake.acts == [Action(kind="press", id=1)]
 
@@ -885,7 +885,7 @@ def test_s4_a_step_that_ran_is_recorded_as_ok_when_its_new_window_is_refused(aud
     ask, asked = asker(True, False)                       # Notes yes, Preview no
     fake = FakeDriver(_s4_world())
     complete = ScriptedCompleter(["press 1", "press 2\ndone"])
-    request = "tidy this up" if model_path else "click Open in Preview"
+    request = "show this in Preview" if model_path else "click Open in Preview"
     outcome = run(run_task(request, driver=host.FirstUseDriver(fake, ask=ask), complete=complete,
                            gate=RecordingGate([]), limits=LIMITS_SMALL, task_id="t1"))
     assert fake.acts == [Action(kind="press", id=1)]
@@ -902,7 +902,7 @@ def test_s4_a_never_list_window_after_a_step_is_refused_on_the_next_read():
     ask, asked = asker(True)
     fake = FakeDriver(_s4_world(app="Terminal", bundle=TERMINAL))
     complete = ScriptedCompleter(["press 1", "press 2\ndone"])
-    outcome = run(run_task("tidy this up", driver=host.FirstUseDriver(fake, ask=ask), complete=complete,
+    outcome = run(run_task("show this in Preview", driver=host.FirstUseDriver(fake, ask=ask), complete=complete,
                            gate=RecordingGate([]), limits=LIMITS_SMALL, task_id="t1"))
     assert [s.outcome for s in outcome.steps] == ["ok"] and outcome.status == "failed"
     assert asked == [NOTES] and len(complete.calls) == 1

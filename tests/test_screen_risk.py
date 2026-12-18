@@ -409,7 +409,9 @@ def test_return_in_a_chat_app_asks_when_the_app_reports_no_focus():
     # A focused button that sends nothing is still just a press.
     focused = make_snapshot("Slack", [field(1, "Message Ravi"), make_node(2, "button", "Emoji", can_press=True,
                                                                          focused=True)], focus_id=2)
-    assert risk.judge(Action("key", combo="return"), focused, request="x", read_untrusted=True).risk == "allow"
+    # (round 4: the request must point at it on the model path)
+    assert risk.judge(Action("key", combo="return"), focused, request="pick an emoji",
+                      read_untrusted=True).risk == "allow"
 
 
 # ---------------------------------------------------------------------------
@@ -648,8 +650,9 @@ def test_n2b_menu_parts_are_judged_in_a_canonical_form(path):
 def test_n2c_a_word_mixing_latin_with_cyrillic_or_greek_is_unnamed(label):
     v = untrusted(P(1), labelled(label, app="Mail"))
     assert v.risk == "confirm" and "alphabets" in v.reason
-    assert untrusted(P(1), labelled("Отправить", app="Mail")).risk == "allow"     # all Cyrillic
-    assert untrusted(P(1), labelled("Αρχείο Archive", app="Mail")).risk == "allow"  # separate words
+    assert untrusted(P(1), labelled("Отправить", app="Mail"), request="press Отправить").risk == "allow"
+    assert untrusted(P(1), labelled("Αρχείο Archive", app="Mail"),
+                     request="press Αρχείο Archive").risk == "allow"  # separate words
 
 
 @pytest.mark.parametrize("combo", ["delete", "forwarddelete", "cmd+shift+j", "ctrl+cmd+a", "cmd+w", "cmd+p",
@@ -667,7 +670,7 @@ def test_n4_the_card_names_the_keys():
 
 ALLOWED_KEYS = ["escape", "tab", "shift+tab", "up", "down", "left", "right", "shift+up", "alt+left",
                 "cmd+down", "cmd+shift+right", "shift+alt+left", "pageup", "pagedown", "home", "end",
-                "cmd+a", "cmd+c", "cmd+f", "cmd+g", "cmd+shift+g", "cmd+z", "cmd+shift+z", "cmd+s", "cmd+n",
+                "cmd+c", "cmd+f", "cmd+g", "cmd+shift+g", "cmd+z", "cmd+shift+z", "cmd+s", "cmd+n",
                 "cmd+t", "cmd+l", "cmd+r", "cmd+b", "cmd+i", "cmd+u", "cmd+equal", "cmd+minus", "cmd+0",
                 "cmd+1", "cmd+5", "cmd+9", "cmd+comma", "cmd+leftbracket", "cmd+rightbracket"]
 
@@ -685,7 +688,8 @@ def test_n4_the_allowlist_is_data_and_matches_the_list():
 
 @pytest.mark.parametrize("combo", ["delete", "forwarddelete"])
 def test_n4_delete_runs_only_in_a_text_element(combo):
-    for node in (field(1, "Subject", value="Hi", focused=True), textarea(1, "Body", value="x", focused=True),
+    # (round 4: a multi-line text area that holds text asks, see test_round4_note1_*)
+    for node in (field(1, "Subject", value="Hi", focused=True), textarea(1, "Body", focused=True),
                  search(1, "Search", value="x", focused=True)):
         assert untrusted(K(combo), make_snapshot("Mail", [node], bundle_id="com.apple.mail")).risk == "allow"
     assert untrusted(K(combo), make_snapshot("Mail", [textarea(1, "Body")])).risk == "confirm"   # focus unknown
@@ -767,7 +771,8 @@ def test_s5b_more_words_ask(label):
                                   checkbox(1, "Book the dentist"), checkbox(1, "Reserve tickets"),
                                   button(1, "Address Book"), button(1, "Cancel")])
 def test_s5b_everyday_collisions_do_not_ask(node):
-    assert untrusted(P(1), make_snapshot("Finder", [node])).risk == "allow", node.label
+    # pointed at by the request (round 4), the word list alone raises no card
+    assert untrusted(P(1), make_snapshot("Finder", [node]), request=f"press {node.label}").risk == "allow", node.label
 
 
 @pytest.mark.parametrize("node", [button(1, "Call Mum"), button(1, "Order now"), make_node(1, "link", "Order Pizza",
@@ -797,13 +802,14 @@ def test_s5d_numbers_that_are_not_prices_run(label):
 
 @pytest.mark.parametrize("label", ["Reply", "Reply All", "Forward", "Redirect"])
 def test_over_carding_reply_and_forward_open_a_draft(label):
-    assert untrusted(P(1), labelled(label, app="Mail", bundle_id="com.apple.mail")).risk == "allow"
+    assert untrusted(P(1), labelled(label, app="Mail", bundle_id="com.apple.mail"),
+                     request=f"{label} to Dana").risk == "allow"
 
 
 @pytest.mark.parametrize("path", [("File", "Print…"), ("File", "Share..."), ("File", "Export…"),
                                   ("Edit", "Find", "Find and Replace…"), ("File", "Save…"), ("File", "Import…")])
 def test_over_carding_a_menu_item_that_opens_a_dialog(path):
-    assert untrusted(M(*path), labelled("OK")).risk == "allow"
+    assert untrusted(M(*path), labelled("OK"), request=f"choose {path[-1]}").risk == "allow"
 
 
 @pytest.mark.parametrize("path", [("Edit", "Delete…"), ("History", "Clear History…"), ("Mail", "Quit Mail…"),
@@ -882,16 +888,19 @@ EVERYDAY_LABELS = ["Back", "Next", "Search", "Sort by price", "Order by date", "
 
 @pytest.mark.parametrize("label", EVERYDAY_LABELS)
 def test_b1_everyday_labels_stay_card_free(label):
-    assert untrusted(P(1), labelled(label, app="Shop", bundle_id="com.example.shop")).risk == "allow", label
+    # the word and price lists raise no card when the request points at the control (round 4)
+    assert untrusted(P(1), labelled(label, app="Shop", bundle_id="com.example.shop"),
+                     request=f"click {label}").risk == "allow", label
     assert j(P(1), labelled(label, app="Shop", bundle_id="com.example.shop")).risk == "allow", label
 
 
 def test_b1_everyday_rows_and_menu_items_stay_card_free():
     row = make_snapshot("Weather", [make_node(1, "row", "Trade winds", can_press=True)])
     assert untrusted(P(1), row).risk == "allow"
-    assert untrusted(M("Edit", "Lines", "Join Lines"), labelled("OK", app="TextEdit")).risk == "allow"
+    assert untrusted(M("Edit", "Lines", "Join Lines"), labelled("OK", app="TextEdit"),
+                     request="join these lines").risk == "allow"
     post = make_snapshot("Town", [make_node(1, "link", "Post office hours", can_press=True)])
-    assert untrusted(P(1), post).risk == "allow"
+    assert untrusted(P(1), post, request="open the post office hours").risk == "allow"
 
 
 @pytest.mark.parametrize("label", ["Pay $4,000 now", "Delete", "Delete me later", "Send invoice", "Buy",
@@ -1001,3 +1010,202 @@ def test_note6_every_swift_floor_entry_is_in_the_python_list():
     assert set(SWIFT_FLOOR_PREFIXES) <= prefixes
     for prefix in SWIFT_FLOOR_PREFIXES:
         assert risk.app_blocked("Renamed", prefix + "x"), prefix
+
+
+# ---------------------------------------------------------------------------
+# Fourth audit: pointed at, or plainly view-and-navigation, else ask (each failed on 6f11ed45)
+# ---------------------------------------------------------------------------
+
+PAGE = "summarize this page"
+SHOP = "com.example.shop"
+AUDITOR4 = ["Complete payment", "Make a payment", "Make payment", "Renew subscription", "Renew now",
+            "Start subscription", "Add funds", "Top up", "Cash out", "Wire funds", "Request ride", "Hire now",
+            "Complete booking", "Get Premium", "Try Premium free for 7 days", "Activate plan", "Go Pro", "Rs. 499"]
+MUST_ASK4 = ["Get started", "Proceed", "I agree", "Finish setup", "Unlock", "Claim reward", "Enrol", "Apply now",
+             "Accept invitation", "Yes", "Create account", "Add to cart", "Activate", "Enable", "Turn on",
+             "Allow access", "Start", "Try it", "Open in app", "Edit profile", "Reset password", "Verify",
+             "Link account", "Connect", "Register", "Join now", "Upgrade plan", "Payment methods", "Billing",
+             "Continue to checkout", "Log in", "Download", "Next step", "Save changes", "Keep subscription",
+             "Gift a friend", "Borrow", "Lease", "Sign up", "Membership", "Redeem code", "Use this card"]
+
+
+def _shop(node):
+    return make_snapshot("Shop", [node], bundle_id=SHOP)
+
+
+@pytest.mark.parametrize("label", AUDITOR4)
+def test_b1_round4_the_auditors_labels_ask_everywhere_a_control_is_activated(label):
+    for role in ("button", "link"):
+        node = make_node(1, role, label, can_press=True)
+        assert untrusted(P(1), _shop(node), request=PAGE).risk == "confirm", (role, label)
+        focused = make_snapshot("Shop", [make_node(1, role, label, can_press=True, focused=True)], bundle_id=SHOP)
+        assert untrusted(K("space"), focused, request=PAGE).risk == "confirm", (role, label)
+    assert untrusted(M("Store", label), labelled("OK", app="Shop"), request=PAGE).risk == "confirm", label
+
+
+@pytest.mark.parametrize("label", MUST_ASK4 + ["Continue", "OK", "Done", "Save"])
+def test_b1_round4_commit_buttons_with_no_money_word_ask(label):
+    browser = make_snapshot("Safari", [button(1, label)], bundle_id="com.apple.Safari")
+    v = untrusted(P(1), browser, request=PAGE)
+    assert v.risk == "confirm", label
+    assert v.title.startswith(f'Press "{label}"')
+
+
+POINTED = [
+    # (label, role, request, app, bundle)
+    ("Next", "button", "skip this song", "Music", "com.apple.Music"),
+    ("New Reminder", "button", "add a reminder called Buy stamps", "Reminders", "com.apple.reminders"),
+    ("Date", "popup", "sort by date", "Finder", "com.apple.finder"),
+    ("Page 5", "link", "go to page 5", "Safari", "com.apple.Safari"),
+    ("Back", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Show Sidebar", "button", PAGE, "Notes", "com.apple.Notes"),
+    ("Export", "button", "export this page as a PNG", "Preview", "com.apple.Preview"),
+    ("Save", "button", "export this page as a PNG", "Preview", "com.apple.Preview"),
+    ("Done", "button", "fix Dana's phone number", "Contacts", "com.apple.AddressBook"),
+    ("How the river towns kept their bridges open", "link", "open the first article", "Safari", "com.apple.Safari"),
+    ("Reload", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Zoom In", "button", PAGE, "Maps", "com.apple.Maps"),
+    ("Bold", "button", "make it bold", "Pages", "com.apple.iWork.Pages"),
+    ("Close", "button", PAGE, "Notes", "com.apple.Notes"),
+    ("Cancel", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Inbox", "button", "check my mail", "Mail", "com.apple.mail"),
+    ("Today", "button", "show my day", "Calendar", "com.apple.iCal"),
+    ("Week", "tab", "show the week", "Calendar", "com.apple.iCal"),
+    ("Edit", "button", "edit the note", "Notes", "com.apple.Notes"),
+    ("Add Event", "button", "add an event at noon", "Calendar", "com.apple.iCal"),
+    ("New Folder", "button", "make a new folder", "Finder", "com.apple.finder"),
+    ("Compose", "button", "compose an email to Sam", "Mail", "com.apple.mail"),
+    ("Archive", "button", "archive this email", "Mail", "com.apple.mail"),
+    ("Flag", "button", "flag this message", "Mail", "com.apple.mail"),
+    ("Open", "button", "open the attachment", "Mail", "com.apple.mail"),
+    ("Open", "button", "show me the file", "Finder", "com.apple.finder"),
+    ("Mark as Read", "button", "mark it as read", "Mail", "com.apple.mail"),
+    ("Search", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Next Page", "link", PAGE, "Safari", "com.apple.Safari"),
+    ("Get Info", "button", "get info on this file", "Finder", "com.apple.finder"),
+    ("Rename", "button", "rename the file", "Finder", "com.apple.finder"),
+    ("Duplicate", "button", "duplicate this note", "Notes", "com.apple.Notes"),
+    ("Pin Note", "button", "pin this note", "Notes", "com.apple.Notes"),
+    ("Add to Favorites", "button", "add this to favorites", "Safari", "com.apple.Safari"),
+    ("Play", "button", PAGE, "Music", "com.apple.Music"),
+    ("Shuffle", "button", PAGE, "Music", "com.apple.Music"),
+    ("Show Prices", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("›", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("2", "link", PAGE, "Safari", "com.apple.Safari"),
+    ("Reminders", "row", PAGE, "Reminders", "com.apple.reminders"),
+    ("Skipping intro", "button", "skip the intro", "TV", "com.apple.TV"),
+    ("Order history", "button", "show my order history", "Safari", "com.apple.Safari"),
+    ("Show all comments", "checkbox", PAGE, "Safari", "com.apple.Safari"),
+    ("Dark mode", "switch", "turn on dark mode", "Notes", "com.apple.Notes"),
+]
+
+
+@pytest.mark.parametrize("label, role, asked, app, bundle", POINTED)
+def test_b1_round4_pointed_at_or_view_controls_run(label, role, asked, app, bundle):
+    snap = make_snapshot(app, [make_node(1, role, label, can_press=True)], bundle_id=bundle)
+    v = untrusted(P(1), snap, request=asked)
+    if label == "Order history":
+        assert v.risk == "confirm"           # "Order" first on a button keeps its card (note 9: left asking)
+        return
+    assert v.risk == "allow", (label, asked, v.reason)
+
+
+@pytest.mark.parametrize("path, asked", [(("View", "Show Sidebar"), PAGE), (("File", "Export as PDF…"), "export as PDF"),
+                                           (("Format", "Font", "Bold"), "make it bold"),
+                                           (("View", "Sort By", "Date"), "sort by date")])
+def test_b1_round4_a_pointed_at_menu_leaf_runs(path, asked):
+    assert untrusted(M(*path), labelled("OK", app="Notes", bundle_id="com.apple.Notes"), request=asked).risk == "allow"
+
+
+def test_b1_round4_a_menu_leaf_the_request_does_not_name_asks():
+    snap = labelled("OK", app="Notes", bundle_id="com.apple.Notes")
+    assert untrusted(M("File", "Duplicate"), snap, request=PAGE).risk == "confirm"
+    assert untrusted(M("File", "Duplicate"), snap, request="duplicate this note").risk == "allow"
+
+
+def test_b1_round4_the_persons_own_words_must_point_too():
+    from service.screen import turn
+    snap = make_snapshot("Mail", [button(1, "Archive")], bundle_id="com.apple.mail")
+    with turn.person_said("summarize my mail"):
+        assert untrusted(P(1), snap, request="archive this email").risk == "confirm"
+    with turn.person_said("archive the newsletter"):
+        assert untrusted(P(1), snap, request="archive this email").risk == "allow"
+
+
+def test_b1_round4_note5_the_direct_path_follows_the_persons_words():
+    from service.screen import turn
+    snap = make_snapshot("Shop", [button(1, "Activate plan")], bundle_id=SHOP)
+    assert j(P(1), snap, request="click Activate plan").risk == "allow"          # no person bound: as before
+    with turn.person_said("summarize my mail"):
+        assert j(P(1), snap, request="click Activate plan").risk == "confirm"
+    with turn.person_said("click Activate plan"):
+        assert j(P(1), snap, request="click Activate plan").risk == "allow"
+
+
+def test_round4_note1_select_all_and_delete_in_a_text_area_ask():
+    body = make_snapshot("Notes", [textarea(1, "Body", value="Pick up the kids at 4", focused=True)],
+                         bundle_id="com.apple.Notes")
+    assert "cmd+a" not in risk.MODEL_KEYS_ALLOWED
+    assert untrusted(K("cmd+a"), body).risk == "confirm"
+    for combo in ("delete", "backspace", "forwarddelete"):
+        assert untrusted(K(combo), body).risk == "confirm", combo
+    empty = make_snapshot("Notes", [textarea(1, "Body", focused=True)], bundle_id="com.apple.Notes")
+    line = make_snapshot("Notes", [field(1, "Title", value="Groceries", focused=True)], bundle_id="com.apple.Notes")
+    assert untrusted(K("delete"), empty).risk == "allow" and untrusted(K("delete"), line).risk == "allow"
+    assert j(K("cmd+a"), body).risk == "allow"                                   # the person's own keys
+
+
+def test_round4_note2_finder_opening_the_selection_asks():
+    finder = make_snapshot("Finder", [make_node(1, "row", "setup.command", focused=True, can_press=True)],
+                           bundle_id="com.apple.finder")
+    assert untrusted(K("cmd+down"), finder).risk == "confirm"
+    assert untrusted(K("cmd+down"), labelled("OK", app="Notes")).risk == "allow"
+    assert untrusted(M("File", "Open With", "TextEdit"), finder, request="open it with TextEdit").risk == "confirm"
+    assert untrusted(M("File", "Open"), finder, request=PAGE).risk == "confirm"
+    assert untrusted(M("File", "Open"), finder, request="open the file").risk == "confirm"
+    assert j(M("File", "Open"), finder, request="choose File > Open").risk == "allow"     # the person's own
+
+
+def test_round4_note4_a_control_repeated_on_every_row_names_its_row():
+    snap = make_snapshot("Mail", [make_node(1, "row", "Mum"), button(2, "Delete", parent=1),
+                                  make_node(3, "row", "Sam"), button(4, "Delete", parent=3)],
+                         bundle_id="com.apple.mail")
+    assert untrusted(P(2), snap).title == 'Press "Delete" for "Mum" in Mail'
+    assert j(P(4), snap).title == 'Press "Delete" for "Sam" in Mail'
+
+
+def test_round4_note8_a_text_area_whose_value_could_not_be_read_counts_as_holding_text():
+    from service.screen.contract import Node
+    raw = {"id": 3, "role": "textarea", "label": "Note body", "value_unread": True, "can_set": True,
+           "focused": True}
+    node = Node.from_wire(raw)
+    assert node.value_unread and node.value == ""
+    assert not Node.from_wire({"id": 1, "role": "textarea"}).value_unread
+    assert not Node.from_wire({**raw, "secure": True}).value_unread
+    snap = make_snapshot("Notes", [node], bundle_id="com.apple.Notes")
+    v = untrusted(Action("set", id=3, text="groceries"), snap, request="write groceries")
+    assert v.risk == "confirm" and v.title == 'Replace the text in "Note body" in Notes'
+    assert untrusted(K("delete"), snap).risk == "confirm"
+
+
+@pytest.mark.parametrize("app, bundle", [("Installer", "com.apple.installer"),
+                                         ("Little Snitch", "at.obdev.littlesnitch.agent"),
+                                         ("Little Snitch Network Monitor", "com.example.unknown"),
+                                         ("LuLu", "com.objective-see.lulu.app")])
+def test_round4_note7_installer_and_firewalls_are_never(app, bundle):
+    assert risk.blocked(labelled("OK", app=app, bundle_id=bundle)), app
+
+
+def test_round4_note7_every_swift_prefix_is_in_the_python_list():
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/ScreenFloor.swift").read_text()
+    groups = re.findall(r'bundlePrefixes:\s*\[(.*?)\].*?namePrefixes:\s*\[(.*?)\]', src, re.S)
+    assert len(groups) >= 9
+    bundle_prefixes = {x for g in risk.NEVER_APPS for x in g[3]}
+    name_prefixes = {x for g in risk.NEVER_APPS for x in g[4]}
+    for bp, np_ in groups:
+        for prefix in re.findall(r'"([^"]+)"', bp):
+            assert prefix in bundle_prefixes, prefix
+        for prefix in re.findall(r'"([^"]+)"', np_):
+            assert prefix in name_prefixes, prefix

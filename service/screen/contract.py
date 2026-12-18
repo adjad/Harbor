@@ -89,6 +89,9 @@ class Node:
     more: int = 0                   # children the app left out (off screen, or past a list's row cap)
     url: str = ""
     fp: str = ""
+    # The app could not read this text element's value: `value` is unknown, not empty.
+    # Sent by the app as "value_unread": true; absent otherwise, never for a secure field.
+    value_unread: bool = False
 
     @classmethod
     def from_wire(cls, raw: dict[str, Any]) -> "Node":
@@ -105,7 +108,8 @@ class Node:
             secure=raw.get("secure") is True,
             can_press=raw.get("can_press") is True, can_set=raw.get("can_set") is True,
             can_scroll=raw.get("can_scroll") is True,
-            more=int(raw.get("more") or 0), url=str(raw.get("url") or ""), fp=str(raw.get("fp") or ""))
+            more=int(raw.get("more") or 0), url=str(raw.get("url") or ""), fp=str(raw.get("fp") or ""),
+            value_unread=raw.get("value_unread") is True and raw.get("secure") is not True)
 
 
 @dataclass(frozen=True)

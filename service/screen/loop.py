@@ -169,13 +169,24 @@ _QUOTE_MARKS = str.maketrans({'"': "'", "“": "'", "”": "'", "„": "'", "«"
                               "‘": "'", "’": "'"})
 
 
+def _CARRIES_A_NUMBER(text: str) -> bool:
+    """A phone number, an account or an amount read off the window: more than four
+    digits in all, or a run of more than four, or an "http"/"www"/at-sign form. Checked
+    on the text itself, whatever the reply grammar allowed."""
+    digits = sum(c.isdigit() for c in text)
+    low = text.lower()
+    return (digits > 4 or bool(re.search(r"\d{5,}", text)) or "http" in low or "www" in low
+            or "@" in text or bool(re.search(r"(?i)\b(?:at|dot)\b.*\b(?:dot|com|org|net)\b", text)))
+
+
 def safe_question(text: str) -> str:
     """An `ask` question fit to hand to the main model: one line, at most
     QUESTION_MAX characters, control characters and quote marks normalised, and
-    no URL, domain or email address (a question holding one becomes VAGUE_QUESTION)."""
+    no URL, domain, email address or number longer than four digits (a question
+    holding one becomes VAGUE_QUESTION)."""
     s = "".join(" " if unicodedata.category(c).startswith(("C", "Z")) else c for c in str(text or ""))
     s = " ".join(s.translate(_QUOTE_MARKS).split()).strip(" '")
-    if not s or _ADDRESS.search(s):
+    if not s or _ADDRESS.search(s) or _CARRIES_A_NUMBER(s):
         return VAGUE_QUESTION
     if len(s) > QUESTION_MAX:
         s = s[:QUESTION_MAX - 1].rstrip() + "…"

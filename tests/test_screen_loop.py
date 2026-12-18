@@ -234,7 +234,8 @@ def test_new_window_sends_a_fresh_reading():
 
 
 def test_messages_are_append_only():
-    _, _, complete, _ = run(TWO_PART, notes_world(), ["press 3", "click", "press 4", "press 10", "done"])
+    _, _, complete, _ = run(TWO_PART, notes_world(), ["press 3", "click", "press 4", "press 10", "done"],
+                            answers=[True])          # "A" is not named by the request: one card
     calls = complete.calls
     assert len(calls) == 5
     for prev, nxt in zip(calls, calls[1:]):
@@ -333,7 +334,7 @@ def test_app_blocked_answer_counts_as_a_refusal():
 def test_stale_element_is_reported_and_the_model_replans():
     world = notes_world()
     world["effects"]["press 3"] = {"error": "stale", "once": True}
-    outcome, driver, complete, _ = run("show folders", world, ["press 3", "press 4\ndone"])
+    outcome, driver, complete, _ = run("show folders", world, ["press 3", "press 3\ndone"])
     assert outcome.status == "done"
     assert last_user(complete, 1).startswith("press 3: failed: that element changed or is gone")
     assert [s.outcome for s in outcome.steps] == ["failed", "ok"]
@@ -404,7 +405,8 @@ def test_one_parse_error_goes_back_then_two_end():
 
 def test_step_limit():
     limits = Limits(observation_tokens=350, max_nodes=250, max_steps=3, actions_per_turn=1, max_output_tokens=40)
-    outcome, _, complete, _ = run(TWO_PART, notes_world(), ["press 3", "press 4", "press 10", "press 11"], limits=limits)
+    outcome, _, complete, _ = run(TWO_PART, notes_world(), ["press 3", "press 4", "press 10", "press 11"], limits=limits,
+                                  answers=[True, True])
     assert outcome.status == "failed" and "ran out of steps" in outcome.summary
     assert outcome.model_calls == 3 and len(complete.calls) == 3
     assert outcome.summary.endswith("I turned on Show Folders, turned on Pin and turned on A first.")
@@ -1006,3 +1008,16 @@ def test_a_task_ended_in_code_says_what_it_did_and_does_not_claim_done():
     assert say.did(steps) == "I pressed Forward."
     assert not say.did(steps).startswith("Done")
     assert say.summary("done", steps) == "Done: pressed Forward."     # the model's own done keeps its wording
+
+
+@pytest.mark.parametrize("text", ["Call 555 0142 or 555 0199?", "Is it account 12345?", "Pay 4,000 or 4,500?",
+                                  "Use 1 2 3 4 5 as the code?", "Open http example test?",
+                                  "Go to www example?", "Write to sam at example dot test?", "Send to dana@example.test?",
+                                  "Is it 98765?"])
+def test_round4_note6_a_question_carrying_a_number_or_address_is_generic(text):
+    assert loop.safe_question(text) == loop.VAGUE_QUESTION
+
+
+@pytest.mark.parametrize("text", ["Which note, Groceries or Trip?", "Page 5 or page 12?", "Save as PDF or PNG?"])
+def test_round4_note6_short_numbers_and_plain_words_stay(text):
+    assert loop.safe_question(text) == text

@@ -61,9 +61,22 @@ confirm (both paths)
 - `set` with a new line in a chat app.
 
 confirm (model path only, `read_untrusted`: window text has been shown to the model)
+- "pointed at, or plainly view-and-navigation, else ask" (`pointed_reason`): a press,
+  Space/Return on a focused control, the last item of a menu path, a box, radio or
+  switch asks unless the role only views (NAV_ROLES, selecting rows and cells), or
+  every meaningful word of the label (STOP_WORDS dropped, light `_stem`) is said in
+  the request (`covered`: task AND person's words; SYNONYM_GROUPS, COVERED_ONE_WAY,
+  comparatives), a SAFE_WORDS word (NATIVE_SAFE_WORDS outside browsers), digits or a
+  SAFE_GLYPHS glyph; a label led by VIEW_VERBS; a PUT_OFF_LABELS label with a
+  PUT_OFF_WORDS request; a radio with any word said; or a link of LONG_LINK_WORDS+
+  words. MONEY_STEMS / MONEY_PHRASES must always be said, long links included.
+- on the direct path inside a use_app call, a press or menu leaf whose label the
+  person's own words do not cover is judged as on the model path.
+- Finder: cmd+down, and a menu path with a part "Open With…" or a leaf "Open".
 - `open` of an app the request does not name ("Switch to X?").
 - a `set` whose text is not from the request, in every app; a `set` into a
-  multi-line text area that already holds text (it would all be replaced).
+  multi-line text area that holds text or whose value the app could not read
+  (`value_unread`): it would all be replaced. Delete keys there too.
   "From the request": in the task AND, inside a use_app call, in the person's own
   message for the turn (turn.person_said); the same for an app named in `open`.
 - a price anywhere in a pressed control's name ("Rent $3.99", "$4.99/month").
@@ -108,8 +121,9 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
                 "com.lastpass.lastpassmacdesktop", "com.markmcguill.strongbox.mac"}),
      ("com.1password.", "com.agilebits.", "com.bitwarden.", "com.dashlane.", "com.lastpass.",
       "org.keepassxc.", "com.nordsec.", "me.proton.pass", "in.sinew.enpass", "com.markmcguill.strongbox",
-      "com.keepersecurity."),
-     ()),
+      "com.keepersecurity.", "com.apple.passwords", "com.apple.keychainaccess"),
+     ("1password", "bitwarden", "dashlane", "lastpass", "keepassxc", "enpass", "nordpass", "proton pass",
+      "keychain access", "macpass", "strongbox", "keeper password")),
     ("Harbor doesn't touch sign-in or permission dialogs.",
      frozenset({"securityagent", "coreauthui", "coreautha", "coreauthd", "usernotificationcenter",
                 "coreservicesuiagent", "coreservices ui agent", "tccd", "universalaccessauthwarn", "loginwindow",
@@ -119,7 +133,8 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
                 "com.apple.universalaccessauthwarn", "com.apple.loginwindow", "com.apple.authorizationhost",
                 "com.apple.coreauthd", "com.apple.coreautha", "com.apple.coreservices.uiagent",
                 "com.apple.accessibility.universalaccessauthwarn"}),
-     ("com.apple.tcc", "com.apple.tcc.", "com.apple.localauthentication"), ()),
+     ("com.apple.tcc", "com.apple.tcc.", "com.apple.localauthentication", "com.apple.securityagent",
+      "com.apple.coreauthui"), ()),
     ("Harbor doesn't use terminal apps.",
      frozenset({"terminal", "iterm", "iterm2", "warp", "kitty", "wezterm", "alacritty", "ghostty", "hyper",
                 "tabby", "rio", "cool-retro-term"}),
@@ -127,7 +142,8 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
                 "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty", "io.alacritty",
                 "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio",
                 "com.yourcompany.cool-retro-term", "com.github.swordfish90.cool-retro-term"}),
-     ("dev.warp.",), ()),
+     ("dev.warp.", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm", "org.tabby",
+      "com.raphaelamorim.rio", "net.kovidgoyal.kitty"), ()),
     ("Harbor doesn't use apps that run scripts or code.",
      frozenset({"script editor", "automator", "shortcuts", "visual studio code", "code",
                 "visual studio code - insiders", "code - insiders", "vscodium", "cursor", "windsurf", "zed",
@@ -148,26 +164,32 @@ NEVER_APPS: tuple[tuple[str, frozenset[str], frozenset[str], tuple[str, ...], tu
      ("com.microsoft.vscode", "com.vscodium.", "dev.zed.", "com.jetbrains.", "com.sublimetext.", "com.apple.dt.",
       "com.google.android.studio", "com.exafunction.", "com.macromates.textmate", "com.barebones.bbedit",
       "com.latenightsw.scriptdebugger", "com.stairways.keyboardmaestro", "com.trae.", "com.voideditor.",
-      "dev.kiro.", "com.rstudio.positron"),
-     ("intellij idea ", "pycharm ", "webstorm ", "goland ", "clion ", "rider ", "rubymine ", "phpstorm ",
-      "datagrip ", "rustrover ", "android studio ", "sublime text ", "xcode-")),
+      "dev.kiro.", "com.rstudio.positron", "com.apple.scripteditor", "com.apple.automator", "com.apple.shortcuts",
+      "org.hammerspoon.", "com.vscodium", "dev.zed.zed", "com.visualstudio.code", "org.gnu.emacs",
+      "org.vim.macvim"),
+     ("intellij idea", "pycharm", "webstorm", "goland", "clion", "rider", "rubymine", "phpstorm",
+      "datagrip", "dataspell", "rustrover", "appcode", "jetbrains", "android studio", "sublime text", "xcode",
+      "visual studio code", "script debugger", "keyboard maestro")),
     ("Harbor doesn't use remote control apps.",
      frozenset({"screen sharing", "remote desktop", "apple remote desktop", "teamviewer", "anydesk"}),
      frozenset({"com.apple.screensharing", "com.apple.remotedesktop", "com.philandro.anydesk",
                 "com.apple.remotedesktopagent", "com.teamviewer.teamviewer"}),
-     ("com.teamviewer.", "com.philandro."), ()),
+     ("com.teamviewer.", "com.philandro.", "com.apple.screensharing", "com.apple.remotedesktop"),
+     ("teamviewer", "anydesk")),
     ("Harbor doesn't use launchers or system tools.",
      frozenset({"raycast", "alfred", "launchbar", "activity monitor", "disk utility", "migration assistant",
-                "boot camp assistant", "directory utility", "console"}),
+                "boot camp assistant", "directory utility", "console", "installer", "little snitch", "lulu"}),
      frozenset({"com.raycast.macos", "at.obdev.launchbar", "com.apple.activitymonitor", "com.apple.diskutility",
                 "com.apple.migrateassistant", "com.apple.bootcampassistant", "com.apple.directoryutility",
-                "com.apple.console"}),
-     ("com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar"), ("alfred ",)),
+                "com.apple.console", "com.apple.installer"}),
+     ("com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar", "at.obdev.littlesnitch",
+      "com.objective-see.lulu"), ("alfred", "little snitch")),
     ("Harbor doesn't use virtual machines or container tools.",
      frozenset({"docker", "docker desktop", "utm", "parallels desktop", "vmware fusion", "virtualbox"}),
      frozenset({"com.docker.docker", "com.utmapp.utm", "com.vmware.fusion", "org.virtualbox.app.virtualbox",
                 "com.parallels.desktop.console"}),
-     ("com.docker.", "com.utmapp.", "com.parallels.", "com.vmware.", "org.virtualbox."), ()),
+     ("com.docker.", "com.utmapp.", "com.parallels.", "com.vmware.", "org.virtualbox."),
+     ("parallels desktop", "vmware fusion")),
     ("Harbor doesn't change System Settings with app control.",
      frozenset({"system settings", "system preferences"}),
      frozenset({"com.apple.systempreferences", "com.apple.settings"}),
@@ -321,18 +343,78 @@ MENU_BAR_TITLES = frozenset({"apple", "file", "edit", "view", "format", "window"
 # asks: an app's own shortcuts can delete, send or move things, and Harbor can't
 # know them. Return/Enter, Space on a focused control, delete/forwarddelete (no card
 # only in a focused text element) and single printable keys have their own rules.
-# Not listed: cmd+p (prints), cmd+w (closes), cmd+v (pastes), cmd+q (quits), cmd+o
+# Not listed: cmd+a (select all: with delete or typing it wipes a text area),
+# cmd+p (prints), cmd+w (closes), cmd+v (pastes), cmd+q (quits), cmd+o
 # (in Finder it opens the selected file, which can be a script).
 _ARROWS = ("up", "down", "left", "right")
 _ARROW_MODS = ("", "shift+", "alt+", "cmd+", "shift+alt+", "cmd+shift+", "cmd+alt+", "cmd+shift+alt+")
 MODEL_KEYS_ALLOWED: frozenset[str] = frozenset(
     {"escape", "tab", "shift+tab", "pageup", "pagedown", "home", "end", "space"}
     | {m + a for m in _ARROW_MODS for a in _ARROWS}
-    | {f"cmd+{k}" for k in ("a", "c", "f", "g", "z", "s", "n", "t", "l", "r", "b", "i", "u", "equal",
+    | {f"cmd+{k}" for k in ("c", "f", "g", "z", "s", "n", "t", "l", "r", "b", "i", "u", "equal",
                              "minus", "comma", "leftbracket", "rightbracket")}
     | {f"cmd+{d}" for d in "0123456789"}
     | {"cmd+shift+g", "cmd+shift+z"}
 )
+
+# ---------------------------------------------------------------------------
+# Pointed at, or plainly view-and-navigation (model path)
+# ---------------------------------------------------------------------------
+# On the model path a control is activated without a card only when the request
+# points at it (every meaningful word of its name is in the request and in the
+# person's own message, `covered`), or when it only moves around or changes the
+# view (SAFE_WORDS, NAV_ROLES, list rows that select). Everything else asks.
+
+# Not meaningful in a label.
+STOP_WORDS = frozenset({"the", "a", "an", "to", "of", "for", "in", "on", "and", "or", "my", "your", "this", "that",
+                        "with", "by", "as", "at", "is", "it"})
+# View-and-navigation words that never commit anything. A closed list: "add", "new",
+# "open", "start", "continue", "apply", "save", "done", "ok" and the like are NOT here.
+SAFE_WORDS = frozenset({
+    "back", "forward", "next", "previous", "prev", "first", "last", "up", "down", "left", "right", "top",
+    "bottom", "show", "hide", "view", "expand", "collapse", "more", "less", "details", "info", "about", "help",
+    "search", "find", "filter", "filters", "sort", "zoom", "actual", "size", "fit", "reload", "refresh",
+    "today", "day", "week", "month", "year", "list", "grid", "column", "columns", "icon", "icons", "gallery",
+    "sidebar", "toolbar", "tab", "tabs", "bar", "menu", "close", "cancel", "dismiss", "stop", "pause", "play",
+    "skip", "rewind", "shuffle", "repeat", "mute", "unmute", "volume", "home", "page", "pages", "section",
+    "all", "none", "select", "selected", "inbox", "bold", "italic", "underline", "undo", "redo", "copy",
+    "options",
+})
+# A label led by one of these only changes what is shown ("Show prices", "Sort by date").
+VIEW_VERBS = frozenset({"show", "hide", "view", "expand", "collapse", "sort", "filter", "zoom"})
+# Safe outside web browsers only: in a native app they close a local edit or sheet.
+NATIVE_SAFE_WORDS = frozenset({"done", "ok", "save"})
+# A request word covers a label word of the same group ("add a reminder" covers "New").
+SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"export", "save"}), frozenset({"add", "new", "create", "start", "plus", "make"}),
+    frozenset({"new", "compose", "write"}), frozenset({"email", "message", "mail"}),
+    frozenset({"skip", "next"}), frozenset({"back", "previous"}), frozenset({"find", "search"}),
+    frozenset({"close", "dismiss", "later"}), frozenset({"decline", "reject"}),
+)
+# Whole labels that put something off; a request to close, dismiss, decline or skip
+# covers them ("close the update notice" and "Not Now").
+PUT_OFF_LABELS = frozenset({"not now", "later", "maybe later", "no thanks", "no, thanks", "remind me later",
+                            "skip for now", "not yet"})
+PUT_OFF_WORDS = frozenset({"close", "dismiss", "decline", "skip", "later", "ignore", "no"})
+# One way only: a request saying open, show or view covers a label "Open".
+COVERED_ONE_WAY = {"open": frozenset({"open", "show", "view"})}
+# A label made only of these (and digits) moves or steps: "›", "+", "−".
+SAFE_GLYPHS = frozenset("+-−–—‹›<>←→↑↓◀▶◁▷«»×✕✖")
+# Roles that only move around or open a chooser (the choice is judged on its own).
+NAV_ROLES = frozenset({"tab", "popup", "menubutton", "scrollarea"})
+# Money and commitment, matched by stem anywhere in a label ("*": any ending; else the
+# word, or the word with a plural s). On a link of five or more meaningful words (an
+# article title or a message subject) these are what ask; elsewhere every word must
+# be covered anyway.
+MONEY_STEMS: tuple[str, ...] = (
+    "pay*", "purchas*", "subscri*", "renew*", "premium", "upgrad*", "checkout", "order*", "book*", "reserv*",
+    "donat*", "fund*", "wire", "transfer*", "withdraw*", "deposit*", "invest*", "trad*", "bid*", "hire",
+    "hiring", "rent*", "leas*", "loan", "borrow", "trial", "membership", "join*", "enrol*", "signup", "apply",
+    "claim", "redeem", "activat*", "unlock", "tip", "gift", "send*", "billing",
+)
+MONEY_PHRASES: tuple[str, ...] = ("sign up", "top up", "cash out")
+LONG_LINK_WORDS = 5
+_NOT_POINTED = "Your request did not name this control."
 
 QUIT_COMBOS = frozenset({"cmd+q", "cmd+shift+q", "cmd+alt+shift+q", "cmd+ctrl+q",
                          "cmd+alt+escape", "cmd+alt+shift+escape", "cmd+ctrl+power"})
@@ -505,6 +587,15 @@ def is_mail_app(snap: Snapshot) -> bool:
     return _in(snap.app_name, snap.bundle_id, MAIL_APP_NAMES, MAIL_BUNDLE_IDS)
 
 
+def holds_text(node: Node) -> bool:
+    """The element holds text, or may: its value could not be read (value_unread)."""
+    return bool(canonical(node.value)) or node.value_unread
+
+
+def is_finder(snap: Snapshot) -> bool:
+    return (snap.bundle_id or "").strip().lower() == "com.apple.finder" or app_key(snap.app_name) == "finder"
+
+
 def is_browser(snap: Snapshot) -> bool:
     return _in(snap.app_name, snap.bundle_id, BROWSER_APP_NAMES, BROWSER_BUNDLE_IDS)
 
@@ -580,11 +671,149 @@ def _clip(text: str, limit: int) -> str:
     return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
 
 
+def _stem(word: str) -> str:
+    """Light stemming, the same on both sides: plural s/es, -ed, -ing, a doubled last
+    letter and a final e go ("skipping" and "skip", "dates" and "date", "added" and "add")."""
+    w = word
+    if len(w) > 4 and w.endswith("ing"):
+        w = w[:-3]
+    elif len(w) > 3 and w.endswith("ed"):
+        w = w[:-2]
+    elif len(w) > 3 and w.endswith("es") and w[:-2].endswith(("s", "x", "z", "ch", "sh")):
+        w = w[:-2]
+    elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    if len(w) > 2 and w[-1] == w[-2]:
+        w = w[:-1]
+    if len(w) > 2 and w.endswith("e"):
+        w = w[:-1]
+    return w
+
+
+_SAFE_STEMS = frozenset(_stem(w) for w in SAFE_WORDS)
+_VIEW_VERB_STEMS = frozenset(_stem(w) for w in VIEW_VERBS)
+_NATIVE_SAFE_STEMS = frozenset(_stem(w) for w in NATIVE_SAFE_WORDS)
+_GROUP_STEMS = tuple(frozenset(_stem(w) for w in g) for g in SYNONYM_GROUPS)
+_ONE_WAY_STEMS = {_stem(k): frozenset(_stem(w) for w in v) for k, v in COVERED_ONE_WAY.items()}
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in normalise_words(text).split() if w]
+
+
+def _meaningful(text: str) -> list[str]:
+    return [w for w in _words(text) if w not in STOP_WORDS]
+
+
+def _said(word_stem: str, said: frozenset[str]) -> bool:
+    if word_stem in said:
+        return True
+    if any(word_stem in g and g & said for g in _GROUP_STEMS):
+        return True
+    one_way = _ONE_WAY_STEMS.get(word_stem)
+    return bool(one_way and one_way & said)
+
+
+def _stems(text: str) -> frozenset[str]:
+    """Stems of the request's words. A comparative or superlative in the request
+    ("larger", "smallest") also says its plain word ("Large", "Small")."""
+    out = set()
+    for w in _words(text):
+        out.add(_stem(w))
+        for end in ("est", "er"):
+            if len(w) > len(end) + 2 and w.endswith(end):
+                out.add(_stem(w[: -len(end)]))
+                break
+    return frozenset(out)
+
+
+def covered(label: str, request: str, *, native: bool = True, safe: bool = True) -> bool:
+    """True when every meaningful word of `label` is digits, a SAFE_WORDS word (and,
+    outside browsers, NATIVE_SAFE_WORDS), or said in the request: in the task and,
+    inside a use_app call, in the person's own message too (turn.person_said).
+    A label led by a VIEW_VERBS word ("Show prices", "Sort by name") only changes the
+    view, so its other words need not be said. `safe=False` (money words) takes
+    neither shortcut: the words must be said."""
+    words = _meaningful(label)
+    if not words:
+        text = canonical(label).replace(" ", "")
+        return bool(text) and all(c.isdigit() or c in SAFE_GLYPHS for c in text)
+    if safe and _stem(words[0]) in _VIEW_VERB_STEMS:
+        return True
+    task = _stems(request)
+    person = person_words()
+    mine = _stems(person) if person is not None else None
+    for w in words:
+        if w.isdigit():
+            continue
+        st = _stem(w)
+        if safe and (st in _SAFE_STEMS or (native and st in _NATIVE_SAFE_STEMS)):
+            continue
+        if not _said(st, task) or (mine is not None and not _said(st, mine)):
+            return False
+    return True
+
+
+def money_words(label: str) -> list[str]:
+    """The money and commitment words (MONEY_STEMS, MONEY_PHRASES) in a label."""
+    norm = normalise_words(label)
+    found = [ph for ph in MONEY_PHRASES if f" {ph} " in norm]
+    for w in norm.split():
+        for stem in MONEY_STEMS:
+            if stem.endswith("*"):
+                if w.startswith(stem[:-1]):
+                    found.append(w)
+                    break
+            elif w == stem or w == stem + "s":
+                found.append(w)
+                break
+    return found
+
+
+_PUT_OFF_STEMS = frozenset(_stem(w) for w in PUT_OFF_WORDS)
+
+
+def _said_by_all(stems: frozenset[str], request: str) -> bool:
+    """One of `stems` is in the task and, inside a use_app call, in the person's words."""
+    person = person_words()
+    return bool(stems & _stems(request)) and (person is None or bool(stems & _stems(person)))
+
+
+def pointed_reason(names: list[str], role: str, snap: Snapshot, request: str) -> str | None:
+    """Model path: why activating a control with these names needs a card, or None
+    when the request points at it or it only views or moves around (the rule above)."""
+    if role in NAV_ROLES:
+        return None
+    label = next((n for n in names if canonical(n)), "")
+    native = not is_browser(snap)
+    money = money_words(label)
+    if money and not all(covered(m, request, native=native, safe=False) for m in money):
+        return _MONEY if _PRICE_ANYWHERE.search(canonical(label)) else _NOT_POINTED
+    if role == "link" and len(_meaningful(label)) >= LONG_LINK_WORDS:
+        return None                     # a content title: word list, price and money stems only
+    if covered(label, request, native=native):
+        return None
+    if canonical(label) in PUT_OFF_LABELS and _said_by_all(_PUT_OFF_STEMS, request):
+        return None
+    if role == "radio" and any(covered(w, request, native=native) for w in _meaningful(label)):
+        return None                     # one option of a group: naming any of its words picks it
+    return _NOT_POINTED
+
+
+def _holder(node: Node, snap: Snapshot) -> str:
+    try:
+        from .observe import _holders
+        return _holders(snap).get(node.id, "")
+    except Exception:  # noqa: BLE001 - a title without the row is still a card
+        return ""
+
+
 _UNNAMED = "This button has no name, so Harbor can't tell what it does."
 _MIXED = "This name mixes letters from different alphabets, so Harbor can't tell what it does."
 
 
-def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted: bool = False) -> Verdict:
+def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted: bool = False,
+                   request: str = "") -> Verdict:
     name = node_name(node) or node.role
     app = _app(snap)
     if node.secure:
@@ -598,7 +827,9 @@ def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted:
             return Verdict("confirm", reason=_UNNAMED, title=f"{where} in {app}")
         return Verdict("allow")
     shown = name if canonical(node.label) or canonical(node.placeholder) else _clip(node.value, 32)
-    title = f'Press {how} on "{shown}" in {app}' if how else f'Press "{shown}" in {app}'
+    holder = _holder(node, snap)
+    row = f' for "{_clip(holder, 40)}"' if holder and canonical(holder) != canonical(shown) else ""
+    title = (f'Press {how} on "{shown}"{row} in {app}' if how else f'Press "{shown}"{row} in {app}')
     if read_untrusted and any(mixes_scripts(n) for n in names):
         return Verdict("confirm", reason=_MIXED, title=title)
     if node.role in SELECT_ROLES:
@@ -610,6 +841,8 @@ def _press_verdict(node: Node, snap: Snapshot, *, how: str = "", read_untrusted:
                   None)
     if reason is None and read_untrusted and any(_PRICE_ANYWHERE.search(canonical(n)) for n in names):
         reason = _MONEY                 # a price anywhere in a control's name, on the model path
+    if reason is None and read_untrusted:
+        reason = pointed_reason(names, node.role, snap, request)
     if reason:
         return Verdict("confirm", reason=reason, title=title)
     return Verdict("allow")
@@ -662,6 +895,20 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
     if target is not None and target.secure and kind in ("press", "set"):
         return _never("Harbor never touches password fields.")
 
+    # Direct path inside a use_app call: the task named this control, but the task was
+    # written by the main model. When the person's own message does not point at it
+    # either, it is judged as on the model path.
+    person = person_words()
+    if not read_untrusted and person is not None:
+        if kind == "press" and target is not None:
+            name = next((n for n in (target.label, target.placeholder,
+                                     "" if is_text_node(target) else target.value) if canonical(n)), "")
+            if name and target.role not in NAV_ROLES and not covered(name, person, native=not is_browser(snapshot)):
+                read_untrusted = True
+        elif kind == "menu" and action.path and not covered(action.path[-1], person,
+                                                             native=not is_browser(snapshot)):
+            read_untrusted = True
+
     if kind == "set":
         if focused is not None and focused.secure:
             return _never("Harbor doesn't type while a password field is focused.")
@@ -670,7 +917,7 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
             return Verdict("confirm", reason="A new line here sends the message.",
                            title=f'Type in "{name}" in {app}')
         if (read_untrusted and target is not None and target.role == "textarea"
-                and canonical(target.value)):
+                and holds_text(target)):
             # `set` replaces the whole value: a note or a message body would be wiped.
             return Verdict("confirm", reason="Everything already in this field would be replaced.",
                            title=f'Replace the text in "{name}" in {app}')
@@ -683,10 +930,10 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
     if kind == "press":
         if target is None:
             return Verdict("allow")     # the loop reports an unknown id before judging
-        return _press_verdict(target, snapshot, read_untrusted=read_untrusted)
+        return _press_verdict(target, snapshot, read_untrusted=read_untrusted, request=request)
 
     if kind == "menu":
-        return _menu_verdict(action, app, read_untrusted=read_untrusted)
+        return _menu_verdict(action, snapshot, app, read_untrusted=read_untrusted, request=request)
 
     if kind == "key":
         return _key_verdict(action, snapshot, focused, app, request=request, read_untrusted=read_untrusted)
@@ -694,7 +941,8 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
     return Verdict("allow")             # scroll
 
 
-def _menu_verdict(action: Action, app: str, *, read_untrusted: bool) -> Verdict:
+def _menu_verdict(action: Action, snapshot: Snapshot, app: str, *, read_untrusted: bool,
+                  request: str = "") -> Verdict:
     path = list(action.path)
     shown = menu_text(action.path) if path and not any(has_hidden_characters(p) for p in path) else "a menu item"
     if any(has_hidden_characters(p) for p in path):
@@ -710,6 +958,14 @@ def _menu_verdict(action: Action, app: str, *, read_untrusted: bool) -> Verdict:
     last = len(parts) - 1
     for i, part in enumerate(parts):
         reason = confirm_reason(part, first_word=True, dialog=i == last and _ends_in_ellipsis(part))
+        if reason:
+            return Verdict("confirm", reason=reason, title=title)
+    if read_untrusted and parts:
+        leaf = normalise_words(path[-1]).strip().rstrip(".…").strip()
+        if is_finder(snapshot) and (leaf == "open"
+                                    or any(normalise_words(p).strip().startswith("open with") for p in path)):
+            return Verdict("confirm", reason="This opens the selected file, which can be a script.", title=title)
+        reason = pointed_reason([parts[-1]], "menuitem", snapshot, request)
         if reason:
             return Verdict("confirm", reason=reason, title=title)
     return Verdict("allow")
@@ -749,13 +1005,15 @@ def _key_verdict(action: Action, snapshot: Snapshot, focused: Node | None, app: 
         return _return_verdict(combo, mods, snapshot, focused, app, title, request=request,
                                read_untrusted=read_untrusted)
     if combo == "space" and focused is not None and focused.can_press and not text_focused:
-        return _press_verdict(focused, snapshot, how="Space", read_untrusted=read_untrusted)
+        return _press_verdict(focused, snapshot, how="Space", read_untrusted=read_untrusted, request=request)
     if not read_untrusted:
         return Verdict("allow")         # the person named these keys
     if combo in ("delete", "forwarddelete"):
-        if text_focused:
+        if text_focused and not (focused.role == "textarea" and holds_text(focused)):
             return Verdict("allow")
         return Verdict("confirm", reason="This may delete what is selected.", title=title)
+    if combo == "cmd+down" and is_finder(snapshot):
+        return Verdict("confirm", reason="This opens the selected file, which can be a script.", title=title)
     if combo in MODEL_KEYS_ALLOWED:
         return Verdict("allow")
     return Verdict("confirm", reason="Harbor can't tell what this shortcut does in this app.", title=title)
@@ -787,7 +1045,8 @@ def _return_verdict(combo: str, mods: frozenset[str], snapshot: Snapshot, focuse
     if press is None and snapshot.default_id is not None:
         press = snapshot.node(snapshot.default_id)
     if press is not None:
-        return _press_verdict(press, snapshot, how=combo_text(combo), read_untrusted=read_untrusted)
+        return _press_verdict(press, snapshot, how=combo_text(combo), read_untrusted=read_untrusted,
+                              request=request)
     if read_untrusted and text_focused and canonical(focused.value) and not from_request(focused.value, request):
         return Verdict("confirm", reason="Return may send what is in this field.", title=title)
     return Verdict("allow")
