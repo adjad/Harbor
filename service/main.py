@@ -3200,8 +3200,28 @@ async def _instant_tool_call(client, model, prompt, emit, approver, tool_name, t
         include_memory_context=False, debug=debug)
 
 
+def _asked_on_this_mac(body: dict[str, Any], request: Request | None) -> bool:
+    """Whether app control may run for this /agent turn: only a turn asked on this Mac.
+
+    Taken from how the request came in, not only from the body: a request that
+    carries the phone gateway's link key (service/gateway_link.py) is a phone turn,
+    and while the backend requires the Harbor app's per-launch key, only a request
+    holding that key counts as this Mac. The gateway's own body marker
+    (`"origin": "phone"`) is honoured too. An in-process call (no HTTP request) is
+    this Mac."""
+    if body.get("origin") == "phone":
+        return False
+    if request is None:
+        return True
+    from service.gateway_link import GATEWAY_KEY_HEADER
+    from service.local_http import app_key_problem
+    if request.headers.getlist(GATEWAY_KEY_HEADER):
+        return False
+    return app_key_problem("/agent", request.headers) is None
+
+
 @app.post("/agent")
-async def agent(body: dict[str, Any]):
+async def agent(body: dict[str, Any], request: Request = None):
     """Route the request and run it, streaming events over SSE.
 
     Conversation continuity: pass `session_id` to continue a chat (history is
@@ -3271,6 +3291,7 @@ async def agent(body: dict[str, Any]):
                   else "[screen capture attached]" if body.get("image_source") == "screen"
                   else "[image attached]")
         stored_prompt = f"{prompt}\n{marker}" if prompt.strip() else marker
+    on_this_mac = _asked_on_this_mac(body, request)
     test_mode = bool(body.get("test_mode"))
     # Whether the client's Debug Mode is on — gates raw_model_io events (the
     # full request + response for every model call this turn). Defaults True
@@ -4907,10 +4928,10 @@ async def agent(body: dict[str, Any]):
         from service.safety.cloud_mask import conversation as cloud_mask_conversation
         from service.screen.turn import started_here as app_control_started_here
         # A cloud model's identifier placeholders are numbered per conversation.
-        # App control runs only for a turn asked on this Mac: the phone gateway
-        # marks every turn it forwards (service/phone_gateway/app.py).
+        # App control runs only for a turn asked on this Mac (_asked_on_this_mac:
+        # the key the request came in with, and the gateway's own marker).
         with diagnostics.use(trace), power_tier(CHAT), cloud_mask_conversation(sid), \
-                app_control_started_here(body.get("origin") != "phone"):
+                app_control_started_here(on_this_mac):
             if not test_mode:
                 from service.inference.use_log import note_user_message
                 note_user_message(sid, prompt)     # links to this conversation's last exchange
