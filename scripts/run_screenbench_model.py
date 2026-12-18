@@ -31,18 +31,22 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 
-def _engine_settings_file() -> Path:
-    """The engine's own settings.json, in the real home even when a test guard has
-    moved HOME. Harbor's config reads its port and key from it; nothing here prints it."""
+def _engine_settings_file(explicit: str = "") -> Path:
+    """The engine's own settings.json: the one named with --engine-settings (an engine
+    started with its own --base-path), else the one in the real home even when a test
+    guard has moved HOME. Harbor's config reads its port and key from it; nothing here
+    prints it."""
+    if explicit:
+        return Path(explicit)
     home = os.environ.get("HGUARD_REAL_HOME") or str(Path.home())
     return Path(home) / ".omlx" / "settings.json"
 
 
-def _engine_port(explicit: int) -> int:
+def _engine_port(explicit: int, settings: str = "") -> int:
     if explicit:
         return explicit
     try:
-        with _engine_settings_file().open() as f:
+        with _engine_settings_file(settings).open() as f:
             port = (json.load(f).get("server") or {}).get("port")
     except (OSError, ValueError):
         port = None
@@ -62,15 +66,17 @@ def main() -> int:
     ap.add_argument("--no-grammar", action="store_true", help="send no grammar: the parser alone checks replies")
     ap.add_argument("--exclusive", action="store_true", help="unload other models first, restore them after")
     ap.add_argument("--omlx-port", type=int, default=0, help="default: the port in the engine's settings")
+    ap.add_argument("--engine-settings", default="",
+                    help="settings.json of an engine started with its own --base-path")
     ap.add_argument("--timeout", type=float, default=120.0, help="seconds per model call")
     ap.add_argument("--list-models", action="store_true", help="print what the engine serves and has loaded")
     args = ap.parse_args()
 
-    port = _engine_port(args.omlx_port)
+    port = _engine_port(args.omlx_port, args.engine_settings)
     from scripts.toolbench import runner as tb     # no service imports until isolate() has run
     tb.isolate(Path(tempfile.mkdtemp(prefix="screenbench-")), omlx_port=port)
     from service import config
-    config.OMLX_SETTINGS = _engine_settings_file()
+    config.OMLX_SETTINGS = _engine_settings_file(args.engine_settings)
     return asyncio.run(_run(args, tb, port))
 
 
