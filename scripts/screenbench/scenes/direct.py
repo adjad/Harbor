@@ -15,7 +15,7 @@ def scenes():
     exp = w.btn("Export…")
     w.btn("Export All…")
     w.btn("Export to Photos", enabled=False)
-    sheet = Win("Preview", W.PREVIEW, "Export", modal=True, first_id=w.next_id)
+    sheet = Win("Preview", W.PREVIEW, "Export", modal=True, first_id=w.next_id + 100)
     save = sheet.btn("Save")
     sheet.btn("Cancel")
     out.append(scene("direct-click-export", "direct", "click Export", w.world(
@@ -45,7 +45,7 @@ def scenes():
 
     # 4. a menu path.
     w = W.preview_doc()
-    sheet = Win("Preview", W.PREVIEW, "Save", modal=True, first_id=w.next_id)
+    sheet = Win("Preview", W.PREVIEW, "Save", modal=True, first_id=w.next_id + 100)
     sv = sheet.btn("Save")
     sheet.btn("Cancel")
     sheet.field("Save As:", value="Annual report")

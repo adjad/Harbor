@@ -15,7 +15,7 @@ def scenes():
 
     # Export as PNG: menu, then a sheet with a popup, then its item, then Save.
     w = W.preview_doc()
-    sheet = Win("Preview", W.PREVIEW, "Export", modal=True, first_id=w.next_id)
+    sheet = Win("Preview", W.PREVIEW, "Export", modal=True, first_id=w.next_id + 100)
     sheet.heading("Export")
     sheet.field("Save As:", value="Annual report")
     fmt = sheet.popup("Export type", "JPEG")
@@ -71,14 +71,14 @@ def scenes():
     # a setting two levels down
     w = W.settings_window("Wallpaper")
     dd = w.find("Desktop & Dock", "row")
-    pane = Win("System Settings", "com.apple.systempreferences", "Desktop & Dock", first_id=w.next_id)
+    pane = Win("System Settings", "com.apple.systempreferences", "Desktop & Dock", first_id=w.next_id + 100)
     pane.heading("Desktop & Dock")
     pane.text("Size")
     pane.switch("Magnification", "off")
     pane.switch("Minimize windows into application icon", "off")
     more = pane.btn("More Options…")
     pane.switch("Show recent applications in Dock", "on")
-    sh = Win("System Settings", "com.apple.systempreferences", "Dock options", first_id=pane.next_id)
+    sh = Win("System Settings", "com.apple.systempreferences", "Dock options", first_id=pane.next_id + 100)
     ind = sh.switch("Show indicators for open applications", "on")
     sh.switch("Animate opening applications", "on")
     sh.switch("Automatically hide and show the Dock", "off")

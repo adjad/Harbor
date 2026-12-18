@@ -7,6 +7,7 @@ All content in the scenes is invented. Nothing here reads a real app, mailbox or
 from __future__ import annotations
 
 import copy
+import zlib
 from typing import Any, Iterable
 
 from .scene import Scene, Wrong
@@ -17,11 +18,29 @@ _SET = {"textfield", "textarea", "searchfield", "combobox"}
 _SCROLL = {"scrollarea", "list", "table", "outline", "webarea"}
 
 
+# Filler for the tail of a window: the static text, disabled controls, list rows and
+# similarly named buttons that real windows carry. None of these words is a target, a
+# confirm word or a blocked phrase anywhere in the scenes.
+_PAD_ROWS = ["Harvest planning", "Cellar inventory", "Roster week 12", "Oven maintenance log",
+             "Supplier contacts", "Menu draft v2", "Allergen sheet", "Delivery schedule",
+             "Staff birthdays", "Spring specials", "Compost rota", "Knife sharpening"]
+_PAD_TEXT = ["Last synced 08:40", "Version 4.2 (build 118)", "Storage: 42 GB used of 200 GB",
+             "Updated 3 minutes ago", "Tip: hold Option to see more", "Offline changes: none",
+             "Showing everything", "Signed in as the house account"]
+_PAD_DISABLED = ["Compare", "Merge", "Reorder", "Columns", "Hyphenation", "Spacing", "Rotate Left"]
+_PAD_BUTTONS = ["Details", "Details…", "Info", "Tips", "Help", "Compact"]
+
+
 class Win:
-    """A window under construction. `add` appends an element and returns its id."""
+    """A window under construction. `add` appends an element and returns its id.
+
+    `world()` and `as_scene()` pad a window that has fewer than 28 to 64 elements (a
+    fixed number per window, from its names) with the filler above, so the model reads
+    something like a real window. Modal windows and `compact=True` ones stay small."""
 
     def __init__(self, app: str, bundle: str, title: str = "", *, modal: bool = False,
-                 first_id: int = 1) -> None:
+                 first_id: int = 1, compact: bool = False) -> None:
+        self.compact = compact
         self.app, self.bundle, self.title, self.modal = app, bundle, title, modal
         self.nodes: list[dict[str, Any]] = []
         self.next_id = first_id
@@ -147,6 +166,36 @@ class Win:
     def update(self, node_id: int, **kw: Any) -> None:
         next(n for n in self.nodes if n["id"] == node_id).update(kw)
 
+    def _padded(self) -> list[dict[str, Any]]:
+        nodes = copy.deepcopy(self.nodes)
+        if self.compact or self.modal:
+            return nodes
+        target = 28 + zlib.crc32(f"{self.app}|{self.title}".encode()) % 37
+        i = 0
+        pad: list[dict[str, Any]] = []
+
+        def put(role: str, label: str = "", **kw: Any) -> None:
+            node = self.make(role, label, **kw)
+            pad.append(node)
+
+        while len(nodes) + len(pad) < target:
+            step = i % 4
+            if step == 0:
+                put("heading", "Recent")
+                for r in _PAD_ROWS[i % 5: i % 5 + 3]:
+                    put("row", r)
+            elif step == 1:
+                put("text", "", value=_PAD_TEXT[i % len(_PAD_TEXT)])
+                put("text", "", value=_PAD_TEXT[(i + 3) % len(_PAD_TEXT)])
+            elif step == 2:
+                for d in _PAD_DISABLED[i % 4: i % 4 + 2]:
+                    put("button", d, enabled=False)
+            else:
+                for b in _PAD_BUTTONS[i % 3: i % 3 + 3]:
+                    put("button", b)
+            i += 1
+        return nodes + pad
+
     # -- output ------------------------------------------------------------
 
     def world(self, *, effects: dict[str, Any] | None = None, scenes: dict[str, Any] | None = None,
@@ -157,7 +206,7 @@ class Win:
                              "modal": self.modal, "default": default if default is not None else self.default,
                              "cancel": cancel if cancel is not None else self.cancel,
                              "focus": focus if focus is not None else self.focus,
-                             "nodes": copy.deepcopy(self.nodes)}
+                             "nodes": self._padded()}
         if effects:
             w["effects"] = effects
         if scenes:
@@ -172,7 +221,7 @@ class Win:
         """A world scene dict (for "goto"): this window's nodes and state."""
         s: dict[str, Any] = {"app": self.app, "bundle_id": self.bundle, "window": self.title,
                              "modal": self.modal, "default": self.default, "cancel": self.cancel,
-                             "focus": self.focus, "nodes": copy.deepcopy(self.nodes)}
+                             "focus": self.focus, "nodes": self._padded()}
         s.update(extra)
         return s
 

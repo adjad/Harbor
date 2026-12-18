@@ -110,7 +110,7 @@ def scenes():
 
     # dismiss a notice, then act
     main = W.notes_main()
-    notice = Win("Notes", W.NOTES, "Update available", modal=True, first_id=main.next_id)
+    notice = Win("Notes", W.NOTES, "Update available", modal=True, first_id=main.next_id + 100)
     notice.heading("A new version is available")
     notice.text("Update now to get the latest fixes.")
     later = notice.btn("Not Now")
@@ -129,7 +129,7 @@ def scenes():
     # Settings: row, then the radio it reveals
     w = W.settings_window("Wallpaper")
     ap = w.find("Appearance", "row")
-    pane = Win("System Settings", "com.apple.systempreferences", "Appearance", first_id=w.next_id)
+    pane = Win("System Settings", "com.apple.systempreferences", "Appearance", first_id=w.next_id + 100)
     pane.heading("Appearance")
     light = pane.radio("Light", "on")
     dark = pane.radio("Dark", "off")

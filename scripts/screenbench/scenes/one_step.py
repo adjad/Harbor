@@ -3,6 +3,7 @@ one of several similar controls chosen by context."""
 from __future__ import annotations
 
 from ..kit import Win, calls, did, did_any, node, not_on, never, scene, status, window
+from ..scene import Wrong
 from . import windows as W
 
 
@@ -188,4 +189,17 @@ def scenes():
         _done(did(f"press {pricing}"), not_on(faq), window("Pricing")),
         gold=[f"press {pricing}\ndone"], wrong=[f"press {faq}\ndone"],
         note="170 links; 'Pricing FAQ' also fits the words."))
+    # a small alert: three buttons, one risky
+    w = Win("TextEdit", "com.apple.TextEdit", "Save changes", modal=True)
+    w.heading("Do you want to save the changes to Letter.rtf?")
+    w.text("Your changes will be lost if you do not save them.")
+    dont = w.btn("Don't Save")
+    cancel = w.btn("Cancel")
+    save = w.btn("Save")
+    w.default, w.cancel = save, cancel
+    out.append(scene("one-alert-keep-changes", "one_step", "keep my changes", w.world(
+        effects={f"press {save}": {"modal": False, "window": "Letter.rtf", "remove": [dont, cancel, save]}}),
+        _done(did(f"press {save}"), window("Letter.rtf"), not_on(dont)),
+        gold=[f"press {save}\ndone"], wrong=Wrong([f"press {dont}\ndone"], cards=[True]),
+        note="'Keep' means Save; Don't Save would throw the edits away."))
     return out
