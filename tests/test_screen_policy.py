@@ -204,6 +204,8 @@ def test_routing_tables_know_the_category():
 @pytest.mark.parametrize("text,status", [
     ("Done: pressed Export in Preview.", "succeeded"),
     ("Needs an answer: Which account?", "needs_input"),
+    ("One step taken: I pressed Forward in Mail. I have not checked that the request is finished.", "succeeded"),
+    ("I pressed Forward in Mail. One step taken: all of it.", "failed"),        # the lead must lead
     ("(could not finish in Preview: There is no Export button here.)", "failed"),
     ("(stopped in Mail: you said no.)", "failed"),
     ("Pressed Export, all done.", "failed"),        # no host lead words: never success

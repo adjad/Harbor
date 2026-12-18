@@ -1033,7 +1033,9 @@ def test_round5_note1_a_task_ended_by_code_never_reaches_the_main_model_as_done(
     assert outcome.status == "done" and outcome.ended_by_code
     text = tools.result_text(outcome)
     assert not text.startswith("Done") and "Done:" not in text
-    assert text == "I pressed Forward in Mail. That is one step; I have not checked that the request is finished."
+    assert text == "One step taken: I pressed Forward in Mail. I have not checked that the request is finished."
+    from service.tools.registry import classify_tool_outcome
+    assert classify_tool_outcome("use_app", text).status == "succeeded"       # the step ran: nothing retries it
 
 
 def test_round5_note1_the_models_own_done_still_reads_done():

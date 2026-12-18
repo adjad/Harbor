@@ -83,6 +83,12 @@ def _acted(steps: list[Step]) -> int:
     return sum(1 for s in steps if s.outcome in ("ok", "failed"))
 
 
+# The lead of a result whose task Harbor's code ended after one step that worked. The
+# registry counts it as a step that ran (so nothing retries it) without it ever saying
+# the request is finished.
+STEP_LEAD = "One step taken: "
+
+
 def result_text(outcome: Outcome) -> str:
     """The short line the main model reads. "Done: " and "Needs an answer: " are the
     only successes (registry.classify_tool_outcome); everything else is a failure in
@@ -96,7 +102,7 @@ def result_text(outcome: Outcome) -> str:
         body = summary or "I took one step"
         if app and app.lower() not in body.lower():
             body += f" in {app}"
-        return f"{body}. That is one step; I have not checked that the request is finished."
+        return f"{STEP_LEAD}{body}. I have not checked that the request is finished."
     if outcome.status == "done":
         body = summary or "; ".join(_one_line(s.said, 60) for s in outcome.steps if s.outcome == "ok")
         body = body or "nothing needed doing"

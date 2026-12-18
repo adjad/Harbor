@@ -518,7 +518,10 @@ def classify_tool_outcome(tool_name: str, result: str, *, planned: bool = False,
         # The rest can hold a control's label, which any window can choose.
         if denied:
             return ToolOutcome("denied", text, effect)
-        if text.startswith("Done: "):
+        if text.startswith(("Done: ", "One step taken: ")):
+            # "One step taken": Harbor's code ended the task after a step that worked.
+            # The step ran, so it is not retried; the text itself says the request
+            # was not checked as finished.
             return ToolOutcome("succeeded", text, effect)
         if text.startswith("Needs an answer: "):
             return ToolOutcome("needs_input", text, effect)
