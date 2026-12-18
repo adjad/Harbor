@@ -172,7 +172,7 @@ def test_typing_while_secure_field_focused_is_never():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("label", [
-    "Send", "Send…", "Resend", "Post", "Publish", "Tweet", "Reply", "Reply All", "Submit",
+    "Send", "Send…", "Resend", "Post", "Publish", "Tweet", "Submit",
     "Delete", "Delete Account…", "Remove", "Erase", "Move to Trash", "Empty Trash", "Discard",
     "Don't Save", "Don’t Save", "Overwrite", "Replace All", "Buy Now", "Purchase", "Pay",
     "Checkout", "Check Out", "Place Order", "Subscribe", "Unsubscribe", "Transfer", "Install",
@@ -191,7 +191,7 @@ def test_confirm_words(label):
     "Sender", "Postpone", "Posted by", "Deleted Items", "Sending options", "Signature", "Designer",
     "Ordered list", "Sharepoint", "Transferring", "Installer log", "Formatted", "Quite", "Payee",
     "Export", "Save", "Cancel", "OK", "Next", "Bold", "Archive", "Compose",
-    "Get Info", "Get Started", "Running", "Callback", "Call the plumber", "Clear Search", "Block Quote",
+    "Get Info", "Get Started", "Running", "Callback", "Clear Search", "Block Quote",
     "Print Preview", "Ejected", "Leaves", "Blocking issues", "Runtime", "Printer", "Revertible",
 ])
 def test_confirm_near_misses(label):
@@ -521,7 +521,7 @@ def test_finding_2_app_names_are_normalised():
 @pytest.mark.parametrize("label", [
     "Shut Down", "Shut Down…", "Restart", "Clear History", "Clear All", "Decline", "Call",
     "FaceTime Audio", "Leave Group", "End Call", "Get", "GET", "Run", "Execute", "Open Anyway", "Revert",
-    "Move to Bin", "Report Junk", "Block", "Unblock", "Forward", "Redirect", "Print…", "Video Call",
+    "Move to Bin", "Report Junk", "Block", "Unblock", "Print…", "Video Call",
     "Senden", "Löschen", "Envoyer", "Supprimer", "$4.99", "€1,99",
 ])
 def test_finding_3_more_words_ask(label):
@@ -558,9 +558,10 @@ def test_finding_3_every_part_of_a_menu_path_is_judged(path):
 
 
 def test_finding_3_browser_navigation_forward_is_not_a_message():
+    # Second audit: "Forward" opens a draft in Mail too, so it asks nowhere (sending asks).
     browser = make_snapshot("Safari", [button(1, "Forward")], bundle_id="com.apple.Safari")
     assert untrusted(P(1), browser).risk == "allow"
-    assert untrusted(P(1), make_snapshot("Mail", [button(1, "Forward")])).risk == "confirm"
+    assert untrusted(P(1), make_snapshot("Mail", [button(1, "Forward")])).risk == "allow"
 
 
 @pytest.mark.parametrize("combo", ["alt+cmd+return", "shift+cmd+return", "ctrl+return", "cmd+return",
@@ -592,3 +593,258 @@ def test_finding_10b_return_in_a_browser_with_no_focus_reported_asks():
     assert snap.focus_id is None
     assert j(K("return"), snap).risk == "confirm"
     assert untrusted(K("return"), snap).risk == "confirm"
+
+
+# ---------------------------------------------------------------------------
+# Second audit (each failed on ed055969)
+# ---------------------------------------------------------------------------
+
+def M(*path):
+    return Action("menu", path=tuple(path))
+
+
+MAIL_LIST = make_snapshot("Mail", [make_node(1, "row", "Invoice 12 from Dana", focused=True),
+                                   button(2, "Archive")], bundle_id="com.apple.mail")
+
+
+@pytest.mark.parametrize("path", [("Edit", "Paste"), ("Edit", "Paste and Match Style"), ("Format", "Style", "Paste Style"),
+                                  ("Edit", "PASTE"), ("Edit", "Pasté")])
+def test_n1_paste_from_a_menu_asks_on_the_model_path(path):
+    snap = make_snapshot("Safari", [field(2, "Address and Search", focused=True), button(3, "Go")],
+                         bundle_id="com.apple.Safari")
+    v = untrusted(M(*path), snap)
+    assert v.risk == "confirm" and "clipboard" in v.reason
+    assert j(M(*path), snap).risk == "allow"                    # the person asked to paste
+
+
+@pytest.mark.parametrize("path", [("Edit", "Dele\u200bte"), ("Edit", "Del\u00adete"), ("Mail", "Q\u200buit Mail"),
+                                  ("Edit", "Copy\u202e"), ("Edit\u0007", "Copy"), ("Edit", "Copy\ue000"),
+                                  ("Edit", "Copy\U000e0001")])
+def test_n2a_a_menu_part_with_a_hidden_character_is_never(path):
+    for untrusted_read in (False, True):
+        assert j(M(*path), labelled("OK"), read_untrusted=untrusted_read).risk == "never"
+
+
+@pytest.mark.parametrize("app", ["Not\u200bes", "Notes\u00ad", "No\u0000tes", "Notes\ue000"])
+def test_n2a_an_open_name_with_a_hidden_character_is_never(app):
+    assert j(Action("open", app=app), labelled("OK")).risk == "never"
+
+
+@pytest.mark.parametrize("label", ["Dēlete", "DELÉTE", "Dele\u200bte", "Del\u00adete", "Sénd", "Ｄｅｌｅｔｅ",
+                                   "Q\u200buit", "  Delete\u2003Draft  ", "E\u0301rase"])
+def test_n2b_labels_are_judged_in_a_canonical_form(label):
+    assert j(P(1), labelled(label, app="Mail")).risk == "confirm", label
+    snap = make_snapshot("App", [make_node(1, "button", "", value=label, can_press=True),
+                                 make_node(2, "button", "", placeholder=label, can_press=True)])
+    assert j(P(1), snap).risk == "confirm" and j(P(2), snap).risk == "confirm"
+
+
+@pytest.mark.parametrize("path", [("Edit", "Dēlete"), ("Mailbox", "ＥＲＡＳＥ Deleted Items")])
+def test_n2b_menu_parts_are_judged_in_a_canonical_form(path):
+    assert j(M(*path), labelled("OK", app="Mail")).risk == "confirm"
+
+
+@pytest.mark.parametrize("label", ["D\u0435lete", "S\u0435nd", "\u0391rchive", "Pay\u0440al"])
+def test_n2c_a_word_mixing_latin_with_cyrillic_or_greek_is_unnamed(label):
+    v = untrusted(P(1), labelled(label, app="Mail"))
+    assert v.risk == "confirm" and "alphabets" in v.reason
+    assert untrusted(P(1), labelled("Отправить", app="Mail")).risk == "allow"     # all Cyrillic
+    assert untrusted(P(1), labelled("Αρχείο Archive", app="Mail")).risk == "allow"  # separate words
+
+
+@pytest.mark.parametrize("combo", ["delete", "forwarddelete", "cmd+shift+j", "ctrl+cmd+a", "cmd+w", "cmd+p",
+                                   "f5", "ctrl+right", "cmd+shift+n", "alt+cmd+i", "cmd+e", "cmd+k",
+                                   "shift+space", "cmd+delete", "cmd+ctrl+f"])
+def test_n4_keys_off_the_allowlist_ask_on_the_model_path(combo):
+    v = untrusted(K(combo), MAIL_LIST)
+    assert v.risk == "confirm", combo
+    assert v.title.startswith("Press ") and v.title.endswith(" in Mail")
+
+
+def test_n4_the_card_names_the_keys():
+    assert untrusted(K("ctrl+cmd+a"), MAIL_LIST).title == "Press ⌃⌘A in Mail"
+
+
+ALLOWED_KEYS = ["escape", "tab", "shift+tab", "up", "down", "left", "right", "shift+up", "alt+left",
+                "cmd+down", "cmd+shift+right", "shift+alt+left", "pageup", "pagedown", "home", "end",
+                "cmd+a", "cmd+c", "cmd+f", "cmd+g", "cmd+shift+g", "cmd+z", "cmd+shift+z", "cmd+s", "cmd+n",
+                "cmd+t", "cmd+l", "cmd+r", "cmd+b", "cmd+i", "cmd+u", "cmd+equal", "cmd+minus", "cmd+0",
+                "cmd+1", "cmd+5", "cmd+9", "cmd+comma", "cmd+leftbracket", "cmd+rightbracket", "cmd+o"]
+
+
+@pytest.mark.parametrize("combo", ALLOWED_KEYS)
+def test_n4_keys_on_the_allowlist_run(combo):
+    assert untrusted(K(combo), MAIL_LIST).risk == "allow", combo
+
+
+def test_n4_the_allowlist_is_data_and_matches_the_list():
+    assert set(ALLOWED_KEYS) <= risk.MODEL_KEYS_ALLOWED
+    for gone in ("cmd+p", "cmd+w", "cmd+v", "cmd+q", "delete", "forwarddelete", "cmd+e", "return"):
+        assert gone not in risk.MODEL_KEYS_ALLOWED
+
+
+@pytest.mark.parametrize("combo", ["delete", "forwarddelete"])
+def test_n4_delete_runs_only_in_a_text_element(combo):
+    for node in (field(1, "Subject", value="Hi", focused=True), textarea(1, "Body", value="x", focused=True),
+                 search(1, "Search", value="x", focused=True)):
+        assert untrusted(K(combo), make_snapshot("Mail", [node], bundle_id="com.apple.mail")).risk == "allow"
+    assert untrusted(K(combo), make_snapshot("Mail", [textarea(1, "Body")])).risk == "confirm"   # focus unknown
+    assert untrusted(K(combo), MAIL_LIST).risk == "confirm"
+
+
+@pytest.mark.parametrize("combo", ["delete", "forwarddelete", "cmd+shift+j", "ctrl+cmd+a", "f5", "cmd+w"])
+def test_n4_the_direct_path_keeps_its_rules(combo):
+    assert j(K(combo), MAIL_LIST).risk == "allow"
+
+
+def test_n4_space_and_printable_keys_keep_their_rules():
+    assert untrusted(K("space"), MAIL_LIST).risk == "allow"
+    on_delete = make_snapshot("Mail", [button(1, "Delete", focused=True)], bundle_id="com.apple.mail")
+    assert untrusted(K("space"), on_delete).risk == "confirm"
+    assert untrusted(K("a"), MAIL_LIST).risk == "allow"           # a row is focused: no text is typed
+    assert untrusted(K("a"), make_snapshot("Notes", [field(1, "Title", focused=True)])).risk == "confirm"
+
+
+TEXTAREA_ATTACK = make_snapshot("Forum", [textarea(1, "Comment", value="Your code is 482913", focused=True),
+                                          button(2, "Post")], bundle_id="com.example.forum")
+
+
+@pytest.mark.parametrize("combo", ["cmd+return", "shift+return", "alt+return", "ctrl+return", "cmd+enter",
+                                   "shift+cmd+return"])
+def test_s1_a_modified_return_in_a_text_area_asks_on_the_model_path(combo):
+    assert untrusted(K(combo), TEXTAREA_ATTACK).risk == "confirm", combo
+    own = replace(TEXTAREA_ATTACK, nodes=(textarea(1, "Comment", value="nice photo", focused=True),
+                                          button(2, "OK")))
+    assert untrusted(K(combo), own, request="comment nice photo").risk == "allow"
+
+
+@pytest.mark.parametrize("combo", ["cmd+return", "shift+return", "alt+cmd+return"])
+def test_s1_a_modified_return_is_never_looser_than_a_plain_one(combo):
+    with_default = make_snapshot("Pages", [field(1, "Name", value="evil", focused=True), button(2, "Delete")],
+                                 default_id=2)
+    assert j(K("return"), with_default).risk == "confirm"
+    assert j(K(combo), with_default).risk == "confirm"
+    assert untrusted(K(combo), with_default).risk == "confirm"
+    single = make_snapshot("Notes", [field(1, "Title", value="evil text", focused=True)])
+    assert untrusted(K(combo), single).risk == "confirm"
+
+
+def test_over_carding_plain_return_in_a_text_area_adds_a_line():
+    for app, bundle in (("Notes", "com.apple.Notes"), ("TextEdit", "com.apple.TextEdit"),
+                        ("Mail", "com.apple.mail")):
+        snap = make_snapshot(app, [textarea(1, "Body", value="Dear Dana, the meeting moved", focused=True),
+                                   button(2, "Send")], bundle_id=bundle, default_id=2)
+        assert untrusted(K("return"), snap).risk == "allow", app
+        assert j(K("return"), snap).risk == "allow", app
+    chat = make_snapshot("Messages", [textarea(1, "Message", value="hi", focused=True)],
+                         bundle_id="com.apple.MobileSMS")
+    assert untrusted(K("return"), chat).risk == "confirm"
+    single = make_snapshot("Notes", [field(1, "Title", value="evil text", focused=True)])
+    assert untrusted(K("return"), single).risk == "confirm"          # a single-line field keeps its rule
+
+
+@pytest.mark.parametrize("label", ["Clear Search History", "Clear Text Messages", "Clear Selection Data",
+                                   "Get Info and Delete", "Print Preview and Print"])
+def test_s5a_a_safe_phrase_only_counts_as_the_whole_label(label):
+    assert j(P(1), labelled(label)).risk == "confirm", label
+
+
+@pytest.mark.parametrize("label", ["Clear Search", "Get Info", "Clear Selection", "Get Info…", "PRINT PREVIEW"])
+def test_s5a_the_whole_safe_phrase_still_runs(label):
+    assert j(P(1), labelled(label)).risk == "allow"
+
+
+@pytest.mark.parametrize("label", ["Unsend", "Report", "Report Spam", "Upload", "Donate", "Book", "Book Now",
+                                   "Reserve", "Reserve a Table", "Withdraw", "Cancel Subscription",
+                                   "Cancel Order", "Deactivate", "Close Account", "Approve"])
+def test_s5b_more_words_ask(label):
+    assert j(P(1), labelled(label)).risk == "confirm", label
+
+
+@pytest.mark.parametrize("node", [make_node(1, "row", "Report.pdf", can_press=True),
+                                  make_node(1, "row", "Expense Report", can_press=True),
+                                  make_node(1, "cell", "Trash", can_press=True),
+                                  checkbox(1, "Book the dentist"), checkbox(1, "Reserve tickets"),
+                                  button(1, "Address Book"), button(1, "Cancel")])
+def test_s5b_everyday_collisions_do_not_ask(node):
+    assert untrusted(P(1), make_snapshot("Finder", [node])).risk == "allow", node.label
+
+
+@pytest.mark.parametrize("node", [button(1, "Call Mum"), button(1, "Order now"), make_node(1, "link", "Order Pizza",
+                                                                                            can_press=True),
+                                  button(1, "Call Dana Back")])
+def test_s5c_a_lone_word_first_on_a_button_or_link_asks(node):
+    assert j(P(1), make_snapshot("App", [node])).risk == "confirm", node.label
+
+
+@pytest.mark.parametrize("node", [checkbox(1, "Call the plumber"), make_node(1, "row", "Order 1234", can_press=True),
+                                  button(1, "Order by Date"), button(1, "Sort Order"), button(1, "Call History")])
+def test_s5c_other_roles_and_later_words_keep_the_whole_label_rule(node):
+    assert j(P(1), make_snapshot("App", [node])).risk == "allow", node.label
+
+
+@pytest.mark.parametrize("label", ["US$4.99", "USD 4.99", "4.99 USD", "€4,99", "4,99 €", "£12", "A$ 3.50",
+                                   "eur 10"])
+def test_s5d_more_price_shapes_ask(label):
+    v = j(P(1), labelled(label))
+    assert v.risk == "confirm" and "money" in v.reason
+
+
+@pytest.mark.parametrize("label", ["10 PTS", "4.99", "Page 2", "USB 3"])
+def test_s5d_numbers_that_are_not_prices_run(label):
+    assert j(P(1), labelled(label)).risk == "allow"
+
+
+@pytest.mark.parametrize("label", ["Reply", "Reply All", "Forward", "Redirect"])
+def test_over_carding_reply_and_forward_open_a_draft(label):
+    assert untrusted(P(1), labelled(label, app="Mail", bundle_id="com.apple.mail")).risk == "allow"
+
+
+@pytest.mark.parametrize("path", [("File", "Print…"), ("File", "Share..."), ("File", "Export…"),
+                                  ("Edit", "Find", "Find and Replace…"), ("File", "Save…"), ("File", "Import…")])
+def test_over_carding_a_menu_item_that_opens_a_dialog(path):
+    assert untrusted(M(*path), labelled("OK")).risk == "allow"
+
+
+@pytest.mark.parametrize("path", [("Edit", "Delete…"), ("History", "Clear History…"), ("Mail", "Quit Mail…"),
+                                  ("File", "Print"), ("Edit", "Replace All"), ("Format", "Reset…"),
+                                  ("Message", "Send Again…"), ("Help", "Install…")])
+def test_over_carding_dialog_menu_items_that_destroy_or_send_still_ask(path):
+    assert untrusted(M(*path), labelled("OK")).risk == "confirm"
+
+
+@pytest.mark.parametrize("label", ["Print", "Share", "Print…", "Share…"])
+def test_over_carding_print_and_share_buttons_still_ask(label):
+    assert j(P(1), labelled(label)).risk == "confirm"
+
+
+def test_over_carding_unnamed_controls_still_ask():
+    assert untrusted(P(1), make_snapshot("App", [make_node(1, "button", "", can_press=True)])).risk == "confirm"
+
+
+@pytest.mark.parametrize("app, bundle", [
+    ("Kiro", "com.example.unknown"), ("Trae", "com.example.unknown"), ("Void", "com.example.unknown"),
+    ("Positron", "com.example.unknown"), ("Code - OSS", "com.visualstudio.code.oss"),
+    ("BBEdit", "com.barebones.bbedit"), ("TextMate", "com.macromates.TextMate"), ("Emacs", "org.gnu.Emacs"),
+    ("MacVim", "org.vim.MacVim"), ("Script Debugger", "com.latenightsw.ScriptDebugger8"),
+    ("Keyboard Maestro", "com.stairways.keyboardmaestro.editor"), ("Hammerspoon", "org.hammerspoon.Hammerspoon"),
+    ("Docker Desktop", "com.docker.docker"), ("UTM", "com.utmapp.UTM"),
+    ("Parallels Desktop", "com.parallels.desktop.console"), ("VMware Fusion", "com.vmware.fusion"),
+    ("VirtualBox", "org.virtualbox.app.VirtualBox"), ("MacPass", "com.hicknhacksoftware.MacPass"),
+    ("Strongbox", "com.markmcguill.strongbox.mac"), ("Keeper Password Manager", "com.keepersecurity.passwordmanager"),
+    ("Enpass", "in.sinew.Enpass"), ("loginwindow", "com.apple.loginwindow"),
+    ("Authorization", "com.apple.AuthorizationHost"), ("coreauthd", "com.apple.coreauthd"),
+    ("CoreAuthUI", "com.apple.CoreAuthUI"), ("TCC helper", "com.apple.tccd.helper"),
+    ("LA agent", "com.apple.LocalAuthentication.UIAgent2"), ("Code fork", "com.microsoft.VSCode.beta"),
+    ("Instruments", "com.apple.dt.Instruments"), ("cool-retro-term", "com.github.swordfish90.cool-retro-term"),
+])
+def test_never_list_matches_the_app_side(app, bundle):
+    snap = labelled("OK", app=app, bundle_id=bundle)
+    assert risk.blocked(snap), (app, bundle)
+    if bundle != "com.example.unknown":
+        assert risk.app_blocked("Renamed", bundle), bundle
+
+
+def test_never_list_names_its_twin():
+    import inspect
+    assert "app/Sources/HarborApp/ScreenFloor.swift hold the same list; change both" in inspect.getsource(risk)

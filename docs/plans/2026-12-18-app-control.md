@@ -92,55 +92,91 @@ Reading a window is reading untrusted text. A page or a document can say anythin
 and none of it is an instruction to Harbor.
 
 **Never** (refused in the app, at the point where an action is performed, whatever
-the backend asked for):
+the backend asked for; `service/screen/risk.py` and
+`app/Sources/HarborApp/ScreenFloor.swift` hold the same app list):
 
 - password and other secure fields;
-- password managers, Keychain Access and Passwords;
-- macOS sign-in, permission and authentication dialogs;
+- password managers (1Password, Bitwarden, Keeper, Strongbox, MacPass, Enpass and
+  others), Keychain Access and Passwords;
+- macOS sign-in, permission and authentication windows (loginwindow, the
+  authorization and LocalAuthentication agents, TCC);
 - System Settings (and System Preferences), every pane: the settings app as a whole
   is left alone; Harbor's own Mac tools change the few settings it can;
 - terminal apps (Terminal, iTerm, Warp, Ghostty, Tabby, Rio and others);
-- apps that run scripts or code: Script Editor, Automator, Shortcuts, and code
-  editors (VS Code and its builds, Cursor, Windsurf, Zed, Xcode, JetBrains IDEs,
-  Sublime Text, Nova, Android Studio, Fleet). Each has a built-in terminal or a run
-  button that turns typed text into commands, so app control does not work in them;
+- apps that run scripts or code: Script Editor, Script Debugger, Automator,
+  Shortcuts, Keyboard Maestro, Hammerspoon, and code editors (VS Code and its builds
+  and forks such as Cursor, Windsurf, Kiro, Trae, Void, Positron and Code - OSS;
+  Zed, Xcode, JetBrains IDEs, Sublime Text, Nova, BBEdit, TextMate, Emacs, MacVim,
+  Android Studio, Fleet). Each has a built-in terminal or a run button that turns
+  typed text into commands, so app control does not work in them;
 - remote-control apps (Screen Sharing, Remote Desktop, TeamViewer, AnyDesk), which
-  pass keys to another computer;
+  pass keys to another computer, and virtual machines and containers (Docker
+  Desktop, UTM, Parallels Desktop, VMware Fusion, VirtualBox);
 - `open` with a path, a file name ending in `.app` that names a never-list app, or a
   link: apps are opened by name only;
+- `open` or a menu item whose name holds a hidden character (control, zero-width or
+  other format character, private use or unassigned);
 - Harbor's own windows.
 
 An app is matched by its bundle id or its name, with any folder, `.app`, case and
 extra spaces taken away. A never-list app is refused before any card: no "always
 allow" can be given for it.
 
+Names are judged as the app would match them: accents, compatibility forms
+("Ｄｅｌｅｔｅ") and hidden characters are folded away first, so "Dēlete" and
+"Dele​te" are "Delete".
+
 **A card every time** (not something "always allow" can cover):
 
-- a control whose label, value or placeholder says it sends, forwards, posts,
-  submits, deletes, clears, empties, reverts, pays, buys, gets, installs, runs, signs,
-  calls, declines, leaves, blocks, prints, shuts down or restarts something, or shows
-  a price (whole words; a short documented list of safe phrases such as "Get Info"
-  and "Clear Search" is kept apart in `service/screen/risk.py`). A menu is judged on
-  every part of its path, not just the last;
+- a control whose label, value or placeholder says it sends, posts, submits,
+  uploads, deletes, clears, empties, reverts, pays, buys, donates, withdraws,
+  approves, reports, installs, runs, signs, declines, leaves, blocks, prints, shuts
+  down or restarts something, or is only a price ("$4.99", "US$4.99", "4,99 EUR").
+  Words are whole words. "Call", "Order", "Book" and "Reserve" ask on their own or
+  as the first word of a button, link or menu item ("Call Mum", "Order now"), not in
+  a reminder called "Call the plumber". List rows and cells select an item, so
+  their names ("Report.pdf") are not read as actions. A short list of whole labels
+  ("Get Info", "Clear Search") never asks; "Clear Search History" does;
+- a menu item when any part of its path says one of those things. A last item
+  ending in "…" opens a dialog where the real choice is made, so Print…, Share…,
+  Export…, Find…, Replace…, Save…, Open… and Import… don't ask; Delete…, Clear
+  History… and the like still do;
 - Return, when it would press such a control, including the default button of a
-  dialog; Return with any modifier keys in a mail app, and plain Return in a chat app
-  (Messages, Slack, WhatsApp, Signal, Element, Zoom, WeChat and others) or in a
-  browser when Harbor can't tell what has the keyboard;
-- an app switch the request did not name ("Switch to Mail?").
+  dialog (a modified Return is judged the same way); Return with any modifier keys
+  in a mail app, and plain Return in a chat app (Messages, Slack, WhatsApp, Signal,
+  Element, Zoom, WeChat and others) or in a browser when Harbor can't tell what has
+  the keyboard;
+- an app switch the request did not name ("Switch to Mail?");
+- anything in a window Harbor has not been allowed to use yet (the first card for an
+  app asks once and can be remembered for that app). When an action brings such a
+  window up and the answer is no, the action still counts as done; the task ends on
+  the next reading.
+
+"Reply", "Forward" and "Redirect" do not ask: they open a draft, and sending it
+does. Plain Return in a multi-line text area (Notes, TextEdit, a mail body) adds a
+line and does not ask, except in chat apps.
 
 **A card on the model path** (once the model has read a window, whose text may be
 written by anyone):
 
 - typing text that is not taken from your request, in any app (the card shows the
   text and the field);
-- Return in a browser field whose text is not from your request; Return in any other
+- Return in a browser field whose text is not from your request; Return with a
+  modifier in a text area, unless its text is from your request; Return in any other
   text field holding text not from your request, when no default button would be
   pressed instead;
-- pasting (cmd+v), typing single printable keys into a text field, and the app
-  switch keys cmd+tab, cmd+space and cmd+grave;
-- pressing a button with no name.
-- anything in a window Harbor has not been allowed to use yet (the first card for an
-  app asks once and can be remembered for that app).
+- pasting, by cmd+v or from a menu (any menu item starting with "Paste"); typing
+  single printable keys into a text field; the app switch keys cmd+tab, cmd+space
+  and cmd+grave;
+- every other key combo except a short list kept as data in `risk.py`: Escape, Tab,
+  arrows (also with Shift, Option or Command), Page Up/Down, Home, End, Space, and
+  cmd+A, C, F, G, shift+G, Z, shift+Z, S, N, T, L, R, B, I, U, O, =, -, comma, [, ]
+  and 0 to 9. Delete and Forward Delete run only with a text element focused. An
+  app's own shortcuts can delete, send or move things, and Harbor can't know them;
+- pressing a button with no name, or one whose name mixes Latin letters with
+  Cyrillic or Greek ones in a word (a look-alike).
+
+When you named the keys yourself ("press delete"), they run as you asked.
 
 **Runs without asking**: moving around, opening menus, checking a box, typing into a
 field that sends nothing by itself.
