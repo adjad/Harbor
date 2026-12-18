@@ -182,14 +182,18 @@ enum ScreenFloor {
         bundleIDs: [
             "com.raycast.macos", "at.obdev.launchbar", "com.apple.activitymonitor", "com.apple.diskutility",
             "com.apple.migrateassistant", "com.apple.bootcampassistant", "com.apple.directoryutility",
-            "com.apple.console",
+            "com.apple.console", "com.apple.installer",
         ],
-        bundlePrefixes: ["com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar"],
+        // Little Snitch and LuLu decide what may reach the network.
+        bundlePrefixes: [
+            "com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar", "at.obdev.littlesnitch",
+            "com.objective-see.lulu",
+        ],
         names: [
             "raycast", "launchbar", "activity monitor", "disk utility", "migration assistant",
-            "boot camp assistant", "directory utility", "console",
+            "boot camp assistant", "directory utility", "console", "installer", "lulu",
         ],
-        namePrefixes: ["alfred"])
+        namePrefixes: ["alfred", "little snitch"])
 
     // MARK: Harbor itself
 
