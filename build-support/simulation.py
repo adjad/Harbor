@@ -97,6 +97,7 @@ def main():
             ("app-bugs-ci", ["AppBugRules.swift", "ResearchExportName.swift"], "AppBugChecks.swift"),
             ("video-sampler", ["VideoSampler.swift"], "VideoSamplerChecks.swift"),
             ("screen-look-ci", ["ScreenLook.swift"], "ScreenLookChecks.swift"),
+            ("screen-control", ["ScreenLogic.swift", "ScreenFloor.swift"], "ScreenControlChecks.swift"),
             ("media-attachment", ["MediaAttachment.swift", "VideoSampler.swift", "DocumentAttachment.swift"],
              "MediaAttachmentChecks.swift"),
             ("document-attachment", ["DocumentAttachment.swift", "MediaAttachment.swift", "VideoSampler.swift"],

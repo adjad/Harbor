@@ -1,0 +1,620 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import Foundation
+
+/// One `screen_act` request, as the backend sent it (contract.py Action.to_wire
+/// plus `observe` and `max_nodes`).
+struct ScreenActRequest: Sendable {
+    var kind: String
+    var id: Int?
+    var fp: String
+    var text: String
+    var combo: String
+    var path: [String]
+    var direction: String
+    var amount: Int
+    var app: String
+    var observe: Bool
+    var maxNodes: Int?
+
+    init(_ payload: [String: Any]) {
+        kind = payload["kind"] as? String ?? ""
+        id = ScreenActRequest.int(payload["id"])
+        fp = payload["fp"] as? String ?? ""
+        text = payload["text"] as? String ?? ""
+        combo = payload["combo"] as? String ?? ""
+        path = (payload["path"] as? [Any] ?? []).compactMap { $0 as? String }
+        direction = (payload["direction"] as? String ?? "").lowercased()
+        amount = ScreenActRequest.int(payload["amount"]) ?? 1
+        app = payload["app"] as? String ?? ""
+        observe = payload["observe"] as? Bool ?? false
+        maxNodes = ScreenActRequest.int(payload["max_nodes"])
+    }
+
+    static func int(_ value: Any?) -> Int? {
+        if value is Bool { return nil }
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
+        return nil
+    }
+}
+
+// App control's actions (docs/plans/2026-12-18-app-control.md). Runs on
+// ScreenBridge's serial queue. Every action checks, in order: Accessibility,
+// that the person isn't using the Mac, the never list, and that the element is
+// still the one that was shown; then it highlights the target, acts, waits for
+// the window to settle and answers.
+enum ScreenActor {
+    /// When Harbor last posted an event of its own (systemUptime), so the
+    /// "person took over" check doesn't mistake it for theirs. Queue-confined.
+    private static var lastPostedAt: Double?
+
+    static func perform(_ request: ScreenActRequest, state: ScreenTaskState) -> [String: Any] {
+        guard AXIsProcessTrusted() else {
+            return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
+        }
+        guard ["press", "set", "key", "menu", "scroll", "open"].contains(request.kind) else {
+            return ScreenLogic.failure(ScreenLogic.errFailed, "Harbor can't do \"\(ScreenLogic.clean(request.kind, limit: 20))\" in an app.")
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
+        if ScreenLogic.userTookOver(secondsSinceInput: idle, now: now, lastPostedAt: lastPostedAt,
+                                    firstAction: state.actions == 0) {
+            return ScreenLogic.failure(ScreenLogic.errUserActive, "You're using the Mac")
+        }
+        state.actions += 1
+
+        let outcome: Outcome
+        switch request.kind {
+        case "press": outcome = press(request, state: state)
+        case "set": outcome = set(request, state: state)
+        case "key": outcome = key(request)
+        case "menu": outcome = menu(request)
+        case "scroll": outcome = scroll(request, state: state)
+        default: outcome = open(request)
+        }
+
+        var answer: [String: Any]
+        switch outcome {
+        case .done(let settledMS):
+            answer = ["ok": true, "settled_ms": settledMS]
+        case .failed(let failure, let settledMS):
+            answer = failure.wire
+            answer["settled_ms"] = settledMS
+        }
+        let refused = [ScreenLogic.errBlocked, ScreenLogic.errNotPermitted].contains(answer["error"] as? String ?? "")
+        if request.observe, !refused {
+            answer["snapshot"] = ScreenTree.snapshot(state: state, maxNodes: request.maxNodes)
+        }
+        return answer
+    }
+
+    private enum Outcome {
+        case done(Int)
+        case failed(ScreenFailure, Int)
+
+        static func fail(_ code: String, _ detail: String) -> Outcome { .failed(ScreenFailure(code, detail), 0) }
+    }
+
+    // MARK: Resolving the target
+
+    /// The element behind the request's id, checked against the never list.
+    private static func target(_ request: ScreenActRequest, state: ScreenTaskState) -> Result<ScreenTaskState.Record, ScreenFailure> {
+        guard let id = request.id else {
+            return .failure(ScreenFailure(ScreenLogic.errNotFound, "No element was named."))
+        }
+        let resolved = ScreenTree.resolve(id, fp: request.fp, state: state)
+        guard case .success(let record) = resolved else { return resolved }
+        if let blocked = ScreenTree.floorCheck(pid: record.pid, window: ScreenAX.window(of: record.element)) {
+            return .failure(blocked)
+        }
+        return .success(record)
+    }
+
+    /// The app in front, checked against the never list (for key, menu and
+    /// scroll without an element).
+    private static func frontTarget() -> Result<ScreenTree.Front, ScreenFailure> {
+        let found = ScreenTree.front()
+        guard case .success(let front) = found else { return found }
+        let axApp = AXUIElementCreateApplication(front.pid)
+        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+        if let blocked = ScreenTree.floorCheck(pid: front.pid, window: ScreenAX.frontWindow(of: axApp)) {
+            return .failure(blocked)
+        }
+        return .success(front)
+    }
+
+    private static func highlight(_ element: AXUIElement) {
+        guard let frame = ScreenAX.frame(element), frame.width > 0, frame.height > 0 else { return }
+        Task { @MainActor in ScreenHighlight.show(axFrame: frame) }
+    }
+
+    // MARK: press
+
+    private static func press(_ request: ScreenActRequest, state: ScreenTaskState) -> Outcome {
+        let record: ScreenTaskState.Record
+        switch target(request, state: state) {
+        case .failure(let failure): return .failed(failure, 0)
+        case .success(let found): record = found
+        }
+        if record.secure { return .fail(ScreenLogic.errBlocked, "Harbor never uses password fields.") }
+        let el = record.element
+        if ScreenAX.bool(ScreenAX.attr(el, kAXEnabledAttribute as String)) == false {
+            return .fail(ScreenLogic.errFailed, "That control is turned off right now.")
+        }
+        let actions = ScreenAX.actions(el)
+        guard let action = ScreenLogic.pressActions.first(where: actions.contains) else {
+            return .fail(ScreenLogic.errFailed, "That element can't be pressed.")
+        }
+        highlight(el)
+        let settler = ScreenSettler(pid: record.pid)
+        // A press that opens a modal can keep the app from answering: give it a
+        // second, and take "cannot complete" as pressed.
+        AXUIElementSetMessagingTimeout(el, 1.0)
+        let error = AXUIElementPerformAction(el, action as CFString)
+        AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
+        let settled = settler.wait()
+        if error == .success || error == .cannotComplete { return .done(settled) }
+        return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't accept the press."), settled)
+    }
+
+    // MARK: set
+
+    private static func set(_ request: ScreenActRequest, state: ScreenTaskState) -> Outcome {
+        let record: ScreenTaskState.Record
+        switch target(request, state: state) {
+        case .failure(let failure): return .failed(failure, 0)
+        case .success(let found): record = found
+        }
+        if record.secure { return .fail(ScreenLogic.errBlocked, "Harbor never types into password fields.") }
+        guard ScreenLogic.textLikeRoles.contains(record.role) else {
+            return .fail(ScreenLogic.errFailed, "That element doesn't take text.")
+        }
+        guard request.text.count <= ScreenLogic.textLimit else {
+            return .fail(ScreenLogic.errFailed, "That text is longer than Harbor types at once (4,000 characters).")
+        }
+        let el = record.element
+        // Checked again on the live element: a field can turn secure.
+        let roles = ScreenAX.batch(el, [kAXRoleAttribute as String, kAXSubroleAttribute as String])
+        if ScreenLogic.isSecure(role: ScreenAX.text(roles[0]) ?? "", subrole: ScreenAX.text(roles[1]) ?? "") {
+            return .fail(ScreenLogic.errBlocked, "Harbor never types into password fields.")
+        }
+        highlight(el)
+        let settler = ScreenSettler(pid: record.pid)
+        AXUIElementSetMessagingTimeout(el, 1.0)
+        defer { AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout) }
+        let text = request.text
+        _ = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFString)
+        Thread.sleep(forTimeInterval: 0.06)
+        if holds(el, text) { return .done(settler.wait()) }
+
+        // The app ignored the value: focus the field, select all, and paste.
+        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.08)
+        post(keyCode: keyCode(for: "a", fallback: 0x00), flags: .maskCommand, pid: record.pid)
+        Thread.sleep(forTimeInterval: 0.05)
+        if text.isEmpty {
+            post(keyCode: 0x33, flags: [], pid: record.pid)
+        } else {
+            paste(text, pid: record.pid)
+        }
+        let settled = settler.wait()
+        if holds(el, text) { return .done(settled) }
+        return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text."), settled)
+    }
+
+    /// Whether the field now holds exactly `text` (line endings aside).
+    private static func holds(_ el: AXUIElement, _ text: String) -> Bool {
+        let now = ScreenAX.text(ScreenAX.attr(el, kAXValueAttribute as String)) ?? ""
+        let norm = { (s: String) in s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n") }
+        return norm(now) == norm(text)
+    }
+
+    /// Puts `text` on the pasteboard as a transient, concealed item (clipboard
+    /// managers skip those), pastes it into `pid` with ⌘V, then puts the
+    /// person's pasteboard back, unless something else changed it meanwhile.
+    private static func paste(_ text: String, pid: pid_t) {
+        let saved: [[(String, Data)]] = DispatchQueue.main.sync {
+            let board = NSPasteboard.general
+            let items = (board.pasteboardItems ?? []).map { item in
+                item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
+            }
+            board.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            board.writeObjects([item])
+            return items
+        }
+        let ours = DispatchQueue.main.sync { NSPasteboard.general.changeCount }
+        post(keyCode: keyCode(for: "v", fallback: 0x09), flags: .maskCommand, pid: pid)
+        Thread.sleep(forTimeInterval: 0.25)
+        DispatchQueue.main.sync {
+            let board = NSPasteboard.general
+            guard board.changeCount == ours else { return }
+            board.clearContents()
+            guard !saved.isEmpty else { return }
+            let items: [NSPasteboardItem] = saved.map { pairs in
+                let item = NSPasteboardItem()
+                for (type, data) in pairs { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
+                return item
+            }
+            board.writeObjects(items)
+        }
+    }
+
+    // MARK: key
+
+    private static func key(_ request: ScreenActRequest) -> Outcome {
+        guard let combo = ScreenLogic.parseCombo(request.combo) else {
+            return .fail(ScreenLogic.errFailed, "Harbor doesn't know the key \"\(ScreenLogic.clean(request.combo, limit: 40))\".")
+        }
+        let front: ScreenTree.Front
+        switch frontTarget() {
+        case .failure(let failure): return .failed(failure, 0)
+        case .success(let found): front = found
+        }
+        if IsSecureEventInputEnabled() {
+            return .fail(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there.")
+        }
+        let axApp = AXUIElementCreateApplication(front.pid)
+        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+        if let focused = ScreenAX.element(ScreenAX.attr(axApp, kAXFocusedUIElementAttribute as String)) {
+            AXUIElementSetMessagingTimeout(focused, ScreenLogic.messagingTimeout)
+            let roles = ScreenAX.batch(focused, [kAXRoleAttribute as String, kAXSubroleAttribute as String])
+            if ScreenLogic.isSecure(role: ScreenAX.text(roles[0]) ?? "", subrole: ScreenAX.text(roles[1]) ?? "") {
+                return .fail(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there.")
+            }
+        }
+        var flags: CGEventFlags = []
+        if combo.command { flags.insert(.maskCommand) }
+        if combo.shift { flags.insert(.maskShift) }
+        if combo.option { flags.insert(.maskAlternate) }
+        if combo.control { flags.insert(.maskControl) }
+        let code = combo.character.map { keyCode(for: $0, fallback: combo.keyCode) } ?? combo.keyCode
+        let settler = ScreenSettler(pid: front.pid)
+        post(keyCode: code, flags: flags, pid: front.pid)
+        return .done(settler.wait())
+    }
+
+    /// Posts one key press (down and up) to `pid`, never to whatever is in front.
+    private static func post(keyCode: CGKeyCode, flags: CGEventFlags, pid: pid_t) {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: down) else { continue }
+            event.flags = flags
+            event.postToPid(pid)
+            lastPostedAt = ProcessInfo.processInfo.systemUptime
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        lastPostedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// The key code that types `character` in the current keyboard layout, else
+    /// the US layout's. The layout is read on the main thread, as Text Input
+    /// Sources requires.
+    private static func keyCode(for character: Character, fallback: CGKeyCode) -> CGKeyCode {
+        let wanted = Character(String(character).lowercased())
+        let code: CGKeyCode? = DispatchQueue.main.sync { layoutKeyCodes()[wanted] }
+        return code ?? ScreenLogic.usKeyCodes[wanted] ?? fallback
+    }
+
+    private static func layoutKeyCodes() -> [Character: CGKeyCode] {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+        let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+        var table: [Character: CGKeyCode] = [:]
+        data.withUnsafeBytes { raw in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+            for code in 0..<128 {
+                var dead: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
+                                            UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                            &dead, 4, &length, &chars)
+                guard status == noErr, length == 1 else { continue }
+                let text = String(utf16CodeUnits: chars, count: length).lowercased()
+                guard let character = text.first, character.isLetter || character.isNumber || character.isPunctuation
+                        || character.isSymbol, table[character] == nil else { continue }
+                table[character] = CGKeyCode(code)
+            }
+        }
+        return table
+    }
+
+    // MARK: menu
+
+    private static func menu(_ request: ScreenActRequest) -> Outcome {
+        let path = request.path.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !path.isEmpty, path.count <= 6 else {
+            return .fail(ScreenLogic.errFailed, "A menu path needs one to six titles.")
+        }
+        let front: ScreenTree.Front
+        switch frontTarget() {
+        case .failure(let failure): return .failed(failure, 0)
+        case .success(let found): front = found
+        }
+        let axApp = AXUIElementCreateApplication(front.pid)
+        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+        guard let bar = ScreenAX.element(ScreenAX.attr(axApp, kAXMenuBarAttribute as String)) else {
+            return .fail(ScreenLogic.errNotFound, "\(front.name) has no menu bar Harbor can read.")
+        }
+        var items = ScreenAX.children(bar)
+        var current: AXUIElement?
+        for (level, wanted) in path.enumerated() {
+            let titles = items.map { item -> String in
+                AXUIElementSetMessagingTimeout(item, ScreenLogic.messagingTimeout)
+                return ScreenAX.string(item, kAXTitleAttribute as String) ?? ""
+            }
+            guard let index = ScreenLogic.menuMatch(wanted, in: titles) else {
+                return .fail(ScreenLogic.errNotFound, ScreenLogic.menuMissingDetail(wanted, titles: titles))
+            }
+            current = items[index]
+            if level < path.count - 1 {
+                // A menu bar item or a submenu item holds one AXMenu with the items.
+                let menu = ScreenAX.children(items[index]).first {
+                    ScreenAX.string($0, kAXRoleAttribute as String) == "AXMenu"
+                }
+                items = menu.map { ScreenAX.children($0) } ?? []
+            }
+        }
+        guard let item = current else { return .fail(ScreenLogic.errNotFound, "No such menu item.") }
+        if ScreenAX.bool(ScreenAX.attr(item, kAXEnabledAttribute as String)) == false {
+            return .fail(ScreenLogic.errFailed, "That menu item is turned off right now.")
+        }
+        let settler = ScreenSettler(pid: front.pid)
+        AXUIElementSetMessagingTimeout(item, 1.0)
+        let actions = ScreenAX.actions(item)
+        let action = ScreenLogic.pressActions.first(where: actions.contains) ?? "AXPress"
+        let error = AXUIElementPerformAction(item, action as CFString)
+        let settled = settler.wait()
+        if error == .success || error == .cannotComplete { return .done(settled) }
+        return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't accept that menu item."), settled)
+    }
+
+    // MARK: scroll
+
+    private static func scroll(_ request: ScreenActRequest, state: ScreenTaskState) -> Outcome {
+        guard ["up", "down", "left", "right"].contains(request.direction) else {
+            return .fail(ScreenLogic.errFailed, "Scroll needs a direction: up, down, left or right.")
+        }
+        let amount = max(1, min(10, request.amount))
+        var area: AXUIElement?
+        var pid: pid_t
+        var shown: AXUIElement?
+        if request.id != nil {
+            let record: ScreenTaskState.Record
+            switch target(request, state: state) {
+            case .failure(let failure): return .failed(failure, 0)
+            case .success(let found): record = found
+            }
+            pid = record.pid
+            shown = record.element
+            area = scrollArea(containing: record.element)
+        } else {
+            let front: ScreenTree.Front
+            switch frontTarget() {
+            case .failure(let failure): return .failed(failure, 0)
+            case .success(let found): front = found
+            }
+            pid = front.pid
+            let axApp = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+            if let focused = ScreenAX.element(ScreenAX.attr(axApp, kAXFocusedUIElementAttribute as String)) {
+                area = scrollArea(containing: focused)
+            }
+            if area == nil, let window = ScreenAX.frontWindow(of: axApp) { area = firstScrollArea(in: window) }
+        }
+        guard let area else { return .fail(ScreenLogic.errNotFound, "There is nothing to scroll here.") }
+        highlight(shown ?? area)
+        let settler = ScreenSettler(pid: pid)
+
+        // 1. The scroll area's own page actions.
+        if let action = ScreenLogic.pageAction(request.direction), ScreenAX.actions(area).contains(action) {
+            var ok = true
+            for _ in 0..<amount where AXUIElementPerformAction(area, action as CFString) != .success { ok = false; break }
+            if ok { return .done(settler.wait()) }
+        }
+        // 2. The scroll bar's page parts.
+        let vertical = request.direction == "up" || request.direction == "down"
+        let barName = vertical ? kAXVerticalScrollBarAttribute as String : kAXHorizontalScrollBarAttribute as String
+        if let bar = ScreenAX.element(ScreenAX.attr(area, barName)) {
+            let wantedSub = (request.direction == "down" || request.direction == "right") ? "AXIncrementPage" : "AXDecrementPage"
+            if let part = ScreenAX.children(bar).first(where: { ScreenAX.string($0, kAXSubroleAttribute as String) == wantedSub }),
+               ScreenAX.actions(part).contains("AXPress") {
+                var ok = true
+                for _ in 0..<amount where AXUIElementPerformAction(part, "AXPress" as CFString) != .success { ok = false; break }
+                if ok { return .done(settler.wait()) }
+            }
+        }
+        // 3. A scroll-wheel event at the area's centre, posted to its app.
+        guard let frame = ScreenAX.frame(area), frame.width > 0, frame.height > 0,
+              let deltas = ScreenLogic.wheelDeltas(direction: request.direction, amount: amount, size: frame.size) else {
+            return .fail(ScreenLogic.errFailed, "That area can't be scrolled.")
+        }
+        let centre = CGPoint(x: frame.midX, y: frame.midY)
+        let steps = 4
+        for _ in 0..<steps {
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: deltas.dy / Int32(steps), wheel2: deltas.dx / Int32(steps), wheel3: 0) else { continue }
+            event.location = centre
+            event.postToPid(pid)
+            lastPostedAt = ProcessInfo.processInfo.systemUptime
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return .done(settler.wait())
+    }
+
+    /// The element itself when it is a scroll area, else its nearest scroll-area ancestor.
+    private static func scrollArea(containing element: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = element
+        for _ in 0..<16 {
+            guard let el = current else { return nil }
+            AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
+            let role = ScreenAX.string(el, kAXRoleAttribute as String) ?? ""
+            if role == "AXScrollArea" { return el }
+            if role == "AXWindow" || role == "AXApplication" { return nil }
+            current = ScreenAX.element(ScreenAX.attr(el, kAXParentAttribute as String))
+        }
+        return nil
+    }
+
+    private static func firstScrollArea(in window: AXUIElement) -> AXUIElement? {
+        var queue = [window]
+        var visited = 0
+        while !queue.isEmpty, visited < 400 {
+            let el = queue.removeFirst()
+            visited += 1
+            AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
+            if ScreenAX.string(el, kAXRoleAttribute as String) == "AXScrollArea" { return el }
+            queue.append(contentsOf: ScreenAX.children(el))
+        }
+        return nil
+    }
+
+    // MARK: open
+
+    private static func open(_ request: ScreenActRequest) -> Outcome {
+        let query = request.app.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, query.count <= 100 else { return .fail(ScreenLogic.errNotFound, "No app was named.") }
+        let started = ProcessInfo.processInfo.systemUptime
+        let me = ProcessInfo.processInfo.processIdentifier
+        var running = NSWorkspace.shared.runningApplications.first { app in
+            app.activationPolicy == .regular && app.processIdentifier != me
+                && ScreenLogic.appMatches(query, name: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "")
+        }
+        var url = running?.bundleURL
+        if running == nil { url = applicationURL(query) }
+        guard let url else { return .fail(ScreenLogic.errNotFound, "Harbor can't find an app called \"\(ScreenLogic.clean(query, limit: 60))\".") }
+        let bundle = Bundle(url: url)
+        let bundleID = running?.bundleIdentifier ?? bundle?.bundleIdentifier ?? ""
+        let name = running?.localizedName ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        if bundleID.lowercased() == ScreenTree.harborBundleID.lowercased() && !bundleID.isEmpty {
+            return .fail(ScreenLogic.errBlocked, "Harbor doesn't use its own windows.")
+        }
+        if let reason = ScreenLogic.floorReason(bundleID: bundleID, appName: name, harborBundleID: ScreenTree.harborBundleID) {
+            return .fail(ScreenLogic.errBlocked, reason)
+        }
+
+        if let app = running {
+            DispatchQueue.main.sync { _ = app.activate(options: []) }
+        } else {
+            let done = DispatchSemaphore(value: 0)
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            final class Box: @unchecked Sendable { var app: NSRunningApplication? }
+            let box = Box()
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
+                box.app = app
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 5)
+            running = box.app
+        }
+        // Up to 5 s in all for it to be in front with a window.
+        while ProcessInfo.processInfo.systemUptime - started < 5 {
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.bundleIdentifier == bundleID || (running != nil && front.processIdentifier == running?.processIdentifier) {
+                let axApp = AXUIElementCreateApplication(front.processIdentifier)
+                AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+                if ScreenAX.frontWindow(of: axApp) != nil {
+                    return .done(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return .failed(ScreenFailure(ScreenLogic.errTimeout, "\(name) didn't come to the front with a window."),
+                       Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+    }
+
+    /// An app's location by bundle id, or by name in the usual folders.
+    private static func applicationURL(_ query: String) -> URL? {
+        if query.contains("."), !query.contains(" "), !query.lowercased().hasSuffix(".app"),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) {
+            return url
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                       "/Applications/Utilities", home + "/Applications", "/System/Library/CoreServices/Applications"]
+        for folder in folders {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { continue }
+            for entry in names where entry.hasSuffix(".app")
+                && ScreenLogic.appMatches(query, name: String(entry.dropLast(4)), bundleID: "") {
+                return URL(fileURLWithPath: folder).appendingPathComponent(entry)
+            }
+        }
+        return nil
+    }
+}
+
+/// Waits for an app's window to settle after an action: an AXObserver on the
+/// app counts its change notifications, and the wait ends once none has come
+/// for 180 ms (after at least 80 ms), or after 2 s (ScreenLogic.settled). No
+/// screen capture. Create it before the action, call `wait()` after.
+final class ScreenSettler {
+    private final class Box {
+        var lastChange: Double = 0
+    }
+
+    private static let notifications: [String] = [
+        kAXValueChangedNotification as String, kAXLayoutChangedNotification as String,
+        kAXCreatedNotification as String, kAXUIElementDestroyedNotification as String,
+        kAXFocusedUIElementChangedNotification as String, kAXFocusedWindowChangedNotification as String,
+        kAXWindowCreatedNotification as String, kAXSheetCreatedNotification as String,
+        kAXMenuOpenedNotification as String, kAXMenuClosedNotification as String,
+        kAXTitleChangedNotification as String, kAXSelectedRowsChangedNotification as String,
+        kAXSelectedChildrenChangedNotification as String, kAXRowCountChangedNotification as String,
+        "AXLoadComplete",
+    ]
+
+    private var observer: AXObserver?
+    private let app: AXUIElement
+    private let box = Box()
+    private let runLoop = CFRunLoopGetCurrent()
+
+    init(pid: pid_t) {
+        app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, ScreenLogic.messagingTimeout)
+        var created: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            Unmanaged<Box>.fromOpaque(refcon).takeUnretainedValue().lastChange = ProcessInfo.processInfo.systemUptime
+        }
+        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
+        observer = created
+        let refcon = Unmanaged.passUnretained(box).toOpaque()
+        for name in Self.notifications {
+            _ = AXObserverAddNotification(created, app, name as CFString, refcon)
+        }
+        CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(created), .defaultMode)
+    }
+
+    /// Runs this thread's run loop until the app is quiet; the milliseconds waited.
+    func wait() -> Int {
+        let from = ProcessInfo.processInfo.systemUptime
+        while true {
+            let now = ProcessInfo.processInfo.systemUptime
+            let since = now - max(from, box.lastChange)
+            if ScreenLogic.settled(elapsed: now - from, sinceChange: since) { break }
+            if observer != nil {
+                CFRunLoopRunInMode(.defaultMode, 0.02, true)
+            } else {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
+        finish()
+        return Int((ProcessInfo.processInfo.systemUptime - from) * 1000)
+    }
+
+    private func finish() {
+        guard let observer else { return }
+        self.observer = nil
+        CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
+        for name in Self.notifications { _ = AXObserverRemoveNotification(observer, app, name as CFString) }
+    }
+
+    deinit { finish() }
+}

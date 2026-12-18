@@ -1,0 +1,152 @@
+import AppKit
+import Foundation
+
+/// App control's link to the backend (docs/plans/2026-12-18-app-control.md).
+///
+/// Three events arrive on the assistant event stream (OverlayModel hands them
+/// here), each with an `action_id` that is answered exactly once through
+/// `POST /assistant/action_result`, also on error, and within 20 s whatever
+/// happens:
+/// - `screen_snapshot` {action_id, task_id, max_nodes} → the snapshot (ScreenTree);
+/// - `screen_act` {action_id, task_id, kind, …, observe, max_nodes} → the result
+///   (ScreenActor), with the snapshot after settling when `observe` is true;
+/// - `screen_end` {action_id, task_id} → {ok: true}: the task's element numbers
+///   are forgotten, anything switched on is switched off, the highlight hides.
+///
+/// A task begins with the first event carrying a new `task_id`; a new one ends
+/// the old one (one task at a time), and a task that sees no event for 120 s is
+/// ended here. All the work runs on one serial queue, off the main thread.
+/// Nothing happens unless the person switched app control on (`isEnabled`).
+enum ScreenBridge {
+    /// The one setting: app control is off until the person turns it on.
+    static let enabledKey = "HarborAppControlEnabled"
+
+    /// Whether app control is on. The only place the setting is read.
+    static func isEnabled() -> Bool {
+        UserDefaults.standard.bool(forKey: enabledKey)
+    }
+
+    private static let queue = DispatchQueue(label: "harbor.screen", qos: .userInitiated)
+
+    // Confined to `queue`.
+    private static var task: ScreenTaskState?
+    private static var idleTimer: DispatchSourceTimer?
+
+    /// Hands one backend event to app control. Returns at once; the answer is posted later.
+    static func receive(_ type: String, _ payload: [String: Any]) {
+        let actionID = payload["action_id"] as? String ?? ""
+        guard !actionID.isEmpty else { return }
+        let answer = Answer(actionID: actionID)
+        guard isEnabled() else {
+            queue.async { endTask() }
+            answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "off"))
+            return
+        }
+        let taskID = payload["task_id"] as? String ?? ""
+        guard !taskID.isEmpty else {
+            answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "The request named no task."))
+            return
+        }
+        let act = ScreenActRequest(payload)
+        let maxNodes = ScreenActRequest.int(payload["max_nodes"])
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + ScreenLogic.eventCeiling) {
+            answer.send(ScreenLogic.failure(ScreenLogic.errTimeout, "The app took too long to answer."))
+        }
+        queue.async {
+            let result: [String: Any]
+            switch type {
+            case "screen_end":
+                if task?.taskID == taskID { endTask() }
+                result = ["ok": true]
+            case "screen_snapshot":
+                result = ScreenTree.snapshot(state: begin(taskID), maxNodes: maxNodes)
+            case "screen_act":
+                result = ScreenActor.perform(act, state: begin(taskID))
+            default:
+                result = ScreenLogic.failure(ScreenLogic.errFailed, "Unknown app control event.")
+            }
+            answer.send(result)
+        }
+    }
+
+    /// The task for `taskID`, starting it (and ending any other) when it is new.
+    private static func begin(_ taskID: String) -> ScreenTaskState {
+        if let current = task, current.taskID == taskID {
+            current.lastEvent = Date()
+            armIdleTimer()
+            return current
+        }
+        endTask()
+        let state = ScreenTaskState(taskID: taskID)
+        task = state
+        armIdleTimer()
+        return state
+    }
+
+    private static func armIdleTimer() {
+        idleTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + ScreenLogic.idleTimeout)
+        timer.setEventHandler {
+            guard let current = task, Date().timeIntervalSince(current.lastEvent) >= ScreenLogic.idleTimeout - 1 else { return }
+            endTask()
+        }
+        idleTimer = timer
+        timer.resume()
+    }
+
+    /// Ends the current task: switches back off what it switched on, forgets
+    /// its numbers and hides the highlight.
+    private static func endTask() {
+        idleTimer?.cancel()
+        idleTimer = nil
+        guard let current = task else { return }
+        task = nil
+        ScreenTree.restore(current)
+        Task { @MainActor in ScreenHighlight.hide() }
+    }
+
+    /// One event's answer, sent once: the first of the work's result and the
+    /// 20 s ceiling wins.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sent = false
+        let actionID: String
+
+        init(actionID: String) { self.actionID = actionID }
+
+        func send(_ result: [String: Any]) {
+            lock.lock()
+            if sent { lock.unlock(); return }
+            sent = true
+            lock.unlock()
+            ScreenBridge.post(actionID: actionID, result: result)
+        }
+    }
+
+    /// Posts a result as WhatsAppSender and OutboundSender do: checked and
+    /// retried, keyed by action_id. `error` is present only when `ok` is false.
+    private static func post(actionID: String, result: [String: Any]) {
+        var payload = result
+        payload["action_id"] = actionID
+        if payload["ok"] as? Bool == true { payload.removeValue(forKey: "error") }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            NSLog("%@", "Harbor app control: a result couldn't be encoded")
+            return
+        }
+        var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("assistant/action_result"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        req.timeoutInterval = 10
+        let request = req
+        Task.detached(priority: .userInitiated) {
+            let delivered = await ResultPost.deliver {
+                let (_, response) = try await URLSession.shared.data(for: request)
+                return (response as? HTTPURLResponse)?.statusCode ?? 0
+            }
+            if !delivered { NSLog("%@", "Harbor app control: the result for an action couldn't be posted") }
+        }
+    }
+}
