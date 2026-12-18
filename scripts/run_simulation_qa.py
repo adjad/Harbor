@@ -599,6 +599,10 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_plan_once_each.py",
     # Ask stall nudge (one retry on a promise-only final): fake model client, synthetic tools.
     "tests/test_ask_stall_guard.py",
+    # A closing "I'm also checking X now…" after a tool ran gets one more step or
+    # is dropped; owed-reply questions read the mail when the day plan's waiting
+    # list is incomplete: fake model client, synthetic tools; no model or network.
+    "tests/test_ask_pending_work.py",
     # Ask claims with no tool call, a bare "yes" to a create offer, and the
     # stored reply of a draft turn: fake model clients, synthetic tools, the
     # synthetic /agent entrypoint over a scratch SessionStore; no model or network.

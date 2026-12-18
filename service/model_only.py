@@ -883,6 +883,75 @@ EMAILS_TO_ANSWER_HINT = (
 )
 
 
+# The mail reads EMAILS_TO_ANSWER_HINT names, in the order the host offers them.
+ASK_MAIL_READS = ("summarize_emails", "view_emails")
+_PLAN_WAITING_HEAD = "Waiting on a reply from you:"
+
+
+def day_plan_needs_mail_read(plan: str | None) -> bool:
+    """The day plan cannot answer "which emails do I still owe a reply?" on its
+    own, by EMAILS_TO_ANSWER_HINT's own rules: no plan came back, mail and texts
+    were not analyzed, the waiting list was capped ("…and N more"), or the plan
+    was cut at its length limit. An empty waiting list from an analyzed plan is
+    an answer ("nobody is waiting"), not a gap."""
+    if not (plan or "").strip():
+        return True
+    lines = [line.strip() for line in plan.splitlines() if line.strip()]
+    if any("have not been analyzed" in line for line in lines):
+        return True
+    if lines[-1].startswith("- …") and not lines[-1].startswith("- …and "):
+        return True                                   # proactive_tools._finish's cut marker
+    in_waiting = False
+    for line in lines:
+        if not line.startswith("- "):
+            in_waiting = line == _PLAN_WAITING_HEAD
+        elif in_waiting and re.match(r"- …and \d+ more\b", line):
+            return True
+    return False
+
+
+# A closing line that says more work is under way after some tools ran: "I am
+# also checking the recent inbox now to see if there are any other open
+# questions…" (2026-12-18 export, Gemma 4 E4B). The turn ends when the reply
+# ends, so that check never happens. Only the reply's last sentences count: a
+# "Let me check… here is what I found" earlier in an answer is narration of work
+# already done. Never an offer or a question ("If you'd like, I can check…",
+# "Should I look at older mail?"), never a line that states a result after a colon.
+# Look-up verbs only: "I'm running Gemma on this Mac" is an answer, and "I'll call
+# `calculate`" is _announced_tool_call's case in the agent loop.
+_PENDING_WORK = re.compile(
+    r"^(?:(?:and|also|meanwhile|now|next|then|in\s+the\s+meantime)[,\s]+)*"
+    r"(?:i(?:'m|\s+am)\s+(?:(?:also|now|just|still|currently|quickly|going\s+to|about\s+to)\s+)*"
+    r"(?:checking|looking|searching|reading|pulling|scanning|going\s+through|digging|reviewing|fetching"
+    r"|grabbing|check|look|search|read|pull|scan|go\s+through|dig|review|fetch"
+    r"|grab|see\s+(?:if|whether|what)|find)"
+    r"|(?:i(?:'ll|\s+will)|let\s+me)\s+(?:(?:also|now|just|quickly|then|next|go\s+ahead\s+and)\s+)*"
+    r"(?:check|look|search|read|pull|scan|go\s+through|dig|review|fetch|grab"
+    r"|see\s+(?:if|whether|what)|find|take\s+a\s+look)"
+    r"|(?:checking|looking\s+through|searching|scanning|reading)\b[^.!?]{0,80}\bnow\b"
+    r"|one\s+moment|give\s+me\s+a\s+(?:moment|sec(?:ond)?)|hang\s+on|stand\s+by)\b", re.I)
+_PENDING_NOT = re.compile(r"\?|:\s*\S|\bif\s+you\b|\blet\s+me\s+know\b|\bwould\s+you\b|\bwant\s+me\b"
+                          r"|\bshould\s+i\b|\bif\s+(?:needed|necessary)\b", re.I)
+_REPLY_SENTENCE = re.compile(r"[^\n.!?…]*(?:[.!?…]+|\n|$)")
+_MARKUP_EDGE = re.compile(r"^[\s*_>#-]+|[\s*_]+$")
+
+
+def split_pending_work(text: str) -> tuple[str, str]:
+    """(the reply without its closing "I'm also checking X now…" sentences,
+    those sentences). The second is "" when the reply ends on anything else."""
+    text = text or ""
+    cut = len(text)
+    spans = [m.span() for m in _REPLY_SENTENCE.finditer(text) if m.group().strip()]
+    for start, end in reversed(spans):
+        sentence = _MARKUP_EDGE.sub("", text[start:end].strip().replace("’", "'"))
+        if _PENDING_NOT.search(sentence) or not _PENDING_WORK.match(sentence):
+            break
+        cut = start
+    if cut == len(text):
+        return text, ""
+    return text[:cut].rstrip(), text[cut:].strip()
+
+
 _EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
