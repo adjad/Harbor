@@ -239,8 +239,27 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      # Ubuntu's packages for the build, as fetched on an earlier run: the build runs with no
+      # network and apt checks every one against Ubuntu's keys in the pinned image, so a kept
+      # copy only spares the archive. A pin or inside.sh change fetches afresh, and so does the
+      # nightly run, which shows the archive itself still gives the same bytes.
+      - name: Restore Ubuntu's packages
+        id: apt-cache
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-mirror
+          key: harbor-native-apt-${{ matrix.arch }}-${{ hashFiles('linux/packaging/native/pins.json', 'linux/packaging/native/inside.sh') }}
       - name: Build the compiled parts
-        run: python3 linux/packaging/native/build_native.py --out "$RUNNER_TEMP/native"
+        run: python3 linux/packaging/native/build_native.py --out "$RUNNER_TEMP/native" --apt-mirror "$RUNNER_TEMP/apt-mirror"
+      - name: Save Ubuntu's packages
+        # Only a copy that built the committed bytes, and only from these two branches, which
+        # every pull request can read; same rule as the model below.
+        if: github.event_name != 'schedule' && steps.apt-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/linux/full')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-mirror
+          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
       # Also when the sums do not match: what differs is in here.
       - name: Upload the compiled parts
         if: always()
