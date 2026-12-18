@@ -35,6 +35,14 @@ final class ScreenTaskState {
     /// front pid, the focused element and the default button it reported. Nil
     /// before the first snapshot and after one that was refused or failed.
     var keyTarget: ScreenLogic.KeyTarget<ScreenElementKey>?
+    /// The app the last snapshot sent was read from, and the other processes
+    /// its walk accepted (checked against the never list). Every action is
+    /// bound to these; nil and empty under the same rule as `keyTarget`.
+    var snapshotPID: pid_t?
+    var acceptedPIDs: Set<pid_t> = []
+    /// When Harbor last answered an event of this task (systemUptime): input
+    /// after it, not aimed at Harbor, is the person taking over.
+    var lastAnswerAt: Double?
     var lastEvent = Date()
     /// Actions performed so far: the first is never refused for the person's input.
     var actions = 0
@@ -48,9 +56,15 @@ final class ScreenTaskState {
 
 /// Small Accessibility helpers shared by the reader and the actor.
 enum ScreenAX {
+    /// The value as an element, with the messaging timeout set on it: every
+    /// element app control calls into comes through here or is an application
+    /// element with the timeout set where it is made, so no call waits on a
+    /// stuck app for longer than the timeout.
     static func element(_ value: CFTypeRef?) -> AXUIElement? {
         guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+        let el = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
+        return el
     }
 
     static func copy(_ el: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
@@ -272,6 +286,9 @@ enum ScreenTree {
         if read == .success, ScreenAX.bool(before) == true { return }
         guard AXUIElementSetAttributeValue(axApp, name, kCFBooleanTrue) == .success else { return }
         state.manualAccessibilityPIDs.insert(front.pid)
+        switchedOnLock.lock()
+        switchedOn.insert(front.pid)
+        switchedOnLock.unlock()
         Thread.sleep(forTimeInterval: 0.3)
     }
 
@@ -279,11 +296,43 @@ enum ScreenTree {
     static func restore(_ state: ScreenTaskState) {
         let pids = state.manualAccessibilityPIDs
         state.manualAccessibilityPIDs = []
+        switchOff(pids)
+    }
+
+    /// Every app AXManualAccessibility is on for because of app control, across
+    /// tasks, so Harbor quitting mid-task can still switch it off. Guarded by
+    /// `switchedOnLock`: written on the queue, read at termination on main.
+    private static let switchedOnLock = NSLock()
+    private static var switchedOn: Set<pid_t> = []
+
+    /// At Harbor's termination: switches AXManualAccessibility off everywhere
+    /// app control switched it on. Bounded by the messaging timeout per app.
+    static func restoreAllForTermination() {
+        switchedOnLock.lock()
+        let pids = switchedOn
+        switchedOnLock.unlock()
+        switchOff(pids)
+    }
+
+    private static func switchOff(_ pids: Set<pid_t>) {
         for pid in pids where NSRunningApplication(processIdentifier: pid) != nil {
             let axApp = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
             AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanFalse)
         }
+        switchedOnLock.lock()
+        switchedOn.subtract(pids)
+        switchedOnLock.unlock()
+    }
+
+    /// The process holding the keyboard system-wide, unless it is Harbor or
+    /// can't be read (then nil).
+    static func keyboardPID() -> pid_t? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, ScreenLogic.messagingTimeout)
+        guard let app = ScreenAX.element(ScreenAX.attr(systemWide, kAXFocusedApplicationAttribute as String)),
+              let pid = ScreenAX.pid(app), pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        return pid
     }
 
     // MARK: Reading
@@ -294,6 +343,8 @@ enum ScreenTree {
         let started = DispatchTime.now().uptimeNanoseconds
         // Set again only when this snapshot is sent with a window in it.
         state.keyTarget = nil
+        state.snapshotPID = nil
+        state.acceptedPIDs = []
         guard AXIsProcessTrusted() else {
             return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
         }
@@ -315,6 +366,7 @@ enum ScreenTree {
 
         var walk = Walk(state: state, pid: front.pid, cap: ScreenLogic.clampNodes(maxNodes),
                         deadline: started + UInt64(ScreenLogic.walkBudget * 1_000_000_000))
+        if let pid = ScreenAX.pid(window), pid != front.pid { walk.accepted.insert(pid) }
 
         // The window itself: title, modality, its default and cancel buttons.
         let windowNames = [kAXTitleAttribute as String, kAXSubroleAttribute as String, kAXModalAttribute as String,
@@ -331,11 +383,13 @@ enum ScreenTree {
         // default and cancel buttons are the ones Return and Escape press.
         let buttons = ScreenAX.windowButtons(window)
         let modal = ScreenAX.bool(w[2]) == true || subrole == "AXDialog" || subrole == "AXSystemDialog" || buttons.sheet
-        // A sheet first: it is what the person is looking at.
-        let ordered = children.sorted { a, b in
-            (ScreenAX.string(a, kAXRoleAttribute as String) == "AXSheet" ? 0 : 1)
-                < (ScreenAX.string(b, kAXRoleAttribute as String) == "AXSheet" ? 0 : 1)
-        }
+        // A sheet first: it is what the person is looking at. Roles are read
+        // once, never from inside the sort's comparator.
+        let roles = children.map { ScreenAX.string($0, kAXRoleAttribute as String) ?? "" }
+        let ordered = zip(children, roles).enumerated().sorted { a, b in
+            let rankA = a.element.1 == "AXSheet" ? 0 : 1, rankB = b.element.1 == "AXSheet" ? 0 : 1
+            return rankA != rankB ? rankA < rankB : a.offset < b.offset
+        }.map { $0.element.0 }
         if clip.isNull { clip = .zero }
         for child in ordered {
             guard walk.goOn else { break }
@@ -363,6 +417,10 @@ enum ScreenTree {
             return blocked.wire
         }
 
+        // The app every following action is bound to, and the other processes
+        // this walk accepted.
+        state.snapshotPID = front.pid
+        state.acceptedPIDs = walk.accepted
         // What Return and Space would act on, as this snapshot reports it.
         state.keyTarget = ScreenLogic.KeyTarget(
             pid: front.pid,
@@ -387,6 +445,12 @@ enum ScreenTree {
         var visited = 0
         var timeouts = 0
         var truncated = false
+        /// Elements entered in this walk: an app that reports a cycle is not
+        /// walked twice round it.
+        var seen: Set<ScreenElementKey> = []
+        /// Other processes met in this walk, and whether the never list let them through.
+        var verdicts: [pid_t: Bool] = [:]
+        var accepted: Set<pid_t> = []
 
         init(state: ScreenTaskState, pid: pid_t, cap: Int, deadline: UInt64) {
             self.state = state
@@ -397,6 +461,19 @@ enum ScreenTree {
 
         var goOn: Bool {
             !truncated
+        }
+
+        /// Whether an element's process may be read: the window's app, or
+        /// another process the never list lets through (checked once per walk).
+        /// An element whose process can't be told is skipped.
+        mutating func allows(_ el: AXUIElement) -> Bool {
+            guard let owner = ScreenAX.pid(el) else { return false }
+            if owner == pid { return true }
+            if let verdict = verdicts[owner] { return verdict }
+            let ok = ScreenTree.floorCheck(pid: owner) == nil
+            verdicts[owner] = ok
+            if ok { accepted.insert(owner) }
+            return ok
         }
 
         private mutating func checkLimits() -> Bool {
@@ -482,8 +559,14 @@ enum ScreenTree {
         /// the nearest emitted ancestor. Returns false when it was off screen.
         @discardableResult
         mutating func visit(_ el: AXUIElement, parent: Int?, depth: Int, clip: CGRect, inScroll: Bool,
-                            ancestors: [String]) -> Bool {
+                            ancestors: [String], level: Int = 0) -> Bool {
             guard checkLimits() else { return true }
+            let entering = ScreenElementKey(element: el)
+            guard ScreenLogic.walkEnters(level: level, alreadyVisited: seen.contains(entering)) else { return true }
+            seen.insert(entering)
+            // Another process's element (a web view, a plug-in) only when the
+            // never list lets that process through; otherwise its subtree is skipped.
+            guard allows(el) else { return true }
             visited += 1
             guard let r = read(el) else { return true }
             let visibility = ScreenLogic.visibility(of: r.frame, in: clip)
@@ -531,7 +614,7 @@ enum ScreenTree {
                     }
                 }
                 if !visit(child, parent: here, depth: childDepth, clip: childClip, inScroll: scrolls,
-                          ancestors: childAncestors) {
+                          ancestors: childAncestors, level: level + 1) {
                     hidden += 1
                 }
             }
@@ -566,7 +649,7 @@ enum ScreenTree {
             node.canScroll = inScroll || r.role == "scrollarea"
             node.fp = ScreenLogic.fingerprint(role: r.role, label: r.label, ancestors: ancestors)
             state.records[id] = ScreenTaskState.Record(element: el, role: r.role, label: r.label, ancestors: ancestors,
-                                                       secure: r.secure, pid: pid, fp: node.fp)
+                                                       secure: r.secure, pid: ScreenAX.pid(el) ?? pid, fp: node.fp)
             nodes.append(node)
             emitted[key] = nodes.count - 1
             return nodes.count - 1
@@ -577,6 +660,7 @@ enum ScreenTree {
         mutating func ensure(_ el: AXUIElement) -> Int? {
             let key = ScreenElementKey(element: el)
             if let index = emitted[key] { return nodes[index].id }
+            guard allows(el) else { return nil }
             guard let r = read(el) else { return nil }
             let index = emit(el, key: key, r, parent: nil, depth: 0, inScroll: false, ancestors: [])
             return nodes[index].id

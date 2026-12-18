@@ -5,9 +5,9 @@ import Foundation
 /// function `ScreenLogic.floorReason`, so it can be checked without
 /// Accessibility.
 ///
-/// service/screen/risk.py has the matching list on the backend side. Change both
-/// together: the backend refuses first, and this list is the floor that holds
-/// even when the backend is wrong.
+/// service/screen/risk.py and app/Sources/HarborApp/ScreenFloor.swift hold the
+/// same list; change both. The backend refuses first, and this list is the
+/// floor that holds even when the backend is wrong.
 ///
 /// Bundle ids are compared lower-cased, exactly or by prefix. Names are
 /// compared lower-cased against the app's localized name (and, for `open`, the
@@ -23,7 +23,8 @@ enum ScreenFloor {
     }
 
     /// Checked in this order; the first match gives the reason.
-    static let groups: [Listing] = [passwords, systemAgents, systemSettings, terminals, scripting, codeEditors, remoteControl]
+    static let groups: [Listing] = [passwords, systemAgents, systemSettings, terminals, scripting, codeEditors,
+                                    remoteControl, virtualMachines]
 
     // MARK: Password managers
 
@@ -41,7 +42,7 @@ enum ScreenFloor {
         // Vendors that make only password products: any of their bundles counts.
         bundlePrefixes: [
             "com.1password.", "com.agilebits.", "com.bitwarden.", "com.lastpass.", "com.dashlane.",
-            "org.keepassxc.", "in.sinew.enpass", "me.proton.pass", "com.nordsec.nordpass",
+            "org.keepassxc.", "in.sinew.enpass", "me.proton.pass", "com.nordsec.",
             "com.keepersecurity.", "com.apple.passwords", "com.apple.keychainaccess",
         ],
         // "passwords" only whole: the word is too common to match as a prefix.
@@ -59,13 +60,15 @@ enum ScreenFloor {
             "com.apple.securityagent", "com.apple.coreservices.uiagent", "com.apple.usernotificationcenter",
             "com.apple.coreautha", "com.apple.coreauthd", "com.apple.localauthentication.uiagent",
             "com.apple.accessibility.universalaccessauthwarn", "com.apple.loginwindow",
-            "com.apple.tccd", "com.apple.tcc", "com.apple.authorizationhost",
+            "com.apple.tccd", "com.apple.tcc", "com.apple.authorizationhost", "com.apple.coreauthui",
         ],
-        bundlePrefixes: ["com.apple.localauthentication", "com.apple.tcc.", "com.apple.securityagent"],
+        bundlePrefixes: [
+            "com.apple.localauthentication", "com.apple.tcc.", "com.apple.securityagent", "com.apple.coreauthui",
+        ],
         names: [
             "securityagent", "coreautha", "coreauthd", "coreservicesuiagent", "coreservices ui agent",
             "usernotificationcenter", "universalaccessauthwarn", "loginwindow", "tccd", "authorizationhost",
-            "localauthenticationuiagent",
+            "localauthenticationuiagent", "coreauthui",
         ],
         namePrefixes: [])
 
@@ -87,7 +90,7 @@ enum ScreenFloor {
             "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "dev.warp.warp",
             "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty", "io.alacritty",
             "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio",
-            "com.github.swordfish90.cool-retro-term",
+            "com.github.swordfish90.cool-retro-term", "com.yourcompany.cool-retro-term",
         ],
         bundlePrefixes: [
             "dev.warp.", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
@@ -103,10 +106,17 @@ enum ScreenFloor {
 
     static let scripting = Listing(
         reason: "Harbor never uses apps that run scripts.",
-        bundleIDs: ["com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts"],
-        bundlePrefixes: ["com.apple.scripteditor", "com.apple.automator", "com.apple.shortcuts"],
-        names: ["script editor", "automator", "shortcuts"],
-        namePrefixes: [])
+        bundleIDs: [
+            "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
+            "com.latenightsw.scriptdebugger8", "com.stairways.keyboardmaestro.editor",
+            "com.stairways.keyboardmaestro.engine", "org.hammerspoon.hammerspoon",
+        ],
+        bundlePrefixes: [
+            "com.apple.scripteditor", "com.apple.automator", "com.apple.shortcuts", "com.latenightsw.scriptdebugger",
+            "com.stairways.keyboardmaestro", "org.hammerspoon.",
+        ],
+        names: ["script editor", "automator", "shortcuts", "hammerspoon"],
+        namePrefixes: ["script debugger", "keyboard maestro"])
 
     // MARK: Code editors and IDEs (they run code and hold terminals)
 
@@ -116,17 +126,22 @@ enum ScreenFloor {
             "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.vscodium", "com.vscodium.codium",
             "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.zed", "dev.zed.zed-preview",
             "com.apple.dt.xcode", "com.sublimetext.4", "com.sublimetext.3", "com.panic.nova",
-            "com.google.android.studio",
+            "com.google.android.studio", "dev.kiro.desktop", "com.trae.app", "com.voideditor.code",
+            "com.rstudio.positron", "com.visualstudio.code.oss", "com.barebones.bbedit", "com.macromates.textmate",
+            "com.macromates.textmate.preview", "org.gnu.emacs", "org.gnu.aquamacs", "org.vim.macvim",
         ],
         // JetBrains (IntelliJ, PyCharm, Fleet, Toolbox and the rest).
         bundlePrefixes: [
             "com.jetbrains.", "com.microsoft.vscode", "com.vscodium", "dev.zed.zed", "com.sublimetext.",
-            "com.apple.dt.xcode", "com.google.android.studio", "com.exafunction.windsurf",
+            "com.apple.dt.", "com.google.android.studio", "com.exafunction.", "dev.kiro.", "com.trae.",
+            "com.voideditor.", "com.rstudio.positron", "com.visualstudio.code", "com.barebones.bbedit",
+            "com.macromates.textmate", "org.gnu.emacs", "org.vim.macvim",
         ],
         names: [
             "visual studio code", "code", "code - insiders", "visual studio code - insiders", "vscodium",
             "cursor", "windsurf", "zed", "zed preview", "xcode", "sublime text", "nova", "android studio",
-            "fleet", "aqua",
+            "fleet", "aqua", "kiro", "trae", "void", "positron", "code - oss", "bbedit", "textmate", "emacs",
+            "aquamacs", "macvim",
         ],
         namePrefixes: [
             "intellij idea", "pycharm", "webstorm", "phpstorm", "goland", "clion", "rider", "rubymine",
@@ -146,9 +161,23 @@ enum ScreenFloor {
         names: ["screen sharing", "remote desktop", "apple remote desktop", "teamviewer", "anydesk"],
         namePrefixes: ["teamviewer", "anydesk"])
 
+    // MARK: Virtual machines and containers (each runs a whole other machine)
+
+    static let virtualMachines = Listing(
+        reason: "Harbor never uses virtual machines or container apps.",
+        bundleIDs: [
+            "com.docker.docker", "com.utmapp.utm", "com.parallels.desktop.console", "com.vmware.fusion",
+            "org.virtualbox.app.virtualbox",
+        ],
+        bundlePrefixes: ["com.docker.", "com.utmapp.", "com.parallels.", "com.vmware.", "org.virtualbox."],
+        names: ["docker", "docker desktop", "utm", "virtualbox", "vmware fusion"],
+        namePrefixes: ["parallels desktop", "vmware fusion"])
+
     // MARK: Harbor itself
 
     /// Harbor's own bundle id is added at run time (Bundle.main); these cover
     /// its helpers and other builds.
     static let harborBundlePrefixes: [String] = ["com.harbor."]
+    /// Any bundle id containing this is Harbor's (helpers, previews, builds).
+    static let harborBundleWord = "harbor"
 }

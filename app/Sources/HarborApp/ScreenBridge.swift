@@ -59,9 +59,19 @@ enum ScreenBridge {
         ScreenBridge.queue.async { ScreenBridge.endTask() }
     }
 
+    /// Switches AXManualAccessibility back off if Harbor quits mid-task. It
+    /// runs on the main thread and never waits on the queue (which may be
+    /// waiting on the main thread itself).
+    private static let terminateObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+        ScreenTree.restoreAllForTermination()
+    }
+
     /// Hands one backend event to app control. Returns at once; the answer is posted later.
     static func receive(_ type: String, _ payload: [String: Any]) {
         _ = flagObserver
+        _ = terminateObserver
+        ScreenActor.installInputMonitor()
         let actionID = payload["action_id"] as? String ?? ""
         guard !actionID.isEmpty else { return }
         guard firstSight(actionID) else {
@@ -116,8 +126,14 @@ enum ScreenBridge {
                 answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "Unknown app control event."))
                 return
             }
-            // A snapshot the backend never received is not one it judged by.
-            if !answer.send(result) { state.keyTarget = nil }
+            if answer.send(result) {
+                state.lastAnswerAt = ProcessInfo.processInfo.systemUptime
+            } else {
+                // A snapshot the backend never received is not one it judged by.
+                state.keyTarget = nil
+                state.snapshotPID = nil
+                state.acceptedPIDs = []
+            }
         }
     }
 
