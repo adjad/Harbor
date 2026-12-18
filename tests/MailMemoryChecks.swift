@@ -87,7 +87,11 @@ enum MailMemoryChecks {
         check(model.readError == nil, "no error recorded, none shown")
         replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": "no_mail_index", "last_error_at": 1234.0]])]
         await model.refresh()
-        check(model.readError?.contains("Full Disk Access") == true, "no index points at Full Disk Access: \(model.readError ?? "nil")")
+        check(model.readError?.contains("Apple Mail isn't set up") == true && model.readError?.contains("Full Disk Access") == false,
+              "no index says Mail has no account, not Full Disk Access: \(model.readError ?? "nil")")
+        check(MailSuggestion.readError(["health": ["last_error": "no_mail_access"]])?.contains("Full Disk Access") == true
+              && MailSuggestion.readError(["health": ["last_error": "no_mail_access"]])?.contains("quit Harbor and open it again") == true,
+              "a refused Mail folder points at Full Disk Access and a reopen")
         replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": NSNull(), "last_ok_at": 1300.0]])]
         await model.refresh()
         check(model.readError == nil, "a later good read clears it")
@@ -293,6 +297,24 @@ enum MailMemoryChecks {
         replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": "body_timeout"]])]
         await counts.refresh()
         check(!counts.checkFailed, "one slow email is not a failed check")
+
+        // Try again asks the service to read Mail now, then shows what that read found.
+        replies = [(200, ["ok": true, "started": true]),
+                   (200, ["mode": "live", "suggestions": [], "health": ["last_error": "no_mail_access"]])]
+        await counts.retry(settle: 0)
+        check(requests[requests.count - 2].url?.path == "/assistant/mail_memory/retry"
+              && requests[requests.count - 2].httpMethod == "POST"
+              && requests[requests.count - 2].value(forHTTPHeaderField: "Content-Type") == "application/json",
+              "Try again posts the retry first")
+        check(requests[requests.count - 1].url?.path == "/assistant/mail_memory" && counts.checkFailed
+              && counts.readError?.contains("Full Disk Access") == true, "then reloads and shows the new reason")
+        replies = [(404, [:]), (200, ["mode": "live", "suggestions": []])]
+        await counts.retry(settle: 0)
+        check(!counts.checkFailed, "an older service without the retry route still reloads")
+        // The reason is shown under the line, never a repeat of it.
+        check(MailMemoryText.failureReason(MailMemoryText.checkFailed) == nil, "no reason line that repeats the headline")
+        check(MailMemoryText.failureReason("Apple Mail isn't set up on this Mac.") == "Apple Mail isn't set up on this Mac.",
+              "a real reason is shown")
 
         if failures > 0 { print("\(failures) failure(s)"); exit(1) }
         print("MailMemory: \(total) checks passed")

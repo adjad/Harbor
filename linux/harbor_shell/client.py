@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 APP_KEY_HEADER = "X-Harbor-App-Key"
-# Per-read idle limit. A CPU-only first step can prefill for minutes with nothing
-# on the wire (the agent loop sends no heartbeat before the first token).
+# Per-read idle limit. A CPU-only first step can prefill for minutes. The agent loop
+# beats while it does, but only for its first 15 minutes (loop.PROMPT_READ_BEAT_CAP_S),
+# so an engine that hung is still caught here.
 READ_TIMEOUT = 1800
 
 EXIT_ANSWER, EXIT_EMPTY, EXIT_ERROR, EXIT_CUT_OFF, EXIT_START_FAILED = 0, 1, 2, 3, 4

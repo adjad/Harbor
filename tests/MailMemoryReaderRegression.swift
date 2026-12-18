@@ -674,6 +674,23 @@ enum MailMemoryReaderRegression {
         check(fetch(20, "1")["error"] as? String == "not_on_disk", "a symlinked folder outside Mail is refused")
         check(fetch(19, "1")["error"] as? String == "not_on_disk", "a message without an .emlx: not_on_disk")
         check(fetch(10, "1", root: "\(root)/nowhere")["error"] as? String == "no_mail_index", "no Mail folder: no_mail_index")
+        // Full Disk Access on, Mail never set up: the folder lists but holds no index.
+        let emptyMail = "\(root)/empty-mail"
+        try FileManager.default.createDirectory(atPath: emptyMail, withIntermediateDirectories: true)
+        check(MailMemoryReader.missingIndexError(emptyMail) == "no_mail_index", "a Mail folder with no index: no_mail_index")
+        // macOS refusing the folder (Full Disk Access off) is told apart from no Mail account.
+        let refused = "\(root)/refused-mail"
+        try FileManager.default.createDirectory(atPath: refused, withIntermediateDirectories: true)
+        chmod(refused, 0)
+        let refusedReply = fetch(10, "1", root: refused)
+        let refusedReader = makeReader(refused)
+        let refusedIndex = refusedReader.1.ask(refusedReader.0, ["type": "mail_memory_read", "request_id": "refusedindex0001",
+                                                           "kind": "index", "days": 14])
+        chmod(refused, 0o700)
+        if getuid() != 0 {
+            check(refusedReply["error"] as? String == "no_mail_access", "a refused Mail folder: no_mail_access (\(refusedReply["error"] ?? "-"))")
+            check(refusedIndex["error"] as? String == "no_mail_access", "the index read says no_mail_access too (\(refusedIndex["error"] ?? "-"))")
+        }
         let noAttachmentTable = makeReader("\(root)/unsupported")
         let unsupportedAttachments = noAttachmentTable.1.ask(noAttachmentTable.0, attachmentsRequest())
         check(unsupportedAttachments["ok"] as? Bool == false && unsupportedAttachments["error"] as? String == "unsupported_schema",

@@ -161,7 +161,10 @@ def test_heartbeat_seconds_come_from_one_place_at_the_senders_pace():
     silence = float(re.search(r"static let silenceHeartbeatSeconds = ([\d.]+)", model).group(1))
     # The agent loop's throttle and the plain-chat silence wait.
     agent = (ROOT / "service" / "agent" / "loop.py").read_text()
-    paces = {float(x) for x in re.findall(r"last_hb > ([\d.]+)", agent)}
+    paces = {float(x) for x in re.findall(r"beat_at\[0\] > ([\d.]+)", agent)}
+    # Before the first token a side timer beats at the same pace (a prompt read is silent).
+    first = agent[agent.index("async def _beat_until_first_event"):]
+    paces.add(float(re.search(r"asyncio\.sleep\(([\d.]+)\)", first).group(1)))
     assert paces == {loop}, paces
     waits = (ROOT / "service" / "inference" / "heartbeat.py").read_text()
     assert float(re.search(r"interval: float = ([\d.]+)", waits).group(1)) == silence
