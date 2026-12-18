@@ -68,6 +68,10 @@ def main() -> int:
     ap.add_argument("--omlx-port", type=int, default=0, help="default: the port in the engine's settings")
     ap.add_argument("--engine-settings", default="",
                     help="settings.json of an engine started with its own --base-path")
+    ap.add_argument("--plain-socket", action="store_true",
+                    help="send over an ordinary local socket, skipping Harbor's check of which process "
+                         "owns the engine: needed under a test guard that blocks the signature check, "
+                         "and only for an engine you started yourself")
     ap.add_argument("--timeout", type=float, default=120.0, help="seconds per model call")
     ap.add_argument("--list-models", action="store_true", help="print what the engine serves and has loaded")
     args = ap.parse_args()
@@ -88,7 +92,17 @@ async def _run(args, tb, port: int) -> int:
     from service.inference.omlx_client import OMLXClient
     from service.screen import contract, host
 
-    probe = OMLXClient(timeout=args.timeout, target=role_target("agent"))
+    def engine_client():
+        """Harbor's own client: its request building, limits and settings. With
+        --plain-socket only the socket underneath is swapped for an ordinary one."""
+        made = OMLXClient(timeout=args.timeout, target=role_target("agent"))
+        if args.plain_socket:
+            import httpx
+            made._client = httpx.AsyncClient(base_url=made.base_url, trust_env=False, follow_redirects=False,
+                                             timeout=httpx.Timeout(args.timeout, connect=5.0))
+        return made
+
+    probe = engine_client()
     try:
         served = await probe.models()
         loaded = await probe.loaded_models()
@@ -125,7 +139,7 @@ async def _run(args, tb, port: int) -> int:
         unloaded.append(other)
 
     binding = tb.bind_model(args.model)
-    client = OMLXClient(timeout=args.timeout, target=role_target("agent"))
+    client = engine_client()
     try:
         if args.model not in await client.loaded_models():
             print(f"loading {args.model}…", flush=True)
@@ -158,6 +172,7 @@ async def _run(args, tb, port: int) -> int:
             "header": {"run_id": uuid.uuid4().hex[:12], "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
                        "mode": "engine", "limits": {"name": limits_name, **asdict(limits)},
                        "model": args.label or args.model, "model_id": args.model, "grammar": grammar,
+                       "socket": "plain, engine not verified" if args.plain_socket else "verified",
                        "context_window": binding.get("context_window"),
                        "repeats": args.repeats, "scenes": len(scenes),
                        "wall_seconds": round(time.monotonic() - t0, 1)},
