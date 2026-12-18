@@ -14,7 +14,7 @@ import Foundation
 
 enum OnboardingAccessPage {
     static let title = "Almost done"
-    static let subtitle = "A few extras, all optional. Harbor works without them, and you can turn any of them on later in Settings."
+    static let subtitle = "All optional. You can turn these on later in Settings."
 
     /// A row on the page. Full Disk Access is the main one; the others sit below it.
     enum Row: String, CaseIterable, Equatable {
@@ -63,11 +63,8 @@ enum OnboardingAccessPage {
     /// Apple Mail app's store on this Mac; a Google sign-in is used there only to sort
     /// Gmail's tabs. Mail read in a web browser never reaches it, so someone who never
     /// opens the Mail app is told plainly, instead of finding no deadlines and
-    /// wondering why (2026-12-17, the owner's ask).
-    /// Connecting Google still lets the Brief and Ask read Gmail itself.
-    static let appleMailOnly = "Harbor finds deadlines in the Apple Mail app only. "
-        + "Read Gmail in a web browser? Connect Google on the Google step so the Brief and Ask can read it."
-    /// The same, in one line, under Full Disk Access on Your apps, where Google is the next step.
+    /// wondering why (2026-12-17, the owner's ask). Said once, under Full Disk Access on
+    /// Your apps, where Google is the next step; the Google step says it again.
     static let appleMailOnlyShort = "Mail means the Apple Mail app. Read Gmail in a web browser? "
         + "Harbor can't see that here, so connect Google on the next step."
 
@@ -79,6 +76,5 @@ enum OnboardingAccessPage {
     /// The first answer loads the model into memory, which on some Macs takes about
     /// 20 seconds (the 2026-12 tester: 15 to 21 s to the first word). Said gently,
     /// before the first question, so a wait isn't read as "Ask doesn't work".
-    static let firstAnswerLine = "Your first question can take about 20 seconds on some Macs while Harbor warms up. "
-        + "After that, answers come much quicker."
+    static let firstAnswerLine = "Your first answer can take about 20 seconds. After that, it's quicker."
 }

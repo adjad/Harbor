@@ -941,8 +941,7 @@ final class FirstRunPermissions: ObservableObject {
     /// 2026-12-17, the owner: say plainly that Harbor may have to quit and reopen, and
     /// offer it (the Reopen Harbor prompt, AccessProbeMonitor), so it isn't a surprise.
     static let fullDiskAccessRelaunchNote =
-        "Harbor checks as soon as you're back. Sometimes macOS needs Harbor to quit and reopen first: "
-        + "if so, Harbor offers a Reopen Harbor button, and setup picks up right here."
+        "If macOS needs Harbor to quit and reopen, a Reopen Harbor button shows here. Setup picks up right here."
 
     /// Screen Recording only takes effect once Harbor quits and reopens.
     static let screenRecordingRelaunchNote =
@@ -3011,10 +3010,8 @@ struct FirstRunSetupView: View {
                         // Where to click, as a picture, then what to expect after.
                         HStack(alignment: .top, spacing: 20) {
                             SystemSettingsHint()
-                            VStack(alignment: .leading, spacing: 8) {
-                                OnboardingNote(icon: "arrow.clockwise", text: FirstRunPermissions.fullDiskAccessRelaunchNote)
-                                OnboardingNote(icon: "envelope", text: OnboardingAccessPage.appleMailOnly)
-                            }
+                            OnboardingNote(icon: "arrow.clockwise", text: FirstRunPermissions.fullDiskAccessRelaunchNote)
+                                .padding(.top, 6)
                         }
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.025)))
@@ -3048,13 +3045,14 @@ struct FirstRunSetupView: View {
                 // Heading and how-to on one line, so the page fits a 13-inch screen.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("Try asking").font(.system(size: 15, weight: .semibold))
-                    Text(canAnswer ? "Click one to open Ask with it typed in. Press Return to send it."
-                                   : "These work once the model is ready.")
-                        .font(.system(size: 13)).foregroundStyle(Theme.textMuted)
+                    if !canAnswer {
+                        Text("These work once the model is ready.")
+                            .font(.system(size: 13)).foregroundStyle(Theme.textMuted)
+                    }
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 8) {
-                    // Four, two by two, so the page fits without scrolling.
-                    ForEach(Self.tryPrompts(personal: askSuggestions.prompts, general: OnboardingPrompts.prompts(live)).prefix(4), id: \.self) { prompt in
+                    // Two, side by side (2026-12-18: the page had too much on it).
+                    ForEach(Self.tryPrompts(personal: askSuggestions.prompts, general: OnboardingPrompts.prompts(live)).prefix(2), id: \.self) { prompt in
                         Button {
                             guard canAnswer else { return }
                             OnboardingTimeline.record("try asking")
@@ -3139,8 +3137,10 @@ struct FirstRunSetupView: View {
                     openHarborHeader
                     Text("How to use").font(.system(size: 15, weight: .semibold)).padding(.top, 14).padding(.bottom, 8)
                         .accessibilityAddTraits(.isHeader)
+                    // The header above already says how to open Harbor, so the list starts at Ask.
+                    // Ask, Brief and Day only: Meet and Study were offered on Your tabs (2026-12-18).
                     ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
-                                                  style: display.layout.style).enumerated()), id: \.offset) { index, step in
+                                                  style: display.layout.style).dropFirst().prefix(3).enumerated()), id: \.offset) { index, step in
                         howToRow(number: index + 1, title: step.title, line: step.line)
                     }
                 }
@@ -3149,28 +3149,32 @@ struct FirstRunSetupView: View {
                     OnboardingHeading(title: "Harbor lives at the top of your screen",
                                       subtitle: "", compact: true)
                     NotchLocationIllustration(style: display.layout.style, height: 92)
-                        .padding(.bottom, 6)
-                    ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
-                        helpRow(icon: item.icon, title: item.title,
-                                line: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
-                                    ?? Self.helpLine(title: item.title, line: item.line,
-                                                     voiceKeyRegistered: voiceKeyRegistered))
-                    }
-                    // Something to look at while it downloads: sample cards, never real data. One
-                    // click away, so the step itself fits without scrolling.
+                    // The extras (Remembers, Voice, Private) and sample cards, one click away
+                    // (2026-12-18, the owner: the step had too much on it).
                     Button {
                         showExample = true
                     } label: {
-                        Label("See an example", systemImage: "rectangle.on.rectangle")
+                        Label("More about Harbor", systemImage: "sparkles")
                     }
                     .buttonStyle(FirstRunButtonStyle())
-                    .padding(.top, 12)
+                    .padding(.top, 14)
                     .popover(isPresented: $showExample, arrowEdge: .leading) {
-                        OnboardingTourView()
-                            .padding(18)
-                            .frame(width: 560)
-                            .background(OnboardingBackdrop())
-                            .preferredColorScheme(.dark)
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Where else Harbor is (the menu bar icon, right-click for Settings).
+                            Text(Self.findLine(display.layout.style)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
+                                helpRow(icon: item.icon, title: item.title,
+                                        line: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
+                                            ?? Self.helpLine(title: item.title, line: item.line,
+                                                             voiceKeyRegistered: voiceKeyRegistered))
+                            }
+                            OnboardingTourView().padding(.top, 14)
+                        }
+                        .padding(18)
+                        .frame(width: 560)
+                        .background(OnboardingBackdrop())
+                        .preferredColorScheme(.dark)
                     }
                 }
                 .frame(width: 330)
@@ -3212,8 +3216,6 @@ struct FirstRunSetupView: View {
                 Text(note).font(.system(size: 13)).foregroundStyle(askKeyRegistered ? Theme.textSecondary : Theme.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Self.findLine(display.layout.style)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
             if let tryIt = Self.shortcutTry(registered: askKeyRegistered, pressed: askKeyPressed) {
                 Label(tryIt, systemImage: askKeyPressed ? "checkmark.circle.fill" : "keyboard")
                     .font(.system(size: 13))

@@ -193,8 +193,8 @@ def test_the_voice_card_and_ready_notice_teach_only_keys_harbor_holds():
     it. Both now follow the same registered flags; the wording with the key is as it was."""
     setup = _read("FirstRunSetupView.swift")
     tour = _body(setup, "private var tourStep: some View")
-    # 2026-12-17: the cards sit under the notch picture, before See an example.
-    cards = tour[tour.index("ForEach(Self.helpsYourDay"):tour.index('"See an example"')]
+    # 2026-12-18: the cards moved into the More about Harbor pop-up, before the sample cards.
+    cards = tour[tour.index("ForEach(Self.helpsYourDay"):tour.index("OnboardingTourView()")]
     assert "Self.helpLine(title: item.title, line: item.line," in cards
     assert "voiceKeyRegistered: voiceKeyRegistered)" in cards and "detail: item.line" not in cards
     # The shortcut is written in one place, behind the flag.

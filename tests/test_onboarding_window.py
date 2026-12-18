@@ -1196,17 +1196,20 @@ def test_tour_pictures_share_one_frame_and_crossfade():
 def test_setup_says_the_three_things_a_first_timer_trips_on():
     """2026-12-17, the owner's ask: setup says plainly that the deadline check reads
     only the Apple Mail app, that Harbor may need to reopen after Full Disk Access
-    (and offers the button there), and that the first answer can take ~20 s."""
+    (and offers the button there), and that the first answer can take ~20 s.
+    2026-12-18: each said once, where it applies (Finish had too much on it)."""
     access = _sources()["OnboardingAccess.swift"]
-    assert '"Harbor finds deadlines in the Apple Mail app only. "' in access
-    assert '"Read Gmail in a web browser? Connect Google on the Google step so the Brief and Ask can read it."' in access
-    assert "about 20 seconds" in access
+    assert '"Mail means the Apple Mail app. Read Gmail in a web browser? "' in access
+    assert '"Your first answer can take about 20 seconds. After that, it\'s quicker."' in access
+    views = _sources()["OnboardingViews.swift"]
+    assert '"Read Gmail in a web browser? Connect it here so Harbor can see it. "' in views
     setup = _sources()["FirstRunSetupView.swift"]
     page = _body(setup, "private var accessStep: some View")
-    assert "OnboardingAccessPage.appleMailOnly)" in page and "OnboardingAccessPage.firstAnswerLine)" in page
+    assert "OnboardingAccessPage.firstAnswerLine)" in page
     assert "probe.reopenPromptVisible" in page and "Button(ReopenPrompt.button) { probe.reopenHarbor() }" in page
     assert "SystemSettingsHint()" in page
     apps = _body(setup, "private var permissionsStep: some View")
     assert "OnboardingAccessPage.appleMailOnlyShort" in apps
     note = setup[setup.index("static let fullDiskAccessRelaunchNote ="):][:300]
-    assert "needs Harbor to quit and reopen first" in note and "Reopen Harbor button" in note
+    assert "If macOS needs Harbor to quit and reopen, a Reopen Harbor button shows here." in note
+    assert "FirstRunPermissions.fullDiskAccessRelaunchNote" in page
