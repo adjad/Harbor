@@ -357,6 +357,13 @@ enum ScreenLogic {
         "f7": 0x62, "f8": 0x64, "f9": 0x65, "f10": 0x6D, "f11": 0x67, "f12": 0x6F,
     ]
 
+    /// Punctuation keys by name, as the backend writes them: the character the
+    /// key types on a US layout (then mapped through the current layout).
+    static let punctuationNames: [String: Character] = [
+        "comma": ",", "period": ".", "slash": "/", "backslash": "\\", "minus": "-", "equal": "=",
+        "semicolon": ";", "quote": "'", "grave": "`", "leftbracket": "[", "rightbracket": "]",
+    ]
+
     /// Key codes of the US layout's character keys.
     static let usKeyCodes: [Character: UInt16] = [
         "a": 0x00, "s": 0x01, "d": 0x02, "f": 0x03, "h": 0x04, "g": 0x05, "z": 0x06, "x": 0x07,
@@ -406,6 +413,8 @@ enum ScreenLogic {
         var combo: KeyCombo
         if let code = namedKeys[pageSpaced] {
             combo = KeyCombo(keyCode: code, character: nil)
+        } else if let character = punctuationNames[pageSpaced], let code = usKeyCodes[character] {
+            combo = KeyCombo(keyCode: code, character: character)
         } else if keyPart.count == 1, let character = keyPart.first, let code = usKeyCodes[character] {
             combo = KeyCombo(keyCode: code, character: character)
         } else {

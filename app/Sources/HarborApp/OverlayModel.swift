@@ -535,6 +535,7 @@ final class OverlayModel: ObservableObject {
     static let outboundActionTypes: Set<String> = [
         "send_email", "send_message", "prepare_email_reply", "reply_to_email", "draft_email",
         "mark_email_read", "archive_email", "forward_email", "flag_email", "send_whatsapp",
+        "screen_act",
     ]
 
     /// Whether a scheduled brief event replaces the Brief tab's brief: not when

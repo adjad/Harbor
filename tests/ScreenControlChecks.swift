@@ -139,6 +139,23 @@ struct ScreenControlChecks {
         check(L.parseCombo("cmd+1")?.keyCode == 0x12, "digits")
         check(L.parseCombo("cmd+return")?.character == nil, "named keys carry no character")
         check(L.parseCombo("cmd s")?.command == true, "spaces separate")
+        // Exactly the names the backend sends (modifiers cmd, shift, alt, ctrl joined by "+").
+        let backendKeys: [String: UInt16] = [
+            "return": 0x24, "enter": 0x24, "escape": 0x35, "tab": 0x30, "space": 0x31, "delete": 0x33,
+            "forwarddelete": 0x75, "up": 0x7E, "down": 0x7D, "left": 0x7B, "right": 0x7C, "home": 0x73,
+            "end": 0x77, "pageup": 0x74, "pagedown": 0x79, "comma": 0x2B, "period": 0x2F, "slash": 0x2C,
+            "backslash": 0x2A, "minus": 0x1B, "equal": 0x18, "semicolon": 0x29, "quote": 0x27, "grave": 0x32,
+            "leftbracket": 0x21, "rightbracket": 0x1E, "a": 0x00, "z": 0x06, "0": 0x1D, "9": 0x19,
+        ]
+        for (name, code) in backendKeys {
+            check(L.parseCombo(name)?.keyCode == code, "backend key \(name)")
+            let all = L.parseCombo("cmd+shift+alt+ctrl+" + name)
+            check(all?.keyCode == code && all?.command == true && all?.shift == true && all?.option == true
+                  && all?.control == true, "backend key \(name) with every modifier")
+        }
+        for n in 1...12 { check(L.parseCombo("f\(n)") != nil, "backend key f\(n)") }
+        check(L.parseCombo("cmd+comma")?.character == ",", "punctuation names carry their character")
+        check(L.parseCombo("command+option+control+esc")?.keyCode == 0x35, "aliases still accepted")
         check(L.parseCombo("") == nil && L.parseCombo("cmd+") == nil && L.parseCombo("hyper+s") == nil
               && L.parseCombo("cmd+s+t") == nil && L.parseCombo("f13") == nil && L.parseCombo("cmd+é") == nil,
               "malformed combinations refused")
