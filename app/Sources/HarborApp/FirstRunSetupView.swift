@@ -1994,12 +1994,17 @@ struct FirstRunSetupView: View {
                 serviceSlowTick += 1    // redraw, so `stalled` sees the service's time pass
             }
             if !qaFixture { launchAtLogin.read() }
-            // One read up front: the last step's prompts follow what is allowed.
-            Task { await permissions.refresh() }
 #if HARBOR_NOTCH_QA
+            // A render with fixed states never reads this Mac: a live read landing after
+            // qaShow would put the real grants in the picture.
+            let liveReads = qaPermissionStates == nil
             if let states = qaPermissionStates { permissions.qaShow(states: states) }
+#else
+            let liveReads = true
 #endif
-            if step == .permissions || step == .access { permissions.start() }
+            // One read up front: the last step's prompts follow what is allowed.
+            if liveReads { Task { await permissions.refresh() } }
+            if liveReads && (step == .permissions || step == .access) { permissions.start() }
             // The model outlives the window: each opening reads the profile afresh.
             if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
