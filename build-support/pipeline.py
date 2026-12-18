@@ -442,7 +442,7 @@ def simulation_tests(runner, python, *, allow_dirty=False, native_only=False, jo
         qa_env.pop("QA_NODE_RUNTIME", None)
         if node_runtime is not None:
             qa_env["QA_NODE_RUNTIME"] = node_runtime
-        # Hosted runs take 37-40 minutes, and a slow runner more. 53 leaves the hosted job's
+        # This step takes 37-40 minutes on hosted runners, and more on a slow one. 53 leaves the PR job's
         # 60 minutes room for its setup and for uploading the logs.
         code, _ = runner.run("simulation-qa", command, env=qa_env,
                              timeout=3180, check=False)
