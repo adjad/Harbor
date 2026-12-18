@@ -33,16 +33,13 @@ MODES = ("scripted", "engine")
 
 
 def make_complete_factory(mode: str, args: argparse.Namespace):
-    """THE place to add `--mode engine`: return `complete_factory(scene) -> Completer`.
-
-    scripted: each scene gets its own gold-plan completer.
-    engine:   return `lambda scene: runner.engine_completer(model=args.label, ...)` (or one
-              shared client), after wiring runner.engine_completer."""
+    """`complete_factory(scene) -> Completer` for a mode. A real model needs an
+    isolated home and the engine set up before any service import, so it has its
+    own entry point."""
     if mode == "scripted":
         return runner.scripted_completer
     if mode == "engine":
-        client = runner.engine_completer(model=args.label)     # raises until the integrator wires it
-        return lambda scene: client
+        raise SystemExit("for a real model run scripts/run_screenbench_model.py --model <id>")
     raise SystemExit(f"unknown mode {mode!r}")
 
 

@@ -2,8 +2,8 @@
 
 The model call is INJECTED: `complete` is any service.screen.contract.Completer.
 `scripted_completer(scene)` plays the scene's gold plan (used to prove a scene is
-solvable and its checks are right). `engine_completer(...)` is the seam where the
-integrator plugs a real model in.
+solvable and its checks are right). `engine_completer(...)` asks a real local model
+(scripts/run_screenbench_model.py).
 """
 from __future__ import annotations
 
@@ -51,21 +51,12 @@ def scripted_completer(scene: Scene, *, plan: list[str] | None = None) -> Script
     return ScriptedCompleter([make(t) for t in replies])
 
 
-def engine_completer(*, model: str, **options: Any) -> Completer:
-    """SEAM FOR THE INTEGRATOR: a Completer that calls a real local model.
-
-    Contract (service.screen.contract.Completer):
-
-        async def __call__(messages: list[dict[str, str]], *, grammar: str,
-                           max_tokens: int) -> Completion
-
-    `messages` is the whole append-only chat (system, user, assistant, ...); `grammar` is
-    a GBNF grammar for the reply; return Completion(text, prompt_tokens, cached_tokens,
-    output_tokens, ms) with the engine's own counts and the wall-clock ms of the call.
-    Temperature 0, thinking off. One Completer may serve every scene of a run (the chat
-    is rebuilt from `messages` on each call), so keep no state between scenes.
-    """
-    raise NotImplementedError("wired by the integrator")
+def engine_completer(*, client: Any, model: str) -> Completer:
+    """A Completer that asks a real local model: Harbor's own (service.screen.host),
+    so a run measures exactly the call the feature makes. `client` is an OMLXClient
+    bound to this Mac's engine. scripts/run_screenbench_model.py sets one up."""
+    from service.screen import host
+    return host.LocalCompleter(client, model)
 
 
 # ---------------------------------------------------------------------------

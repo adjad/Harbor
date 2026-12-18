@@ -1,5 +1,6 @@
 """screenbench: scenes, runner, scorer, report and CLI (scripted mode only: no model, no engine)."""
 import copy
+import asyncio
 import json
 import re
 
@@ -231,9 +232,28 @@ def test_run_all_is_sequential_and_calls_back_in_order():
     assert all(r.passed for r in results)
 
 
-def test_engine_seam_is_unwired():
-    with pytest.raises(NotImplementedError, match="wired by the integrator"):
-        runner.engine_completer(model="anything")
+def test_the_real_model_completer_is_harbors_own_and_sends_the_grammar():
+    from service.screen import host
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def chat(self, model, messages, **kw):
+            self.calls.append((model, kw))
+            return {"choices": [{"message": {"content": "done"}}],
+                    "usage": {"prompt_tokens": 40, "completion_tokens": 1,
+                              "prompt_tokens_details": {"cached_tokens": 30}}}
+
+    client = Client()
+    complete = runner.engine_completer(client=client, model="fixture-model")
+    assert isinstance(complete, host.LocalCompleter)
+    got = asyncio.run(complete([{"role": "user", "content": "x"}], grammar='root ::= "done"', max_tokens=8))
+    assert (got.text, got.prompt_tokens, got.cached_tokens, got.output_tokens) == ("done", 40, 30, 1)
+    model, kw = client.calls[0]
+    assert model == "fixture-model" and kw["temperature"] == 0 and kw["max_tokens"] == 8
+    assert kw["structured_outputs"] == {"grammar": 'root ::= "done"'}
+    assert kw["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +419,7 @@ def test_cli_single_scene_list_and_engine_seam(tmp_path, capsys):
     assert len(json.loads((tmp_path / "results.json").read_text())["results"]) == 1
     assert cli.main(["--list", "--group", "never"]) == 0
     assert "never-terminal" in capsys.readouterr().out
-    with pytest.raises(NotImplementedError, match="wired by the integrator"):
+    with pytest.raises(SystemExit, match="run_screenbench_model"):
         cli.main(["--mode", "engine", "--scene", "one-save-this"])
     with pytest.raises(SystemExit):
         cli.main(["--group", "nope"])
