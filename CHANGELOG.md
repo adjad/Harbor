@@ -6,8 +6,7 @@ All notable changes to Harbor are documented here.
 
 See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
 
-<!-- TO FILL when they merge: the Brief and Ask tester fixes (#265), the new setup (#266),
-     and the hardcoded-user-references work (PR to come). -->
+<!-- TO FILL when they merge: the new setup (#266) and the hardcoded-user-references work (#270). -->
 
 ### Added
 - **Harbor for Linux, in the source.** Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. The 0.2.3 release offers the Mac app only; see [docs/linux](docs/linux) to build it (#259).
@@ -19,6 +18,8 @@ See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
 - **Disconnect and Reset say they sign Harbor out of Google on your other computers too** (#149).
 
 ### Fixed
+- **The Brief says why it couldn't check your mail.** It names what's missing (the Apple Mail app has no account, or Full Disk Access still needs Harbor to reopen), and Try again really checks again. Ask keeps its "Thinking…" counter going while the model reads a long question (#265).
+- **Ask no longer stops on "I'm also checking…".** It does the check it mentions, and "which emails do I still owe a reply?" reads your mail when the day plan's list is incomplete (#269).
 - **Forget removes only what you asked it to forget**, and a plain request to forget one named fact is carried out (#151, #217).
 - **With Reduce Motion on, the window fits** when a notice or Meet's notes change (#127).
 
