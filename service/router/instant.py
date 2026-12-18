@@ -316,17 +316,18 @@ def _mute(core: str, tools: set[str]) -> Instant | None:
 # --- playback ----------------------------------------------------------------
 # Must NOT match: "play some jazz", "play Hey Jude", "play a game", "pause the
 # timer", "pause the video", "stop" (alone: a timer? a task?), "skip the
-# meeting", "skip this step", "next week", "go back", "play it again".
+# meeting", "skip this step", "next week", "next" or "previous" alone (a next
+# step? a next email?), "go back", "play it again".
 
 _PLAYER = r"(?:\s+(?:on|in)\s+(?P<app>spotify|apple\s+music|music)|\s+(?P<app2>spotify))?"
 _THING = r"(?:\s+(?:the\s+|this\s+)?(?:music|song|track|playback|tune))?"
 _MEDIA = [
     ("pause", re.compile(rf"(?:pause|stop\s+playing|stop(?=\s+(?:the\s+)?music\b)){_THING}{_PLAYER}", re.I)),
     ("play", re.compile(rf"(?:play|resume|unpause|continue\s+playing){_THING}{_PLAYER}", re.I)),
-    ("next", re.compile(rf"(?:(?:play\s+(?:the\s+)?)?next(?:\s+(?:song|track|tune))?|"
+    ("next", re.compile(rf"(?:(?:play\s+(?:the\s+)?)?next\s+(?:song|track|tune)|"
                         rf"skip(?:\s+(?:this|the)\s+(?:song|track)|\s+(?:song|track))?|"
                         rf"skip\s+ahead\s+a\s+(?:song|track)){_PLAYER}", re.I)),
-    ("previous", re.compile(rf"(?:(?:play\s+(?:the\s+)?)?previous(?:\s+(?:song|track|tune))?|"
+    ("previous", re.compile(rf"(?:(?:play\s+(?:the\s+)?)?previous\s+(?:song|track|tune)|"
                             rf"go\s+back\s+(?:a|one)\s+(?:song|track)|back\s+(?:a|one)\s+(?:song|track)){_PLAYER}",
                             re.I)),
 ]
