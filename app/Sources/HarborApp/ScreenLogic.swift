@@ -464,11 +464,17 @@ enum ScreenLogic {
     }
 
     /// The index of the first title equal to `wanted` in `menuForm`, or nil.
-    /// A literal comparison, never a pattern.
+    /// A literal comparison, never a pattern. One allowance, in the strict
+    /// direction only: a request written without the closing "…" also finds the
+    /// item that has it ("Export" finds "Export…"), because the backend judged the
+    /// request as an item that acts at once, which is the stricter reading. A
+    /// request written with "…" never finds an item without it.
     static func menuMatch(_ wanted: String, in titles: [String]) -> Int? {
         let key = menuForm(wanted)
         guard !key.isEmpty, !menuTitleHasHiddenCharacters(wanted) else { return nil }
-        return titles.firstIndex { menuForm($0) == key }
+        if let exact = titles.firstIndex(where: { menuForm($0) == key }) { return exact }
+        guard !key.hasSuffix("…") else { return nil }
+        return titles.firstIndex { menuForm($0) == key + "…" }
     }
 
     /// The `not_found` detail for a menu level: what is there, briefly.

@@ -162,9 +162,11 @@ struct ScreenControlChecks {
 
         // Menu titles.
         check(L.menuForm("  Export   as PDF... ") == "export as pdf…", "trimmed, spaces collapsed, ... is …, lower case")
+        check(L.menuMatch("Export", in: ["Open…", "Export…"]) == 1, "a request without … finds the item that has it")
+        check(L.menuMatch("Export", in: ["Export…", "Export"]) == 1, "an exact title wins over the … form")
+        check(L.menuMatch("Print…", in: ["Print"]) == nil, "a request with … never finds an item without it")
         check(L.menuMatch("export as pdf...", in: ["Export", "Export as PDF…", "Print…"]) == 1, "matched")
         check(L.menuMatch("Export as PDF…", in: ["Export as PDF..."]) == 0, "… and ... are the same")
-        check(L.menuMatch("Export", in: ["Export…"]) == nil, "the ellipsis is part of the title")
         check(L.menuMatch("Save", in: ["Save As…"]) == nil && L.menuMatch("", in: ["File"]) == nil, "no partial match")
         check(L.menuMatch("Résumé", in: ["Resume"]) == nil && L.menuMatch("Dēlete", in: ["Delete"]) == nil,
               "no accent folding")
