@@ -33,6 +33,7 @@ ERR_NO_WINDOW = "no_window"          # nothing in front to read
 ERR_FAILED = "failed"                # the action was sent and the app refused it
 ERR_TIMEOUT = "timeout"              # the app did not answer in time
 ERR_DISCONNECTED = "disconnected"    # the Harbor app is not connected to the backend
+ERR_USER_ACTIVE = "user_active"      # the person is using the mouse or keyboard: Harbor steps back
 
 
 class ScreenError(Exception):
@@ -49,6 +50,14 @@ class ScreenError(Exception):
 # ---------------------------------------------------------------------------
 
 Checked = Literal["on", "off", "mixed"]
+
+# The role words the app sends, and the only ones. Anything it cannot place is "element".
+ROLES = (
+    "button", "link", "textfield", "textarea", "searchfield", "combobox", "checkbox", "radio",
+    "switch", "popup", "menubutton", "tab", "slider", "stepper", "row", "cell", "text", "heading",
+    "image", "list", "table", "outline", "group", "toolbar", "menu", "menuitem", "scrollarea",
+    "webarea", "dialog", "sheet", "window", "element",
+)
 
 
 @dataclass(frozen=True)
