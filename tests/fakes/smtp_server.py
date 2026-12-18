@@ -65,6 +65,7 @@ class SmtpServer:
         self.hold_before: dict[str, threading.Event] = {}
         self.messages: list[dict] = []
         self.commands: list[str] = []           # verbs only, with the addresses; never a password
+        self.greetings: list[str] = []          # each EHLO or HELO line as the client sent it
         self.plain_auth = False                 # a sign-in was tried without encryption
         self.sessions = 0
         self._trust = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -153,6 +154,7 @@ class SmtpServer:
                 say(fixed)
                 continue
             if verb in ("EHLO", "HELO"):
+                self.greetings.append(text)
                 encrypted = isinstance(sock, ssl.SSLSocket)
                 offers = ["localhost"]
                 if self.starttls and not encrypted:

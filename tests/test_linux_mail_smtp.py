@@ -62,6 +62,17 @@ def test_implicit_tls(certs):
         assert len(running.messages) == 1
 
 
+def test_the_greeting_names_no_computer_and_asks_the_system_nothing(certs, monkeypatch):
+    """EHLO is an address literal: smtplib's default looks up this computer's full name, which
+    stalled each send for over 20 seconds on a hosted Mac and would tell servers the name."""
+    def no_lookup(*_args):
+        raise AssertionError("asked the system for this computer's name")
+    monkeypatch.setattr(smtp.socket, "getfqdn", no_lookup)
+    for security, implicit in (("starttls", False), ("tls", True)):
+        with fake.SmtpServer(certs[1], certs[2], implicit=implicit) as running:
+            assert send(account(running.port, security=security)).status == "succeeded"
+            assert running.greetings and set(running.greetings) == {"ehlo [127.0.0.1]"}
+
 # --- nothing was sent, and that is certain --------------------------------------------------
 
 def refused(server, reason, outgoing=None, **more):
@@ -187,7 +198,7 @@ def test_a_pin_counts_only_on_this_computer():
 def test_a_socket_whose_certificate_was_not_checked_is_refused(server):
     loose = tls.ssl.create_default_context()
     loose.check_hostname, loose.verify_mode = False, tls.ssl.CERT_NONE
-    client = smtp.smtplib.SMTP("localhost", server.port, timeout=5)
+    client = smtp.smtplib.SMTP("localhost", server.port, timeout=5, local_hostname=smtp.EHLO_NAME)
     try:
         client.starttls(context=loose)
         with pytest.raises(MailError, match="wasn't checked"):

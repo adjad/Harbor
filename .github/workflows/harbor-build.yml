@@ -61,9 +61,20 @@ jobs:
           mac=true
           if [ "$BASE_REF" = "linux/full" ]; then
             linux_only='^(linux/|service/linux/|tests/linux/|docs/linux/|browser-extension/linux/|tests/test_linux_[^/]*\.py$|tests/linux_[^/]*\.py$|\.github/workflows/linux-[^/]*\.yml$)'
+            # These lists decide which tests leave Simulation QA's sandbox and which threads and
+            # timers the macOS teardown checks forgive, so a change to one needs the macOS gates.
+            mac_lists='^tests/linux/[^/]+/(sockets|simqa|threads|timers)\.txt$'
             if base=$(git merge-base "$BASE_SHA" "$CANDIDATE_SHA") && files=$(git diff --no-renames --name-only "$base" "$CANDIDATE_SHA") && [ -n "$files" ]; then
               echo "$files"
-              if ! printf '%s\n' "$files" | grep -qvE "$linux_only"; then mac=false; fi
+              # Plain bash, one line at a time: no pipe (grep -q's early exit plus pipefail flips the
+              # answer) and no here-string (it needs a temporary file). Nothing read means no skip.
+              n=0; only=true; ifs=$IFS; IFS=$'\n'; set -f
+              for f in $files; do
+                n=$((n + 1))
+                if [[ ! $f =~ $linux_only || $f =~ $mac_lists ]]; then only=false; fi
+              done
+              set +f; IFS=$ifs
+              if [ "$only" = true ] && [ "$n" -gt 0 ]; then mac=false; fi
             fi
           fi
           echo "mac=$mac"
@@ -298,7 +309,8 @@ jobs:
     needs: scope
     if: github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true'
     runs-on: macos-15
-    timeout-minutes: 45
+    # Passing runs took 40 to 44 minutes in December 2026.
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     outputs:
