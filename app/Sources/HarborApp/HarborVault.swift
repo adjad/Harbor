@@ -86,7 +86,7 @@ enum HarborVault {
     /// Every entry of the engine's own state (service/vault.py ENGINE_STATE). On a Mac whose
     /// vault an older Harbor turned on, they may still be in the folder outside.
     static let engineState = engineStateHeld + ["engine.pid", "memory_guard.json", "model_dirs.json",
-                                                "seeded_profiles.json"]
+                                                "seeded_profiles.json", "usual_model_dirs.json"]
     /// What service/vault.py leaves in a plain copy of ~/.moe: an unfinished copy of an older
     /// layout's engine state, and the note and mark of a move into the vault. None of them
     /// means anything once the vault is off, and the mark would prove a later vault's state

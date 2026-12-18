@@ -16,7 +16,7 @@ import contextvars
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from service import hostplatform
+from service import calendar_names, hostplatform
 from service.assistant.store import assistant_store
 from service.providers.wording import say as _say
 from service.tools.registry import EVENT_UPDATE_UNAVAILABLE, not_done, register
@@ -189,7 +189,7 @@ def _filter_account(items: list[dict], account: str | None) -> list[dict]:
     return [c for c in items if q in (c.get("account") or "").lower()]
 
 
-_HOLIDAY_CALENDAR_RE = re.compile(r"\bholidays?\b", re.I)
+_HOLIDAY_CALENDAR_RE = calendar_names.HOLIDAYS
 
 
 def _is_holiday_calendar_item(item: dict) -> bool:
@@ -217,9 +217,7 @@ def _is_holiday_calendar_item(item: dict) -> bool:
 # The Mac's built-in Birthdays calendar (Contacts' birthdays), by its plural name in
 # the languages it most often appears in. A singular "Birthday party" calendar is
 # not it.
-_BIRTHDAY_CALENDAR_RE = re.compile(
-    r"\b(?:birthdays|geburtstage|anniversaires|cumpleaños|compleanni|verjaardagen|aniversários)\b",
-    re.I)
+_BIRTHDAY_CALENDAR_RE = calendar_names.BIRTHDAYS
 
 
 def _is_birthday_calendar_item(item: dict) -> bool:

@@ -28,7 +28,7 @@ def _row(title, day, hour, minute=0, location="", source="calendar"):
 def _week():
     return [
         _row("STAT 7-02 Office Hours", 19, 9, 30, "Zoom Online Meeting"),
-        _row("San Jose Community Office Hours", 19, 18, 0, "Paris Baguette"),
+        _row("Riverton Community Office Hours", 19, 18, 0, "Paris Baguette"),
         _row("Camp retreat", 20, 6, 30),
         _row("Pay rent", 20, 9, 0, source="reminders"),
         _row("PeakHacks Hack Day", 24, 11, 45),

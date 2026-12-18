@@ -161,7 +161,7 @@ def test_short_codes_and_emergency_numbers_are_refused(short):
         numbers.dialable(short)
 
 
-@pytest.mark.parametrize("premium", ["+1 900 234 5678", "+44 909 879 0879", "0044 909 879 0879"])
+@pytest.mark.parametrize("premium", ["+1 900 555 0175", "+44 909 555 0177", "0044 909 555 0177"])
 def test_premium_rate_numbers_are_refused_where_the_library_knows_them(premium):
     pytest.importorskip("phonenumbers")
     with pytest.raises(ValueError, match="premium-rate"):

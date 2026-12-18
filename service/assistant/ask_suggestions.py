@@ -232,7 +232,7 @@ def _person_name(sender: str) -> str:
     if "<" not in (sender or "") and "@" not in (sender or ""):
         name = sender or ""          # the header cache keeps the bare display name
     name = re.sub(r"\s+", " ", (name or "").strip().strip("\"'"))
-    if not name or "@" in name or not re.search(r"[A-Za-z]", name):
+    if not name or "@" in name or not any(c.isalpha() for c in name):
         return ""
     if "," in name:
         last, _, first = name.partition(",")

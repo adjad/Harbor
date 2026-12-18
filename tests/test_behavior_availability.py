@@ -1162,6 +1162,8 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/behavior/weekly.py',
     'service/behavior/writing.py',
     'service/browser/__init__.py',
+    'service/person_names.py',  # what counts as a person's name, in any script; stdlib only
+    'service/calendar_names.py',  # holiday and birthday calendar names; a pattern, stdlib only
     'service/browser/contracts.py',
     'service/discovery/__init__.py',
     'service/discovery/contracts.py',
@@ -1180,6 +1182,8 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/providers/mail/reader.py',
     'service/providers/mail/wording.py',  # email_tools' sentences for Linux; text only, no effects
     'service/publication_authority.py',
+    'service/region.py',  # the person's country, for phone numbers and dates; stdlib only
+    'service/school_hosts.py',  # which domains are schools; stdlib only
     'service/gmail_behavior_history.py',
     'service/gmail_source.py',
     'service/google_tasks_source.py',  # the Day's Google Tasks: Harbor's cached read only, no fetch

@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from service.school_hosts import is_school_domain
 from service.study.course_names import merge_key
 
 SOURCE = "canvas"
@@ -61,9 +62,9 @@ def _is_canvas_host(host: str) -> bool:
 
 
 def _is_edu_host(host: str) -> bool:
-    labels = host.split(".")
-    if labels[-1] == "edu":
+    if is_school_domain(host):
         return True
+    labels = host.split(".")
     # k12 hosts: <district>.k12.<state>.us
     return len(labels) >= 3 and labels[-1] == "us" and "k12" in labels[:-2]
 

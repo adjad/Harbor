@@ -26,7 +26,7 @@ enum ScriptRunner {
             switch self {
             case .terminal: return "Run in Terminal"
             case .safari: return "Open in Safari"
-            case .pages: return "Open in Pages"
+            case .pages: return ScriptRunner.hasPages ? "Open in Pages" : "Open in TextEdit"
             }
         }
         /// True when the block is a script that executes on this Mac. Those are
@@ -77,7 +77,7 @@ enum ScriptRunner {
             openWithApp("Safari", path: path)
         case .pages:
             guard let path = writeTemp(code, ext: "txt") else { return }
-            openWithApp("Pages", path: path)
+            openWithApp(hasPages ? "Pages" : "TextEdit", path: path)
         }
     }
 
@@ -163,6 +163,10 @@ enum ScriptRunner {
     static func removeTerminalFiles(_ files: TerminalFiles) {
         try? FileManager.default.removeItem(at: files.directory)
     }
+
+    /// Pages is a download, not part of macOS; TextEdit always is.
+    static let hasPages = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iWork.Pages") != nil
+        || NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Pages") != nil
 
     private static func openWithApp(_ appName: String, path: String) {
         let p = Process()

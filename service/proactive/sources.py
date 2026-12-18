@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from service import hostplatform
 from service.proactive.guard import clean
+from service.school_hosts import is_school_domain
 
 MAIL_WINDOW_S = 7 * 86400
 TEXT_WINDOW_S = 4 * 86400
@@ -677,7 +678,7 @@ def _school_sender(row: dict) -> bool:
     from service.tools.email_tools import _COURSE_RE
     address = _address(row)
     domain = address.rpartition("@")[2]
-    return domain.endswith(".edu") or bool(_COURSE_RE.search(domain) or _COURSE_RE.search(str(row.get("sender") or "")))
+    return is_school_domain(domain) or bool(_COURSE_RE.search(domain) or _COURSE_RE.search(str(row.get("sender") or "")))
 
 
 def school_mail(row: dict) -> bool:

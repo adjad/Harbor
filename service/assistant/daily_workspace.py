@@ -328,7 +328,7 @@ def display_name(sender, address=""):
 # <hi@mlh.io>"), so is_machine_sender misses them; they are never a person.
 _PROMO_SENDER = re.compile(
     r"\b(?:major league hacking|mlh|devpost|hackathons?|handshake|wellfound|angellist|hackerrank|"
-    r"leetcode|unstop|job alerts?)\b|\b(?:jobs?|careers?|talent|recruiting|events?|community)@|"
+    r"leetcode|unstop|job alerts?)\b|\b(?:jobs?|events?|community)@|"
     r"@(?:[\w-]+\.)*(?:mlh\.io|devpost\.com|joinhandshake\.com|wellfound\.com|hackerrank\.com|"
     r"leetcode\.com|unstop\.com|substack\.com|beehiiv\.com)\b", re.I)
 _PROMO_SUBJECT = re.compile(r"\bjob alert\b|\bjobs? (?:for you|near you|matching)\b|\bnew jobs?\b|"

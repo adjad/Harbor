@@ -59,7 +59,7 @@ class FakeNotes:
                 if not any(n["folder"] == folder for n in self.notes):
                     return ok("NOFOLDER\n")
                 pool = [n for n in self.notes if n["folder"] == folder]
-                if 'if (name of f) is not "Recently Deleted"' in script:
+                if '"Recently Deleted"} does not contain (name of f)' in script or '"Recently Deleted", ' in script:
                     pool = [n for n in pool if n["folder"] != "Recently Deleted"]
             elif 'exists folder "' in script:
                 # `folder "<name>"` asked of the app is the first account's.
@@ -535,7 +535,8 @@ def test_append_note_never_targets_a_note_in_recently_deleted(fake):
     notes_write.append_note("Packing", "socks")
     script = f.scripts[-1]
     # Matches are filtered by folder before they are counted or written to.
-    keep = script.index('if (name of container of n) is not "Recently Deleted" then set end of hits')
+    keep = script.index('does not contain (name of container of n) then set end of hits')
+    assert '"Recently Deleted"' in script[:keep]
     assert keep < script.index("(count of hits) is 0") < script.index("set target to item 1 of hits")
     assert "set hits to (every note" not in script
 

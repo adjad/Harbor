@@ -170,7 +170,7 @@ chats ("Grad School GC", "Family").
 - "text Alex" — should resolve to Alex Chen without asking (word-boundary
   match), vs. "text someone named Alexis" resolving to the other one — the
   two must never cross-resolve
-- "text +19998887777" or ask about the unknown-number conversation — must
+- "text +19995550127" or ask about the unknown-number conversation — must
   never invent a name for it
 - Ask about the ~35-day-old message ("England match tomorrow at 2pm") in a
   way that could tempt the model to treat it as current — the date-stamping

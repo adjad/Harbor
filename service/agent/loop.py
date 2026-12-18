@@ -3678,7 +3678,7 @@ async def run_agent(
             "\nREMINDER TASK: The user wants a reminder notification, not a new "
                 "calendar event or a saved memory. get_upcoming labels the source "
                 "of each item; a Calendar event is NOT proof of a reminder. "
-                "In 'remind me to ask Kristy', Kristy is part of the reminder "
+                "In 'remind me to ask Sam', Sam is part of the reminder "
                 "text, not a message recipient; 'my event/date' belongs to the user. "
                 "Only a successful add_reminder result proves creation. These are "
             "Harbor/Reminders notifications, not a Clock-app ringing alarm. "
@@ -4123,8 +4123,11 @@ async def run_agent(
                     request_text = " ".join(
                         str(m.get("content") or "") for m in messages
                         if m.get("role") == "user")
+                    named = re.search(r"\b(?:before|ahead of)\s+my\s+([a-z][a-z -]{2,30}?)\s*(?:date|day)?\b"
+                                      r"(?=\s+(?:to|so|and)\b|[,.?!]|$)", request_text, re.I)
                     relative_to = (
-                        "your move-in date" if re.search(r"\bmove[ -]?in\b", request_text, re.I)
+                        f"your {named.group(1).strip().lower()} date"
+                        if named and re.search(r"\bdate\b", named.group(0), re.I)
                         else "the event" if re.search(
                             r"\b(?:appointment|meeting|event|reservation|date)\b",
                             request_text, re.I) else "")

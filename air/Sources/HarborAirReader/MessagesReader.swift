@@ -181,7 +181,7 @@ final class MessagesReader {
     ///
     /// chat.display_name is only set for groups the user manually named, so
     /// without this, 1:1 chats surface as a bare phone number and unnamed
-    /// groups as an opaque "chat178595049381205392" — measured on the Pro, 33
+    /// groups as an opaque "chat100000000000000001" — measured on the Pro, 33
     /// of 62 conversations were bare numbers and 5 were opaque IDs, which left
     /// the summarizer nothing to tell them apart by.
     static func label(chatName: String?, chatIdentifier: String?,

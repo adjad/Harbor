@@ -6,6 +6,7 @@ import math
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from service import calendar_names
 from service.assistant.day_titles import anchored_title_time, display_title, title_timestamp
 
 
@@ -196,12 +197,12 @@ def reserves_day(title: str) -> bool:
 # whatever its entries are called ("Moving Day" in a holiday feed, a contact's
 # "Vacation" birthday note). Named by the calendar, like
 # service/tools/assistant_tools._is_holiday_calendar_item.
-_MARKER_CALENDAR = re.compile(r"\b(holidays?|birthdays?|feiertage|jours? f[eé]ri[eé]s)\b", re.I)
 
 
 def marker_calendar(commitment: dict) -> bool:
-    return any(_MARKER_CALENDAR.search(str(commitment.get(key) or ""))
-               for key in ("context", "calendar", "calendar_name"))
+    return any(calendar_names.HOLIDAYS.search(name) or calendar_names.BIRTHDAYS.search(name)
+               or re.search(r"\bbirthday\b", name, re.I)
+               for name in (str(commitment.get(key) or "") for key in ("context", "calendar", "calendar_name")))
 
 
 # --- Can Harbor read the planner's sources? -------------------------------------

@@ -8069,6 +8069,16 @@ def _personal_arrival_intent(text: str) -> bool:
         and re.search(r"\b(?:by|arriv\w*|reach|SFO|airport|traffic)\b", value, re.I))
 
 
+def _arrival_zone() -> str:
+    """The zone a drive ends in: this computer's own, since nobody drives out of it by much.
+    "" when it can't be told; the model then asks instead of the shortcut guessing."""
+    try:
+        from service.attention.detectors import local_timezone
+        return local_timezone() or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _arrival_plan(text: str) -> RouteDecision | None:
     """Keep personal arrival planning on the checked travel boundary.
 
@@ -8079,7 +8089,7 @@ def _arrival_plan(text: str) -> RouteDecision | None:
     if not _personal_arrival_intent(value):
         return None
     complete = re.fullmatch(
-        r"(?:please\s+)?plan\s+(?:my\s+)?arrival\s+at\s+(?P<destination>SFO)"
+        r"(?:please\s+)?plan\s+(?:my\s+)?arrival\s+at\s+(?P<destination>(?-i:[A-Z]{3})|[\w .'-]{2,60}?\bairport)"
         r"\s+from\s+(?P<origin>[^\n;!?]+?)\s+by\s+"
         r"(?P<deadline>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)"
         r"(?:\s+with\s+(?:a\s+)?(?P<buffer>\d+)[ -]minute\s+buffer)?[.!?]?", value, re.I)
@@ -8095,8 +8105,10 @@ def _arrival_plan(text: str) -> RouteDecision | None:
                                   r"save|write|lock|set|play|remind)\b", origin, re.I)
                 and 0 <= buffer <= 180):
             args = {'destination': complete['destination'], 'origin': origin,
-                    'arrive_by': complete['deadline'], 'timezone': 'America/Los_Angeles',
+                    'arrive_by': complete['deadline'], 'timezone': _arrival_zone(),
                     'buffer_minutes': buffer}
+            if not args['timezone']:
+                args = None
     tools = ['route_to_arrive'] if args else []
     decision = _mk_scoped(tools, 'personal arrival planning; exact fields required', light=False,
                           expect=bool(args))

@@ -371,7 +371,7 @@ final class MessagesReader {
         // Participants per chat, so a conversation can be LABELLED usefully.
         // chat.display_name is only set for groups the user manually named, so
         // without this: 1:1 chats surfaced as a bare phone number and unnamed
-        // groups as an opaque "chat178595049381205392" — measured on this Mac,
+        // groups as an opaque "chat100000000000000001" — measured on this Mac,
         // 33 of 62 conversations were bare numbers and 5 were opaque IDs. The
         // summarizer had nothing to distinguish them by, which is why group
         // chats blurred together and 1:1 conversations got skipped entirely.

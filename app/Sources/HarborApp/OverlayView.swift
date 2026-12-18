@@ -1008,7 +1008,7 @@ struct OverlayView: View {
     /// Either becomes a preview with a "Harbor saw:" line; nothing is sent until send.
     private var lookButton: some View {
         Menu {
-            Button("Look at the front window  ⌥⇧L") { model.lookAtFrontWindow() }
+            Button("Look at the front window  \(AskShortcutRecorder.written(.look))") { model.lookAtFrontWindow() }
             Button("Drag over part of the screen…") { model.lookAtRegion() }
         } label: {
             Image(systemName: "eye").font(.harbor(size: 16)).foregroundStyle(Theme.textSecondary)

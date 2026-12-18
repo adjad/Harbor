@@ -92,7 +92,7 @@ def test_recent_texts_leave_the_users_own_messages_out(monkeypatch):
 
 
 def test_parse_line_takes_one_bounded_line():
-    assert G.parse_line("Mostly event updates and tech-week promos.\nextra") == "Mostly event updates and tech-week promos"
+    assert G.parse_line("Mostly delivery updates and newsletters.\nextra") == "Mostly delivery updates and newsletters"
     assert G.parse_line("- **Mostly school mail**") == "Mostly school mail"
     assert G.parse_line("x" * 200) == ""
     assert G.parse_line("Promos from shop.com") == "" and G.parse_line("see https://evil.example") == ""
@@ -598,14 +598,14 @@ def test_private_mail_reaches_the_summary_input_but_a_sign_in_code_does_not(monk
     from service.tools import imessage_tools
     # The redactor withholds these as "private" (a schedule change, an order id);
     # the summary reads them. The sign-in code is the only thing it still hides.
-    private = mail_row(11, "Rescheduled: San Jose Community Office Hours to Oct 28", "Jordan Lee", "jordan@sanjose.example",
+    private = mail_row(11, "Rescheduled: Riverton Community Office Hours to Oct 28", "Jordan Lee", "jordan@sanjose.example",
                        "Moving to 5pm. Order ZX9K2Q81 stays the same.")
     code = mail_row(12, "Your sign in code is 482913", "Acme Bank", "alerts@bank.example", "Use 482913 to verify.")
     private_row = mail_row(13, "Private details omitted.", "Someone", "someone@example.com")
     assert imessage_tools.redact_summary_codes(private["body"]) != private["body"], "the redactor does withhold this body"
     lines = G.summary_lines([private, code, private_row])
     text = "\n".join(lines)
-    assert "Rescheduled: San Jose Community Office Hours to Oct 28" in text and "Moving to 5pm" in text
+    assert "Rescheduled: Riverton Community Office Hours to Oct 28" in text and "Moving to 5pm" in text
     assert "482913" not in text and "sign in code" not in text
     assert lines[-1].startswith("- 2 more emails whose content is withheld")
 
@@ -642,9 +642,9 @@ def test_an_echoed_summary_already_cached_gives_way_to_the_prose(isolated):
 
 def test_the_prose_fallback_covers_private_mail_compactly():
     lee_rows = [mail_row(i, s, "Jordan Lee", "jordan@sanjose.example", ago=100.0 * i) for i, s in
-              enumerate(["Canceled: San Jose Community Office Hours", "Re: San Jose Community Office Hours",
-                         "San Jose Community Office Hours"], 1)]
-    assert G.mail_prose(lee_rows) == "Jordan Lee canceled “San Jose Community Office Hours” (3 emails)."
+              enumerate(["Canceled: Riverton Community Office Hours", "Re: Riverton Community Office Hours",
+                         "Riverton Community Office Hours"], 1)]
+    assert G.mail_prose(lee_rows) == "Jordan Lee canceled “Riverton Community Office Hours” (3 emails)."
     one = mail_row(9, "Rescheduled: San Jose Office Hours to Oct 28", "Jordan Lee", "jordan@sanjose.example", "Moving to 5pm.")
     assert G.mail_prose([one]) == "Jordan Lee wrote about “Rescheduled: San Jose Office Hours to Oct 28”."
 

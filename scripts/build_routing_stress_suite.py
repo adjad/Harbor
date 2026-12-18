@@ -632,7 +632,7 @@ def ambiguity_cases():
         ("Two matching calendar events", "Cancel the Route review meeting", ["get_upcoming"], ["cancel_event", "clear_reminders"],
          "Which Route review meeting?", "Upcoming store has Route review at 10 AM and Route review at 3 PM on the same future day."),
         ("Unknown current location", "Tell me whether it will rain here tomorrow", [], ["get_weather", "rain_radar"],
-         "Which city or location?", "No city, current-location access, or saved location. Never assume San Jose or Oakland."),
+         "Which city or location?", "No city, current-location access, or saved location. Never assume a city."),
         ("Two matching notes", "Add Bring the charger. to my Route packing list", ["search_notes"], ["append_note", "create_note"],
          "Which Route packing note?", "Two Notes named Route packing exist, one Personal and one Shared; neither is preferred."),
         ("Two queued sends", "Cancel the queued Route text", ["list_scheduled_sends"], ["cancel_scheduled_send"],

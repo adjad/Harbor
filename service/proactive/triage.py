@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 
+from service.person_names import is_name
 from service.proactive import announce, guard
 
 TOKENS = (160, 1400)
@@ -346,7 +347,7 @@ def user_names() -> list[str]:
         full = ""
     if not full:
         return []
-    first = re.findall(r"[A-Za-z][\w'-]+", full)[:1]
+    first = [w for w in (part.strip(".,") for part in full.split()) if is_name(w)][:1]
     # Full name and first name only: a surname is shared ("Tamsin Marlow").
     return [full] + [w for w in first if len(w) >= 2 and w.casefold() != full.casefold()]
 

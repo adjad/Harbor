@@ -175,6 +175,9 @@
       (m, k, sep, q) => k + sep + q + MARK],
     ['one_time_code', /\b(one[- ]time (?:pass)?code|verification code|security code|login code|sign[- ]in code|authentication code|access code|2fa code|mfa code|otp|passcode)(\b[^0-9\n]{0,24})(\d[\d -]{2,10}\d)/gi,
       (m, k, gap) => k + gap + MARK],
+    // The same named in other languages, digits after the words or before them.
+    ['one_time_code', /(best[aä]tigungscode|verifizierungscode|sicherheitscode|einmalcode|zugangscode|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso|confirmaci[oó]n|verifica[cç][aã]o|seguran[cç]a|acesso)|code de (?:v[eé]rification|s[eé]curit[eé]|confirmation|validation)|codice di (?:verifica|sicurezza|conferma|accesso)|verificatiecode|beveiligingscode|bevestigingscode|kod weryfikacyjny|do[gğ]rulama kodu|код подтверждения|код проверки|проверочный код|код доступа|验证码|驗證碼|校验码|动态码|認証コード|確認コード|인증번호|인증 코드|رمز التحقق|सत्यापन कोड|ओटीपी)([^0-9\n]{0,24}?)(\d[\d -]{2,10}\d)/gi, (m, k, gap) => k + gap + MARK],
+    ['code_first', /(?<![\d-])(\d[\d -]{2,10}\d)([^0-9\n]{0,30}?(?:best[aä]tigungscode|verifizierungscode|sicherheitscode|einmalcode|zugangscode|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso|confirmaci[oó]n|verifica[cç][aã]o|seguran[cç]a|acesso)|code de (?:v[eé]rification|s[eé]curit[eé]|confirmation|validation)|codice di (?:verifica|sicurezza|conferma|accesso)|verificatiecode|beveiligingscode|bevestigingscode|kod weryfikacyjny|do[gğ]rulama kodu|код подтверждения|код проверки|проверочный код|код доступа|验证码|驗證碼|校验码|动态码|認証コード|確認コード|인증번호|인증 코드|رمز التحقق|सत्यापन कोड|ओटीपी))/gi, (m, d, tail) => MARK + tail],
     ['code_first', /(?<![\d-])(\d[\d -]{2,10}\d)(\s+is\s+(?:your|the|my)\b[^.\n]{0,40}?\b(?:code|passcode|otp|pin)\b)/gi, (m, d, tail) => MARK + tail],
     // A one-letter dashed prefix ('G-482913 is your Google verification code').
     ['code_first', /(?<=(?<![A-Za-z0-9])[A-Za-z]-)\d{4,8}(?=\s+is\s+your\b[^.\n]{0,40}?\b(?:code|passcode|otp|pin)\b)/gi, null],

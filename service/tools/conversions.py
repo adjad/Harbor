@@ -28,6 +28,7 @@ import math
 import operator
 import re
 
+from service import region
 from service.tools.registry import register
 
 # --------------------------------------------------------------------------
@@ -182,6 +183,17 @@ def _strip_thousands(expr: str) -> str:
     return "".join(out)
 
 
+def _decimal_commas(expr: str) -> str:
+    """"3,5 * 2" is three and a half times two where a comma is the decimal mark. Only a
+    comma between digits, with one or two after it, outside any brackets (list items and
+    call arguments keep theirs), and only when the whole expression has no other comma
+    and no decimal point: "1,2,3" stays a list."""
+    if (expr.count(",") != 1 or "." in expr or "(" in expr or "[" in expr
+            or not re.search(r"[-+*/%]", expr)):
+        return expr
+    return re.sub(r"(?<=\d),(?=\d{1,2}(?!\d))", ".", expr)
+
+
 def _tidy(value: float) -> str:
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
@@ -272,6 +284,7 @@ def calculate(expression: str) -> str:
     expr = expr.replace("×", "*").replace("÷", "/").replace("^", "**")
     expr = _WORD_OPS_RE.sub(lambda m: _WORD_OPS[m.group(0).lower()], expr)
     expr = _strip_thousands(expr)
+    expr = _decimal_commas(expr)
 
     if len(expr) > 500:
         return "(error: that expression is too long.)"
@@ -327,6 +340,33 @@ _VOLUME = {"ml": .001, "l": 1.0, "liter": 1.0, "litre": 1.0, "liters": 1.0,
            "millilitres": .001, "pt": .473176473, "pint": .473176473,
            "qt": .946352946, "quart": .946352946,
            "gal": 3.785411784, "gallon": 3.785411784, "gallons": 3.785411784}
+# A pint is 568 ml in the UK and Ireland, 473 ml in the US: the person's own, unless they say.
+_IMPERIAL = {"tsp": .00591938802083, "tbsp": .0177581640625, "cup": .284130625, "cups": .284130625,
+             "floz": .0284130625, "fl oz": .0284130625, "fluid ounce": .0284130625,
+             "fluid ounces": .0284130625, "pt": .56826125, "pint": .56826125, "pints": .56826125,
+             "qt": 1.1365225, "quart": 1.1365225, "quarts": 1.1365225,
+             "gal": 4.54609, "gallon": 4.54609, "gallons": 4.54609}
+_IMPERIAL_REGIONS = frozenset({"GB", "IE"})
+_MEASURE = re.compile(r"^(us|u\.s\.|american|uk|imperial|british)\s+(.+)$")
+
+
+def _volume_factor(unit: str) -> tuple[float, str] | None:
+    """(litres per unit, "US"/"imperial"/"") for a volume unit; the system named in the unit
+    ("US gallon", "imperial pint") wins over the person's country."""
+    named = _MEASURE.match(unit)
+    system = ""
+    if named:
+        system = "US" if named.group(1) in ("us", "u.s.", "american") else "imperial"
+        unit = named.group(2)
+    if unit not in _VOLUME:
+        return None
+    if unit not in _IMPERIAL:
+        return _VOLUME[unit], ""
+    if not system:
+        system = "imperial" if region.region() in _IMPERIAL_REGIONS else "US"
+    return (_IMPERIAL if system == "imperial" else _VOLUME)[unit], system
+
+
 _TIME = {"ms": .001, "s": 1.0, "sec": 1.0, "second": 1.0, "seconds": 1.0,
          "min": 60.0, "minute": 60.0, "minutes": 60.0, "h": 3600.0,
          "hr": 3600.0, "hour": 3600.0, "hours": 3600.0, "day": 86400.0,
@@ -413,6 +453,18 @@ def convert_units(value: float, from_unit: str, to_unit: str) -> str:
                     f"one is a temperature and the other isn't.)")
         out = _from_celsius(_to_celsius(value, src), dst)
         return f"{_tidy(value)}°{src[0].upper()} = {_tidy(round(out, 4))}°{dst[0].upper()}"
+
+    a, b = _volume_factor(src), _volume_factor(dst)
+    if a is not None and b is not None:
+        out = value * a[0] / b[0]
+        if not math.isfinite(out):
+            return "(error: that result is too large to show.)"
+        # Outside the US the size meant is said, since the same word is two sizes.
+        said = region.region() not in ("", "US")
+        def label(unit: str, system: str) -> str:
+            unit = _MEASURE.sub(r"\2", unit)
+            return f"{unit} ({system})" if system and (said or system == "imperial") else unit
+        return f"{_tidy(value)} {label(src, a[1])} = {_tidy(round(out, 4))} {label(dst, b[1])}"
 
     for dim, table in _DIMENSIONS.items():
         if src in table and dst in table:

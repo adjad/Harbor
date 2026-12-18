@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from service.delegate import kinds as K
+from service.region import month_first
 
 MAX_TEXT = 500
 MAX_NOTE_INPUT = 4000
@@ -176,7 +177,12 @@ def find_day(text: str, today: date) -> tuple[date | None, int | None]:
         return _month_date(today, _MONTHS[match.group(2)], int(match.group(1))), None
     match = _SLASH.search(low)
     if match:
-        return _month_date(today, int(match.group(1)), int(match.group(2))), None
+        # "3/4" is read the way the owner's country writes dates; "25/12" can only be one thing.
+        first, second = int(match.group(1)), int(match.group(2))
+        month, day = (first, second) if month_first() else (second, first)
+        if month > 12 >= day:
+            month, day = day, month
+        return _month_date(today, month, day), None
     match = _WEEKDAY.search(low)
     if match:
         prefix = (match.group(1) or "").strip()

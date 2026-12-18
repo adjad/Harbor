@@ -50,7 +50,11 @@ _WHY = {
 # Words that make a button more than a click, whatever the extension says about it.
 _SENDS = re.compile(r"\b(?:send|post|publish|submit|buy|order|pay|purchase|book|confirm|reply|share|place|donate|"
                     r"subscribe|apply|transfer|checkout|check out|sign up|register|approve|authorize|authorise|withdraw|"
-                    r"allow|log in|login|sign in|agree|accept|grant)\b", re.I)
+                    r"allow|log in|login|sign in|agree|accept|grant)\b"
+                    # The same words on pages in other languages. A button the list misses is still
+                    # shown on a card before it is pressed; these make the card say what it does.
+                    r"|(?<![^\W\d_])(?:comprar|pagar|enviar|confirmar|reservar|pedir|publicar|aceptar|aceitar|acheter|payer|envoyer|commander|confirmer|r[eé]server|publier|valider|accepter|kaufen|bezahlen|zahlen|senden|absenden|bestellen|best[aä]tigen|buchen|ver[oö]ffentlichen|akzeptieren|acquista|compra|paga|invia|conferma|prenota|ordina|accetta|kopen|betalen|versturen|verzenden|bevestigen|boeken|k[oö]p|betala|skicka|bekr[aä]fta|kup|zap[lł]a[cć]|wy[sś]lij|potwierd[zź]|sat[iı]n al|[oö]de|g[oö]nder|onayla)(?![^\W\d_])"
+                    r"|(?:купить|оплатить|отправить|подтвердить|заказать|опубликовать|购买|購買|支付|付款|提交|确认|確認|下单|下單|发送|發送|发布|購入|注文|送信|予約|投稿|구매|결제|보내기|제출|확인|주문|شراء|ادفع|إرسال|تأكيد|खरीदें|भुगतान|भेजें)", re.I)
 
 
 class Stop(Exception):

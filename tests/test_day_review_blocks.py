@@ -94,10 +94,10 @@ def test_behavior_pass_never_reads_mass_mail_as_possible_work():
 
 
 def test_an_email_about_a_calendar_event_matches_it():
-    events = {_event_key("San Jose Community Office Hours")}
+    events = {_event_key("Riverton Community Office Hours")}
     assert _event_key("Invitation: Office Hours @ Sat Oct 24, 2026 2pm") == "office hours"
-    assert _names_event("San Jose Community Office Hours with Councilmember Quill [In-person]", events)
-    assert _names_event("Review: San Jose Community Office Hours with Councilmember Quill [In", events)
+    assert _names_event("Riverton Community Office Hours with Councilmember Quill [In-person]", events)
+    assert _names_event("Review: Riverton Community Office Hours with Councilmember Quill [In", events)
     assert not _names_event("Week 4 attendance question", events)
     # A short event title never swallows unrelated work by prefix alone.
     assert not _names_event("Lunch with the design team", {_event_key("Lunch")})
@@ -148,13 +148,13 @@ def test_a_single_review_keeps_its_own_title():
 
 
 def test_an_invitation_email_is_not_also_a_review_block():
-    event = dict(id="cal:sanjose", source="calendar", kind="meeting", title="San Jose Community Office Hours",
+    event = dict(id="cal:sanjose", source="calendar", kind="meeting", title="Riverton Community Office Hours",
                  when_ts=at(18), end_ts=at(19), all_day=False)
-    result = run([email("a", "San Jose Community Office Hours with Councilmember Quill [In-person]", "John Quill"),
+    result = run([email("a", "Riverton Community Office Hours with Councilmember Quill [In-person]", "John Quill"),
                   email("b", "Week 4 attendance question", "Corin Patel")], [event])
     assert [b["title"] for b in suggestions(result)] == ["Review: Week 4 attendance question"]
     # It still shows as something that needs you; only the duplicate block goes.
-    assert any(i["title"].startswith("San Jose Community") for i in result["attention"])
+    assert any(i["title"].startswith("Riverton Community") for i in result["attention"])
 
 
 # The 2026-10-20 screenshot: under "Harbor live reminder test 2102", six "Review: …"

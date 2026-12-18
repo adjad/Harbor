@@ -66,7 +66,18 @@ _CITIES = {
     "netherlands": "Europe/Amsterdam",
     "pst": "America/Los_Angeles", "pdt": "America/Los_Angeles", "edt": "America/New_York",
     "cst": "America/Chicago", "cdt": "America/Chicago", "mdt": "America/Denver",
+    "akst": "America/Anchorage", "hst": "Pacific/Honolulu",
+    "bst": "Europe/London", "cet": "Europe/Paris", "cest": "Europe/Paris", "eet": "Europe/Athens",
+    "eest": "Europe/Athens", "wet": "Europe/Lisbon", "msk": "Europe/Moscow",
+    "jst": "Asia/Tokyo", "kst": "Asia/Seoul", "sgt": "Asia/Singapore", "hkt": "Asia/Hong_Kong",
+    "pkt": "Asia/Karachi", "gst": "Asia/Dubai", "sast": "Africa/Johannesburg",
+    "aest": "Australia/Sydney", "aedt": "Australia/Sydney", "acst": "Australia/Adelaide",
+    "awst": "Australia/Perth", "nzst": "Pacific/Auckland", "nzdt": "Pacific/Auckland",
+    "brt": "America/Sao_Paulo",
 }
+# "IST" is three countries' time: answered only where the person's own country is one of
+# them, and refused everywhere else, never guessed.
+_IST = {"IN": "Asia/Kolkata", "IE": "Europe/Dublin", "IL": "Asia/Jerusalem"}
 
 
 def _key(place: str) -> str:
@@ -95,6 +106,10 @@ def _resolve_zone(place: str) -> ZoneInfo | None:
 
 
 def _lookup(key: str) -> ZoneInfo | None:
+    if key == "ist":
+        from service import region
+        mine = _IST.get(region.region())
+        return ZoneInfo(mine) if mine else None
     if key in _CITIES:
         return ZoneInfo(_CITIES[key])
     # An exact IANA name, however the user cased it.
@@ -116,7 +131,11 @@ def _fmt(when: dt.datetime) -> str:
 _DISPLAY = {"sf": "San Francisco", "la": "Los Angeles", "nyc": "New York",
             "utc": "UTC", "gmt": "GMT", "uk": "UK",
             "pst": "Pacific Time", "pdt": "Pacific Time", "edt": "Eastern Time",
-            "cst": "Central Time", "cdt": "Central Time", "mdt": "Mountain Time"}
+            "cst": "Central Time", "cdt": "Central Time", "mdt": "Mountain Time",
+            # Abbreviations are shown as written: "CET", never "Cet".
+            **{short: short.upper() for short in (
+                "ist", "akst", "hst", "bst", "cet", "cest", "eet", "eest", "wet", "msk", "jst", "kst",
+                "sgt", "hkt", "pkt", "gst", "sast", "aest", "aedt", "acst", "awst", "nzst", "nzdt", "brt")}}
 
 
 def _label(place: str, zone: ZoneInfo) -> str:

@@ -181,7 +181,7 @@ def require_unlocked_or_exit(user_home: Path | None = None) -> None:
 # What the bundled engine keeps beside its models (service/engine/manager.EngineLayout).
 # An older Harbor moved all of it out of the vault together with the models.
 ENGINE_STATE = ("base", "home", "tmp", "engine.log", "engine.log.1", "engine.pid",
-                "memory_guard.json", "model_dirs.json", "seeded_profiles.json")
+                "memory_guard.json", "model_dirs.json", "seeded_profiles.json", "usual_model_dirs.json")
 
 
 def outside_engine_dir(user_home: Path | None = None) -> Path | None:

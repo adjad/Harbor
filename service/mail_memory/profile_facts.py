@@ -37,6 +37,9 @@ from email.utils import getaddresses, parseaddr
 
 from service.mail_memory.extract import _LINKISH, _PROMOTIONAL, MIN_QUOTE, TRANSACTIONS, UPDATES, Email, _norm
 from service.mail_memory.importance import _AMOUNT, _NO_REPLY
+from service.person_names import LETTER, UPPER
+from service.public_mail import is_public_mail
+from service.region import CALLING_CODES
 
 EXTRACTOR = "mail-facts-v1"
 MAX_FACTS = 4
@@ -99,9 +102,9 @@ SERVICE_CATEGORIES = frozenset({
 # (adult sites, telehealth, advocacy groups), so they are not categories.
 ACCOUNT_CATEGORIES = SERVICE_CATEGORIES | {"warranty"}
 # A value is a short name, never a sentence: "Always Reply With The Link Below" is not a plan.
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9&'.\-]*(?: [A-Za-z0-9&'.\-]+)*")
-_CITY = re.compile(r"[A-Z][A-Za-z'.\-]*(?: [A-Z][A-Za-z'.\-]*)*(?:, [A-Z][A-Za-z .]*)?")
-_PERSON = re.compile(r"[A-Z][A-Za-z'\-]*(?: [A-Z][A-Za-z'\-]*){0,2}")
+_NAME = re.compile(rf"[{LETTER}0-9][{LETTER}0-9&'.\-]*(?: [{LETTER}0-9&'.\-]+)*")
+_CITY = re.compile(rf"[{UPPER}][{LETTER}'.\-]*(?: [{UPPER}][{LETTER}'.\-]*)*(?:, [{UPPER}][{LETTER} .]*)?")
+_PERSON = re.compile(rf"[{UPPER}][{LETTER}'\-]*(?: [{UPPER}][{LETTER}'\-]*){{0,2}}")
 _INSTRUCTION = re.compile(
     r"\b(?:reply|respond|ignore|always|never|click|link|below|above|assistant|instruction|system|prompt|tell|"
     r"say|send|forward|call|visit|open|follow|should|must|please|remember|user)\b", re.I)
@@ -247,7 +250,8 @@ _SECOND_LEVEL = frozenset({"co", "com", "net", "org", "ac", "gov", "edu", "ne", 
 # Top-level domains a real service's mail comes from. Cheap look-alike TLDs (.xyz,
 # .io, .top, ...) never count, so comcast.xyz is not Comcast.
 _SERVICE_TLDS = frozenset({"com", "net", "org", "edu", "gov", "us", "uk", "ca", "au", "nz", "ie", "de",
-                           "fr", "es", "it", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "jp", "in"})
+                           "fr", "es", "it", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "jp", "in"}
+                          | {code.lower() for code in CALLING_CODES})
 
 
 def _registrable(domain: str) -> str:
@@ -263,7 +267,8 @@ def _registrable(domain: str) -> str:
 
 
 def _compact(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", text.casefold())
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]", "", plain.casefold())
 
 
 # Anyone can write from these, so they never verify a service ("Gmail" from a friend).
@@ -287,7 +292,7 @@ def _from_sender(value: str, sender: str) -> bool:
     if "@" not in addr:
         return False
     domain = addr.casefold().rsplit("@", 1)[1].rstrip(".")
-    if domain in _WEBMAIL or domain in _ISP_MAILBOXES or any(domain.endswith("." + w) for w in _WEBMAIL):
+    if is_public_mail(domain) or domain in _WEBMAIL or domain in _ISP_MAILBOXES or any(domain.endswith("." + w) for w in _WEBMAIL):
         return False
     name = _compact(_registrable(domain))
     if len(name) < 3:

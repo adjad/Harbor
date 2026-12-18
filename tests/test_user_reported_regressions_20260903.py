@@ -86,7 +86,7 @@ class UserReportedRegressions20260903(unittest.TestCase):
              {"role": "user", "content": "oh i need it and do it on reminders"}],
             emit, _Approver(), tools=decision.tool_subset,
             reminder_action=decision.reminder_action, max_steps=2))
-        self.assertIn("how long before your move-in date?", answer)
+        self.assertIn("how long before your move in date?", answer)
         self.assertNotIn("Upcoming (", answer,
                          "empty narration must never leak the raw calendar output")
 

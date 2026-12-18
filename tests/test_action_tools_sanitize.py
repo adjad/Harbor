@@ -83,7 +83,7 @@ def test_looks_truncated() -> None:
 def test_send_message_blocks_truncated_draft() -> None:
     print("\nsend_message: refuses a draft cut off mid-sentence")
     result = asyncio.run(action_tools.send_message(
-        "+17073171671", "'Here is your schedule for tomorrow (Friday"))
+        "+17075550195", "'Here is your schedule for tomorrow (Friday"))
     check("send was refused, not attempted", "NOT sent" in result, result)
 
 
@@ -99,7 +99,7 @@ def test_send_message_degarbles_before_sending() -> None:
     action_tools.app_request = fake_request
     try:
         result = asyncio.run(action_tools.send_message(
-            "+17073171671", "Hey Dad, here's the plan:\\n\\n- 10am run\\n- 1pm meeting"))
+            "+17075550195", "Hey Dad, here's the plan:\\n\\n- 10am run\\n- 1pm meeting"))
     finally:
         action_tools.app_request = orig
 
@@ -110,12 +110,12 @@ def test_send_message_degarbles_before_sending() -> None:
           calls)
 
 
-# The two event titles from the live failure (harbor-debug-2026-09-08_20-45-46).
+# Two event titles shaped like the ones in the failure: square brackets that are not slots.
 REAL_CALENDAR_TEXT = (
     "Hollis Marlow’s schedule — next 14 days\n"
-    "- Thu Sep 17, 8:15 AM — Move-in [Hollis Marlow] @ NSU (Google)\n"
-    "- Fri Sep 18, 5:30 PM — Community Meetings with your RA (various "
-    "times) [MANDATORY for On-Campus Frosh] with 9/JRL Events Calendar")
+    "- Thu Sep 17, 8:15 AM — Check-in [Hollis Marlow] @ Lakeside Hall (Google)\n"
+    "- Fri Sep 18, 5:30 PM — Welcome Meetings with your guide (various "
+    "times) [REQUIRED for New Members] with 4/ELM Events Calendar")
 
 
 def test_placeholders_vs_real_bracketed_content() -> None:
@@ -126,7 +126,7 @@ def test_placeholders_vs_real_bracketed_content() -> None:
     check("a person's name in brackets is not a slot",
           action_tools._unfilled_placeholders("Move-in [Hollis Marlow]") == [])
     check("a bracketed event tag is not a slot",
-          action_tools._unfilled_placeholders("[MANDATORY for On-Campus Frosh]") == [])
+          action_tools._unfilled_placeholders("[REQUIRED for New Members]") == [])
     check("[Your Name] is still caught",
           action_tools._unfilled_placeholders("Best,\n[Your Name]") == ["[Your Name]"])
     check("[insert date] is still caught",
@@ -165,7 +165,7 @@ def test_approved_text_is_not_second_guessed() -> None:
     try:
         # Unapproved: the guard still does its job.
         blocked = asyncio.run(action_tools.send_message(
-            "+17073171671", "Best,\n[Your Name]"))
+            "+17075550195", "Best,\n[Your Name]"))
         check("an unreviewed draft with a real slot is still refused",
               "NOT sent" in blocked, blocked)
         check("nothing was handed to the app", not calls, calls)
@@ -173,7 +173,7 @@ def test_approved_text_is_not_second_guessed() -> None:
         # Approved on a card that showed the exact text: it sends.
         with action_tools.human_reviewed_content():
             sent = asyncio.run(action_tools.send_message(
-                "+17073171671", "Best,\n[Your Name]"))
+                "+17075550195", "Best,\n[Your Name]"))
         check("an approved draft sends anyway", "Handed to Messages for " in sent, sent)
         check("the app got the text the user approved, unaltered",
               calls and calls[0]["text"] == "Best,\n[Your Name]", calls)
