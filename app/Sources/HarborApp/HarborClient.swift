@@ -1726,10 +1726,11 @@ extension HarborClient {
     private func appControlRequest(method: String, path: String, body: Data?) async -> AppControlSettings? {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent(path))
         req.httpMethod = method
-        if let body {
+        // The service refuses a change that does not say it is JSON, body or not.
+        if method != "GET" {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = body
         }
+        req.httpBody = body
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder().decode(AppControlSettings.self, from: data)

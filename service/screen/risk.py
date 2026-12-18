@@ -73,7 +73,7 @@ NEVER_APP_NAMES = frozenset({
 })
 # Harbor's own bundle ids, for the integrator to fill. Any bundle id containing
 # "harbor" (any case) is refused as well.
-HARBOR_BUNDLE_IDS: frozenset[str] = frozenset()
+HARBOR_BUNDLE_IDS: frozenset[str] = frozenset({"com.harbor.assistant"})
 
 SETTINGS_BUNDLE_IDS = frozenset({"com.apple.systempreferences", "com.apple.settings"})
 SETTINGS_APP_NAMES = frozenset({"system settings", "system preferences"})

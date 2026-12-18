@@ -25,10 +25,9 @@ from typing import Callable
 
 from . import actions, direct, observe, risk, say
 from .contract import (ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND,
-                       ERR_NOT_PERMITTED, ERR_STALE, ERR_TIMEOUT, TERMINAL_KINDS, Action, ActResult,
+                       ERR_NOT_PERMITTED, ERR_STALE, ERR_TIMEOUT, ERR_USER_ACTIVE, TERMINAL_KINDS, Action,
+                       ActResult,
                        Card, Completer, Driver, Gate, Limits, Node, Outcome, ScreenError, Snapshot, Step)
-
-ERR_USER_ACTIVE = "user_active"     # the person is using the mouse or keyboard
 
 SYSTEM_TEMPLATE = """You use the app in front for the person, a small step at a time.
 The window is shown as numbered lines. Reply with action lines only, {per_turn}, nothing else:
