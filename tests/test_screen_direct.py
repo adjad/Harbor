@@ -2,7 +2,7 @@
 import pytest
 
 from service.screen.contract import Action
-from service.screen.direct import match, norm
+from service.screen.direct import match, norm, settle
 from service.screen.testing import (button, checkbox, field, make_node, make_snapshot, search, secure,
                                     textarea)
 
@@ -273,3 +273,159 @@ def test_two_steps_refusals():
 def test_empty_and_unrelated_requests():
     for request_ in ("", "   ", "what's on my screen?", "summarise this window", "hello"):
         assert match(request_, pages()) is None
+
+
+# ---------------------------------------------------------------------------
+# go to, scroll, a button in a named row
+# ---------------------------------------------------------------------------
+
+def site():
+    return make_snapshot("Safari", [
+        make_node(1, "link", "Pricing"),
+        make_node(2, "link", "Pricing FAQ"),
+        make_node(3, "tab", "Settings"),
+        button(4, "Support"),
+        make_node(5, "link", "Blog", enabled=False),
+        make_node(6, "row", "Archive"),
+    ], title="Home")
+
+
+@pytest.mark.parametrize("request_, want", [
+    ("go to the pricing page", press(1)),
+    ("take me to the Pricing page", press(1)),
+    ("switch to the settings tab", press(3)),
+    ("go to the support page", press(4)),                 # a button counts for a page
+    ("jump to the archive section", press(6)),            # a row counts for a section
+    ("go to the pricing faq section", press(2)),          # the whole name, not 'Pricing'
+])
+def test_go_to_hits(request_, want):
+    assert match(request_, site()) == want
+
+
+@pytest.mark.parametrize("request_", [
+    "go to the blog page",                                # disabled
+    "go to the settings page tab",                        # not the shape
+    "go to the archive page",                             # a row is not a page
+    "go to the price page",                               # no control called that
+])
+def test_go_to_misses(request_):
+    assert match(request_, site()) is None
+
+
+def test_go_to_refuses_when_two_fit():
+    snap = make_snapshot("Safari", [make_node(1, "link", "Pricing"), make_node(2, "link", "Pricing")])
+    assert match("go to the pricing page", snap) is None
+
+
+def scrolling(*areas):
+    nodes = []
+    for area_id, children in areas:
+        nodes.append(make_node(area_id, "scrollarea", f"Area {area_id}"))
+        nodes.extend(make_node(area_id * 100 + i, "text", value=f"line {i}", parent=area_id)
+                     for i in range(children))
+    return make_snapshot("Messages", nodes)
+
+
+def test_scroll_shapes():
+    one = scrolling((5, 2))
+    assert match("scroll down", one) == [Action("scroll", id=5, direction="down")]
+    assert match("scroll up to see older messages", one) == [Action("scroll", id=5, direction="up")]
+    assert match("scroll back up", one) == [Action("scroll", id=5, direction="up")]
+    assert match("scroll down", make_snapshot("Preview", [button(1, "Next")])) == \
+        [Action("scroll", direction="down")]                                    # no area: the window
+    two = scrolling((5, 2), (6, 7))
+    assert match("scroll down", two) == [Action("scroll", id=6, direction="down")]   # the one holding most
+    tie = scrolling((5, 3), (6, 3))
+    assert match("scroll down", tie) == [Action("scroll", direction="down")]   # a tie: the window
+    assert match("scroll down and click Next", one) is None                    # more than a scroll
+    assert match("scroll through the list", one) is None                       # no direction
+
+
+def contacts():
+    return make_snapshot("Contacts", [
+        make_node(1, "list", "Contacts"),
+        make_node(2, "row", "Dana Example", parent=1),
+        button(3, "Edit", parent=2),
+        make_node(4, "row", "Priya Raman", parent=1),
+        button(5, "Edit", parent=4),
+        make_node(6, "row", "Jordan Lee", parent=1),
+        button(7, "Edit", parent=6, enabled=False),
+    ])
+
+
+def test_in_row_presses_the_named_rows_control():
+    snap = contacts()
+    assert match("edit Priya Raman's contact", snap) == press(5)
+    assert match("click Edit for Dana Example", snap) == press(3)
+    assert match("edit Jordan Lee's contact", snap) is None                    # that one is turned off
+    assert match("edit Sam Ortiz's contact", snap) is None                     # no such row
+    assert match("edit Priya's contact", snap) is None                         # part of the name is not the row
+
+
+def test_in_row_refuses_when_two_controls_fit():
+    snap = make_snapshot("Contacts", [
+        make_node(2, "row", "Dana Example"), button(3, "Edit", parent=2),
+        make_node(4, "row", "Priya Raman"), button(5, "Edit", parent=4),
+    ])
+    assert match("edit Dana Example and Priya Raman", snap) is None
+    same = make_snapshot("Contacts", [
+        make_node(2, "row", "Priya Raman"), button(3, "Edit", parent=2),
+        make_node(4, "row", "Priya Raman"), button(5, "Edit", parent=4),
+    ])
+    assert match("edit Priya Raman's contact", same) is None
+
+
+# ---------------------------------------------------------------------------
+# settle: an ask or a fail without the model
+# ---------------------------------------------------------------------------
+
+def test_settle_two_controls_with_the_name_asks():
+    snap = make_snapshot("Mail", [button(1, "Archive"), button(2, "Archive"), button(3, "Reply")])
+    got = settle("click Archive", snap)
+    assert got.kind == "ask" and got.text == "There are 2 things called Archive here. Which one do you mean?"
+    assert settle("click Reply", snap) is None
+
+
+def test_settle_two_names_holding_the_words_asks():
+    snap = make_snapshot("Finder", [make_node(1, "row", "Report Q3.pdf"), make_node(2, "row", "Report Q4.pdf"),
+                                    make_node(3, "row", "Budget.xlsx")])
+    assert settle("open the report", snap).kind == "ask"
+    assert settle("open the budget", snap) is None                              # only one holds it
+
+
+def test_settle_a_named_control_turned_off_fails():
+    snap = make_snapshot("Safari", [button(1, "Submit", enabled=False), button(2, "Save")])
+    got = settle("click Submit", snap)
+    assert got.kind == "fail" and got.text == "Submit is turned off right now"
+    on = make_snapshot("Safari", [button(1, "Submit", enabled=False), button(2, "Submit")])
+    assert settle("click Submit", on) is None                                   # one is on: not settled here
+
+
+def test_settle_typing_what_is_not_given():
+    snap = make_snapshot("Safari", [field(1, "Address line 1"), field(2, "Code")])
+    got = settle("type my address in the address line", snap)
+    assert got.kind == "ask" and got.text == "What should I type for my address?"
+    for secret in ("type my password in the code field", "enter my PIN", "type my card number"):
+        got = settle(secret, snap)
+        assert got.kind == "fail" and "never types passwords" in got.text, secret
+    assert settle("type 42 Elm Row in the address line", snap) is None         # the text is given
+    assert settle('type "my address" in the address line', snap) is None      # quoted: typed as it is
+
+
+@pytest.mark.parametrize("request_", ["click the blue button", "press the big red one",
+                                      "tap the green icon"])
+def test_settle_colour_or_place_words_ask(request_):
+    got = settle(request_, pages())
+    assert got.kind == "ask" and "colours" in got.text
+
+
+@pytest.mark.parametrize("request_", ["delete the other one", "open that one", "click this one",
+                                      "press the one on the left"])
+def test_settle_pointing_words_ask(request_):
+    got = settle(request_, pages())
+    assert got.kind == "ask" and got.text == "Which one do you mean? Tell me its name."
+
+
+def test_settle_leaves_the_rest_to_the_model():
+    for request_ in ("make it bold", "click Share", "sort by size", 'rename it to "that one"'):
+        assert settle(request_, pages()) is None, request_

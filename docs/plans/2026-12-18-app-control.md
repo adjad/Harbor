@@ -33,10 +33,11 @@ it writes. The design spends as few of them as it can.
    and Harbor fills in the words, so a long sentence costs two tokens to place.
 6. **One round trip per step.** The app performs an action, waits for the window to
    settle and returns the new reading in the same answer.
-7. **Finishing costs nothing extra.** The model may end its reply with `done`, so a
-   one-step task is one model call.
-8. **Small limits, sized by model.** E2B plans one action per call and at most six
-   calls per task. E4B may chain up to three safe actions and take ten calls.
+7. **Finishing costs nothing extra.** A one-part request ends after one step that
+   worked and left nothing open, so a one-step task is one model call. A request with
+   several parts ends when the model replies `done` on its own, after seeing the result.
+8. **Small limits, sized by model.** Both plan one action per call. E2B takes at most
+   six calls per task, E4B ten.
    Thinking is off and the temperature is zero.
 
 ## One task, step by step
@@ -75,7 +76,7 @@ scroll 9 down
 open "Safari"
 ask "Which account?"
 done
-fail "There is no Export button here"
+fail
 ```
 
 The model writes these lines after reading the window, so its words are treated as

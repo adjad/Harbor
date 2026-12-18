@@ -741,8 +741,8 @@ def test_finding_10c_turning_the_switch_off_stops_the_task(switched_on):
         settings.save(enabled=False)                # the person flips the switch while the model thinks
         return "press 2\ndone"
     fake = FakeDriver(world)
-    outcome = run(run_task("tick both", driver=fake, complete=ScriptedCompleter(["press 1", then_off]),
-                           gate=host.TurnGate(turn.Turn(), request="tick both"), limits=LIMITS_SMALL,
+    outcome = run(run_task("tick A and then B", driver=fake, complete=ScriptedCompleter(["press 1", then_off]),
+                           gate=host.TurnGate(turn.Turn(), request="tick A and then B"), limits=LIMITS_SMALL,
                            task_id="t1"))
     assert outcome.status == "stopped" and fake.acts == [Action(kind="press", id=1)]
 
