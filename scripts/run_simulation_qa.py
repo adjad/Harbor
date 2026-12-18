@@ -1187,6 +1187,17 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_quality_022.py",
     "tests/test_day_quality_022.py",
     "tests/test_ask_quality_022.py",
+    # App control (service/screen): the core over scripted windows and fake models, and the
+    # binding to Harbor over a fake app bridge, a fake engine and tmp settings; no app,
+    # Accessibility, model or socket.
+    "tests/test_screen_observe.py",
+    "tests/test_screen_actions.py",
+    "tests/test_screen_direct.py",
+    "tests/test_screen_risk.py",
+    "tests/test_screen_loop.py",
+    "tests/test_screen_host.py",
+    "tests/test_screen_policy.py",
+    "tests/test_screen_settings.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

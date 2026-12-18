@@ -35,7 +35,7 @@ _FORBIDDEN_CATEGORIES = frozenset({
     "email_send", "messages_send", "scheduled_send", "network_write", "fs_delete", "chats_send", "browser_action",
     "browser_read",
     "shell", "tool_authoring", "calendar_write", "skill_tool", "mcp_action",
-    "messages_write", "email_draft", "messages_draft", "app_control",
+    "messages_write", "email_draft", "messages_draft", "app_control", "screen_control",
 })
 # Folders a file-moving skill may name: the person's own, never home itself. A Linux desktop
 # can name them in another language; policy.linux_user_folders() adds those.

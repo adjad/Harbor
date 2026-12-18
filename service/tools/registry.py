@@ -248,6 +248,7 @@ _NOT_DONE_TOOLS = {
     "remember": "service.tools.memory_tools",
     "save_email_attachment": "service.tools.attachment_actions",
     "study_make": "service.study.ask_tools",
+    "use_app": "service.screen.tools",
 }
 
 
@@ -477,7 +478,7 @@ _MUTATING_CATEGORIES = frozenset({
     "assistant_write", "calendar_write", "email_draft", "email_send", "email_triage",
     "fs_delete", "fs_write", "messages_draft", "messages_send", "messages_write",
     "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write",
-    "browser_action"})
+    "browser_action", "screen_control"})
 # Zero-match receipts of the bulk clears: nothing was deleted.
 _CLEAR_NOTHING = {"clear_past_reminders": "nothing past-due to clear",
                   "clear_reminders": "no active reminders found"}
@@ -512,6 +513,16 @@ def classify_tool_outcome(tool_name: str, result: str, *, planned: bool = False,
         # or an empty result, whatever its wording.
         plain = classify_tool_outcome(tool_name, text)
         return plain if plain.status in {"failed", "needs_input"} else ToolOutcome("failed", text, effect)
+    if tool_name == "use_app":
+        # App control (service/screen/tools.py): only the host's own lead words count.
+        # The rest can hold a control's label, which any window can choose.
+        if denied:
+            return ToolOutcome("denied", text, effect)
+        if text.startswith("Done: "):
+            return ToolOutcome("succeeded", text, effect)
+        if text.startswith("Needs an answer: "):
+            return ToolOutcome("needs_input", text, effect)
+        return ToolOutcome("failed", text, effect)
     if tool_name == "draft_message":
         if denied:
             return ToolOutcome("denied", text, effect)

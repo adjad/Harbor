@@ -83,7 +83,9 @@ def test_sharpened_descriptions_did_not_grow_the_schema_budget():
     # Later tools used most of that spare (42,768). The two chat descriptions
     # then took back "the user picked" and "exact text" (+27), which say whose
     # choice a chat is and that a read quotes rather than summarises: 42,795.
-    assert sum(len(t.description or "") for t in builtin) <= 42_802
+    # use_app (app control, service/screen/tools.py) adds its 142; it is offered
+    # only while the person has App control switched on: 42,944 with the spare kept.
+    assert sum(len(t.description or "") for t in builtin) <= 42_944
 
 
 def test_retrieval_text_stays_pinned_so_rankings_do_not_move():

@@ -2619,6 +2619,11 @@ def make_fakes(w: World) -> dict:
         front = w.mac.get("front", "")
         return f"{len(names)} apps open: {', '.join(names)}." + (f" Frontmost: {front}." if front else "")
 
+    def use_app(task, **_):
+        # App control (service/screen): the world has no windows, so the task is only recorded.
+        _record(w, "use_app", {"task": task})
+        return f"Done: {task} in {w.mac.get('front') or 'the app in front'}."
+
     def world_time(place=None, compare_to=None, **_):
         _service_ready()
         from service.tools.reference_tools import _fmt as fmt_time, _label, _resolve_zone

@@ -954,6 +954,8 @@ from service.memory_saver_api import native_only, router as memory_saver_router
 app.include_router(memory_saver_router)
 from service.use_log_api import router as use_log_router
 app.include_router(use_log_router)
+from service.screen.api import router as app_control_router  # noqa: E402
+app.include_router(app_control_router)   # Settings: App control
 from service.corpus import router as corpus_router
 app.include_router(corpus_router)
 from service.corpus_prompts import router as corpus_prompts_router

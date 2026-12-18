@@ -761,6 +761,8 @@ UNGATED_CHANGES = {
     "PUT /assistant/text-me",
     # service/use_log_api.py
     "POST /use_log", "POST /use_log/delete",
+    # service/screen/api.py: the app-control switch; use_app itself is Mac-only and checks it.
+    "PUT /assistant/app-control", "DELETE /assistant/app-control/apps",
 }
 
 
