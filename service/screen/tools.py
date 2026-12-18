@@ -50,13 +50,13 @@ def step_line(action: Action) -> str:
 
 
 def _audit(task_id: str, request: str, outcome: Outcome) -> None:
-    from service.safety import audit
-    audit.audit("use_app_task", tool=TOOL, task_id=task_id, app=_one_line(outcome.app_name, 60),
-                status=outcome.status, error=outcome.error, request_chars=len(request),
-                model_calls=outcome.model_calls, prompt_tokens=outcome.prompt_tokens,
-                cached_tokens=outcome.cached_tokens, output_tokens=outcome.output_tokens, ms=outcome.ms,
-                steps=[{"line": step_line(s.action), "outcome": s.outcome, "risk": s.risk,
-                        "by_model": s.by_model} for s in outcome.steps])
+    from service.safety.audit import audit
+    audit("use_app_task", tool=TOOL, task_id=task_id, app=_one_line(outcome.app_name, 60),
+          status=outcome.status, error=outcome.error, request_chars=len(request),
+          model_calls=outcome.model_calls, prompt_tokens=outcome.prompt_tokens,
+          cached_tokens=outcome.cached_tokens, output_tokens=outcome.output_tokens, ms=outcome.ms,
+          steps=[{"line": step_line(s.action), "outcome": s.outcome, "risk": s.risk,
+                  "by_model": s.by_model} for s in outcome.steps])
 
 
 def _acted(steps: list[Step]) -> int:
