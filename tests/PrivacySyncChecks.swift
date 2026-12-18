@@ -211,6 +211,10 @@ enum PrivacySyncChecks {
                      && ContactsReader.normalizedHandle("(555) 010-0150", region: nil) == "15550100150"
                      && ContactsReader.normalizedHandle("+44 20 7946 0958", region: "US") == "442079460958")
         // A number saved without its country code is in the Mac's own country.
+        precondition(ContactsReader.normalizedHandle("1-415-555-0123", region: "GB") == "14155550123"
+                     && ContactsReader.normalizedHandle("1 (415) 555-0123", region: "IN") == "14155550123"
+                     && ContactsReader.normalizedHandle("138 5550 0123", region: "CN") == "8613855500123",
+                     "a US number saved with its 1 stays a US number abroad")
         precondition(ContactsReader.normalizedHandle("98765 43210", region: "IN") == "919876543210"
                      && ContactsReader.normalizedHandle("07946 095812", region: "GB") == "447946095812"
                      && ContactsReader.normalizedHandle("06 1234 5678", region: "IT") == "390612345678"

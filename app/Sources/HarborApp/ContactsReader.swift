@@ -359,6 +359,12 @@ final class ContactsReader {
             return code + (["39", "378"].contains(code) ? digits : String(digits.dropFirst()))
         }
         let longestNational = ["55": 11, "86": 11, "49": 11, "43": 11, "62": 12][code] ?? 10
+        // "1-415-555-0123" saved abroad: a US or Canadian number (1, then an area code and
+        // an exchange that each start 2-9), unless a national number can be eleven digits here.
+        let d = Array(digits)
+        if d.count == 11, d[0] == "1", ("2"..."9").contains(d[1]), ("2"..."9").contains(d[4]), longestNational < 11 {
+            return digits
+        }
         if digits.hasPrefix(code), digits.count > longestNational { return digits }
         return code + digits
     }

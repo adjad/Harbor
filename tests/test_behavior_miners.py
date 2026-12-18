@@ -250,7 +250,7 @@ def test_course_sessions_are_class_and_coursework_is_not():
     work handed in on a due time must not become a class habit at 11:59pm."""
     from service.behavior.categorize import categorize
     for title in ("Attendance October 12 (Contains one question) [CMP-22-04]",
-                  "Office Hours with TA Imai [STAT-7-02]", "San Jose Community Office Hours",
+                  "Office Hours with TA Imai [STAT-7-02]", "Riverton Community Office Hours",
                   "Chem lab", "Physics recitation", "Study group"):
         assert categorize(title) == "class", title
     for title in ("HW1 [STAT-7-02]", "Week 3 Reading: Branching [CMP-22-04]",

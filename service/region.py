@@ -49,11 +49,17 @@ def calling_code() -> str:
     return CALLING_CODES.get(region(), "")
 
 
+def _north_american(digits: str) -> bool:
+    """Eleven digits written the North American way: 1, an area code and an exchange that
+    each start 2-9. Not asked where a national number can itself be eleven digits."""
+    return len(digits) == 11 and digits[0] == "1" and digits[1] in "23456789" and digits[4] in "23456789"
+
+
 def phone_key(handle: str) -> str:
     """The key a phone number or address is matched by: an address in lower case, a phone's
     digits WITH its country code. A number saved without one is a number in the person's own
     country ("98765 43210" in India is 91 98765 43210, "07946 095812" in the UK is
-    44 7946 095812). With the country unknown to everything, ten bare digits are read as
+    44 7946 095812); "1-415-555-0123" stays North American there. With the country unknown to everything, ten bare digits are read as
     North American. ContactsReader.normalizedHandle is the same rule; change both."""
     text = (handle or "").strip()
     if "@" in text:
@@ -71,6 +77,8 @@ def phone_key(handle: str) -> str:
         return digits
     if digits.startswith("0"):
         return code + (digits if code in KEEPS_LEADING_ZERO else digits[1:])
+    if _north_american(digits) and _LONGEST_NATIONAL.get(code, 10) < 11:
+        return digits                  # "1-415-555-0123" saved abroad: a US or Canadian number
     if digits.startswith(code) and len(digits) > _LONGEST_NATIONAL.get(code, 10):
         return digits                  # already has its country code, only without the "+"
     return code + digits

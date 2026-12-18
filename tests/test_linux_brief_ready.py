@@ -217,10 +217,10 @@ def test_emails_tab_board():
     assert [s.title for s in view.board.sections] == ["ACT NOW", "THIS WEEK", "WHENEVER"]
     assert (act.count, act.tail, act.open) == (1, "· 1 drafted", True)
     assert [r.sender for r in act.rows] == ["Dana Okafor"] and act.rows[0].drafted
-    assert (week.count, week.open, week.preview) == (3, False, "Prof. Marlow, Sam Rivera, Hackathon Team")
+    assert (week.count, week.open, week.preview) == (3, False, "Prof. Lee, Sam Rivera, Hackathon Team")
     assert whenever.count == 0 and whenever.empty_line
     world.do("section", arg="thisWeek")
-    assert [r.sender for r in world.view.board.sections[1].rows] == ["Prof. Marlow", "Sam Rivera", "Hackathon Team"]
+    assert [r.sender for r in world.view.board.sections[1].rows] == ["Prof. Lee", "Sam Rivera", "Hackathon Team"]
     assert not world.view.board.sections[0].open
 
 

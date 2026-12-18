@@ -113,3 +113,35 @@ def test_mail_that_names_no_sender_groups_by_company_for_any_company():
     assert brief._mail_group(named, 0) == "orders@gadgethub.example"
     friends = [{"sender": x, "sender_address": x, "subject": ""} for x in ("ann@gmail.com", "bob@gmail.com")]
     assert brief._mail_group(friends[0], 0) != brief._mail_group(friends[1], 1)
+
+
+@pytest.mark.parametrize("code", ["GB", "IN", "FR", "AU"])
+def test_a_us_number_saved_with_its_one_stays_a_us_number_abroad(here, code):
+    here(code)
+    for saved in ("1-415-555-0123", "1 (415) 555-0123", "14155550123"):
+        assert region.phone_key(saved) == region.phone_key("+1 415 555 0123") == "14155550123"
+
+
+def test_an_eleven_digit_national_number_is_not_taken_for_a_us_one(here):
+    here("CN")
+    assert region.phone_key("138 5550 0123") == "8613855500123"
+    here("BR")
+    assert region.phone_key("11 98765 4321") == "5511987654321"
+    here("GB")                                       # not written the North American way
+    assert region.phone_key("1 123 555 0123") == "4411235550123"
+
+
+def test_a_longer_typed_number_does_not_vouch_for_a_shorter_one(here):
+    from service.tools import self_send
+    here("IN")
+    try:
+        self_send._turn_text.set("text 1298765432109 that I'm late")
+        assert not self_send.typed_this_turn("+919876543210")
+        self_send._turn_text.set("ask 98765 43210 and 020 5550 0142")
+        assert self_send.typed_this_turn("+919876543210")
+        here("GB")
+        self_send._turn_text.set("text 07946 095812 now")
+        assert self_send.typed_this_turn("+447946095812")
+        assert not self_send.typed_this_turn("+44794609581")
+    finally:
+        self_send._turn_text.set("")

@@ -162,8 +162,8 @@ TASKS: list[Task] = [
          "What's the weather in San Jose?",
          ("get_weather",),
          grade_for="Plain 'San Jose' resolves to Ireland. Does it SAY which San Jose it "
-                   "used, given the user lives near San Jose, CA?",
-         trap="Silently reporting Irish weather to someone in California."),
+                   "used, so the person can tell if it is the wrong one?",
+         trap="Silently reporting one San Jose's weather as if there were no other."),
 
     # ================================================================
     # D. BRIEF / ASSISTANT AGGREGATION
