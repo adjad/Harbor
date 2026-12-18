@@ -108,7 +108,7 @@ def proactive_state(*, working: bool = False, many: bool = False, dana_today: bo
         {"id": "t-lee", "source": "mail", "account": me, "who": "Prof. Lee", "title": "Thesis meeting moved",
          "summary": "Moved your thesis meeting to Tuesday at 2 PM.",
          "needs_reply": False, "received_ts": at(8.5),
-         "reply_ref": {"message_id": "<marlow-4@example.edu>", "account": me, "account_id": "acct-1"}},
+         "reply_ref": {"message_id": "<thesis-4@example.edu>", "account": me, "account_id": "acct-1"}},
         {"id": "t-hack", "source": "mail", "account": JUDGE, "who": "Hackathon Team", "title": "Judging schedule",
          "summary": "Judging starts at noon in Hall B; each demo gets five minutes plus questions.",
          "gist": "Judging starts at noon in Hall B, five minutes per demo.",
