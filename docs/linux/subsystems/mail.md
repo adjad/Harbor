@@ -447,9 +447,11 @@ not allow, with `no_new_privs`. Landlock alone would not do: it limits TCP bind 
 ABI 4, UDP only from ABI 10, and never the creation of a socket. Form B is new and unproven (M6
 exit test, NP 10). Where neither form works, attachment reading is refused and the tool is hidden
 with a reason, never a silent unsandboxed run. Ubuntu 24.04 and later restrict unprivileged user
-namespaces through AppArmor: the `.deb` installs the profile that lets form A run, and the
-per-user archive cannot, so there the reader runs under form B. `harbor-jail` is its own program,
-so the profile has to name the path `harbor-jail` runs `bwrap` from; the package ships it.
+namespaces through AppArmor. The plan was for the `.deb` to install the profile that lets form A
+run (the per-user archive cannot), naming the path `harbor-jail` runs `bwrap` from. **As built:**
+no package carries an AppArmor profile yet (`SHIP_APPARMOR_PROFILE = False` in
+`linux/packaging/build_packages.py`). Where the system's own profile lets bubblewrap start, as on
+Ubuntu 26.04 on real hardware, the reader runs under form A; otherwise under form B.
 
 OCR: `bridge.recognize_text(jpeg)` returns `(text, confidence)`, and `("", 0.0)` means "found no
 text". It must not do that for "no OCR here". The Linux stub raises `BridgeError("recognize_failed")`,
@@ -522,8 +524,9 @@ is HTTPS, IMAP or SMTP from the service, and does not vary by desktop.
 Package names are from memory (NP 11); check them on each distro in the packaging matrix.
 
 - **Ubuntu, Debian, Mint, Pop!_OS:** `xdg-utils`, `gnome-keyring`, `bubblewrap`, `upower`.
-  Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor; the `.deb`
-  installs the profile that lets `bwrap` run, and the per-user archive cannot (see "Attachments"). Thunderbird is the default mail handler on Ubuntu.
+  Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor; as built, no
+  package installs a profile that lets `bwrap` run, so form B is used where the system's own
+  profile does not let it start (see "Attachments"). Thunderbird is the default mail handler on Ubuntu.
 - **Fedora, RHEL family:** `xdg-utils`, `gnome-keyring`, `bubblewrap`, `upower`. Evolution is the
   Workstation default mail handler. Fedora accepted a change targeted at Fedora 45 that
   replaces GNOME Keyring with the `oo7` Secret Service provider on the Fedora desktops that use
