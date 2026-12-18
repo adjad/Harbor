@@ -397,7 +397,8 @@ struct NotchLocationIllustration: View {
             RoundedRectangle(cornerRadius: 2.5).fill(ink).frame(width: 9, height: 10)
                 .accessibilityHidden(true)
             Text("Finder").font(.system(size: 11, weight: .bold)).foregroundStyle(ink)
-            ForEach(["File", "Edit", "View"], id: \.self) { Text($0).font(.system(size: 11)).foregroundStyle(ink) }
+            // Two menus, so none peeks out half-hidden beside the notch in a wide picture.
+            ForEach(["File", "Edit"], id: \.self) { Text($0).font(.system(size: 11)).foregroundStyle(ink) }
             Spacer()
             // Harbor's own icon: the orb, ringed.
             Circle().fill(RadialGradient(colors: [ink, ink.opacity(0.4)], center: .center, startRadius: 0, endRadius: 5))

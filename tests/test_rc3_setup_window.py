@@ -194,7 +194,9 @@ def test_the_voice_card_and_ready_notice_teach_only_keys_harbor_holds():
     setup = _read("FirstRunSetupView.swift")
     tour = _body(setup, "private var tourStep: some View")
     # 2026-12-18: the cards moved into the More about Harbor pop-up, before the sample cards.
-    cards = tour[tour.index("ForEach(Self.helpsYourDay"):tour.index("OnboardingTourView()")]
+    more = _body(setup, "private var moreAboutHarbor: some View")
+    assert "moreAboutHarbor" in tour
+    cards = more[more.index("ForEach(Self.helpsYourDay"):more.index("OnboardingTourView()")]
     assert "Self.helpLine(title: item.title, line: item.line," in cards
     assert "voiceKeyRegistered: voiceKeyRegistered)" in cards and "detail: item.line" not in cards
     # The shortcut is written in one place, behind the flag.

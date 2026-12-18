@@ -784,7 +784,8 @@ def test_how_to_use_starts_with_the_download():
     tour = _body(setup, "private var tourStep: some View")
     assert tour.lstrip("{ \n").split("\n", 1)[1].lstrip().startswith("// The download first") or \
         tour.index("tourDownload") < tour.index("OnboardingHeading(")
-    assert tour.index("tourDownload") < tour.index("Self.helpsYourDay")
+    # 2026-12-18: the extras sit behind More about Harbor (moreAboutHarbor), after the download.
+    assert tour.index("tourDownload") < tour.index("moreAboutHarbor")
     download = _body(setup, "@ViewBuilder private var tourDownload: some View")
     assert "FirstRunBrain.progressLine(" in download and "speedText" in download
 
@@ -828,7 +829,10 @@ def test_waiting_out_the_download_keeps_people_close():
     assert "harborFrontmost: NSApp.isActive" in watch and "onPermissions: onPermissions" in watch
     tour = _body(sources["FirstRunSetupView.swift"], "private var tourStep: some View")
     # 0.2.2: how to use first; the sample tour waits until after the steps.
-    assert tour.index("tourDownload") < tour.index("Self.howToSteps(") < tour.index("Self.helpsYourDay") < tour.index("OnboardingTourView()")
+    # 2026-12-18: the sample tour is one click away, behind More about Harbor.
+    assert tour.index("tourDownload") < tour.index("Self.howToSteps(") and "OnboardingTourView()" not in tour
+    more = _body(sources["FirstRunSetupView.swift"], "private var moreAboutHarbor: some View")
+    assert more.index("Self.helpsYourDay") < more.index("OnboardingTourView()")
     sample = sources["OnboardingTour.swift"]
     mockups = sources["OnboardingMockups.swift"]
     # Sample cards only: nothing reads data, asks the service, or acts.
@@ -1152,7 +1156,9 @@ def test_how_to_use_opens_with_the_shortcut_then_the_steps():
     setup = _sources()["FirstRunSetupView.swift"]
     tour = _body(setup, "private var tourStep: some View")
     assert tour.index("tourDownload") < tour.index("openHarborHeader") < tour.index('Text("How to use")') \
-        < tour.index("Self.howToSteps(") < tour.index("ForEach(Self.helpsYourDay")
+        < tour.index("Self.howToSteps(")
+    # 2026-12-18: what it does beside the steps is behind More about Harbor.
+    assert "ForEach(Self.helpsYourDay" in _body(setup, "private var moreAboutHarbor: some View")
     assert "What Harbor is for" not in tour and "Self.purposeLine" not in tour
     header = _body(setup, "private var openHarborHeader: some View")
     # 0.2.2: always the key in use (the person's, or the default picked at launch), with

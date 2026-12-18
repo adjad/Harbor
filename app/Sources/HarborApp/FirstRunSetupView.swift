@@ -3127,62 +3127,69 @@ struct FirstRunSetupView: View {
             // The download first: until it is done Harbor can't open, so how far along
             // it is matters more than anything else on this step.
             tourDownload
-            // Two columns in the wider window (2026-12-17), so the step fits without
-            // scrolling: how to open and use Harbor on the left, the pictures on the right.
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 0) {
-                    // How to open Harbor, its shortcut on a keycap, and how to use it, step by
-                    // step, each step saying what that part does (0.2.2, the owner's ask: how to
-                    // use first, not a list of what it does). The rest is below the steps.
-                    openHarborHeader
-                    Text("How to use").font(.system(size: 15, weight: .semibold)).padding(.top, 14).padding(.bottom, 8)
-                        .accessibilityAddTraits(.isHeader)
-                    // The header above already says how to open Harbor, so the list starts at Ask.
-                    // Ask, Brief and Day only: Meet and Study were offered on Your tabs (2026-12-18).
-                    ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
-                                                  style: display.layout.style).dropFirst().prefix(3).enumerated()), id: \.offset) { index, step in
-                        howToRow(number: index + 1, title: step.title, line: step.line)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 0) {
-                    OnboardingHeading(title: "Harbor lives at the top of your screen",
-                                      subtitle: "", compact: true)
-                    NotchLocationIllustration(style: display.layout.style, height: 92)
-                    // The extras (Remembers, Voice, Private) and sample cards, one click away
-                    // (2026-12-18, the owner: the step had too much on it).
-                    Button {
-                        showExample = true
-                    } label: {
-                        Label("More about Harbor", systemImage: "sparkles")
-                    }
-                    .buttonStyle(FirstRunButtonStyle())
-                    .padding(.top, 14)
-                    .popover(isPresented: $showExample, arrowEdge: .leading) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            // Where else Harbor is (the menu bar icon, right-click for Settings).
-                            Text(Self.findLine(display.layout.style)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
-                                helpRow(icon: item.icon, title: item.title,
-                                        line: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
-                                            ?? Self.helpLine(title: item.title, line: item.line,
-                                                             voiceKeyRegistered: voiceKeyRegistered))
-                            }
-                            OnboardingTourView().padding(.top, 14)
-                        }
-                        .padding(18)
-                        .frame(width: 560)
-                        .background(OnboardingBackdrop())
-                        .preferredColorScheme(.dark)
-                    }
-                }
-                .frame(width: 330)
+            // One column, top to bottom (2026-12-18, the owner: two columns left the page
+            // crammed at the top and empty below): how to open Harbor with a picture of
+            // where it lives, then the three parts to use, as tiles.
+            HStack(alignment: .center, spacing: 20) {
+                // How to open Harbor, its shortcut on a keycap (0.2.2, the owner's ask).
+                openHarborHeader
+                    .frame(width: 260, alignment: .leading)
+                NotchLocationIllustration(style: display.layout.style, height: 100)
             }
-            OnboardingNote(icon: "bolt.shield", text: Self.fullAccessLine, tint: OnboardingPalette.mint)
-                .padding(.top, 14).padding(.bottom, 8)
-            OnboardingNote(icon: "list.bullet.clipboard", text: Self.useLogLine, tint: OnboardingPalette.mint)
+            .padding(.bottom, 18)
+            HStack(alignment: .firstTextBaseline) {
+                Text("How to use").font(.system(size: 17, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                // The extras (Remembers, Voice, Private) and sample cards, one click away.
+                Button {
+                    showExample = true
+                } label: {
+                    Label("More about Harbor", systemImage: "sparkles")
+                }
+                .buttonStyle(FirstRunButtonStyle())
+                .popover(isPresented: $showExample, arrowEdge: .top) { moreAboutHarbor }
+            }
+            .padding(.bottom, 10)
+            // The header already says how to open Harbor, so the parts start at Ask.
+            // Ask, Brief and Day only: Meet and Study were offered on Your tabs (2026-12-18).
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
+                                              style: display.layout.style).dropFirst().prefix(3).enumerated()), id: \.offset) { _, step in
+                    OnboardingTile(icon: Self.howToIcon(step.title), title: step.title, detail: step.line) { EmptyView() }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 18)
+            // Two settings that start on, said plainly at first run, side by side.
+            HStack(alignment: .top, spacing: 20) {
+                OnboardingNote(icon: "bolt.shield", text: Self.fullAccessLine, tint: OnboardingPalette.mint)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                OnboardingNote(icon: "list.bullet.clipboard", text: Self.useLogLine, tint: OnboardingPalette.mint)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
         }
+    }
+
+    /// Behind How to use's More about Harbor button (2026-12-18, the owner: the step had too
+    /// much on it): where else Harbor is, what it does beside its tabs, and sample cards.
+    private var moreAboutHarbor: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Where else Harbor is (the menu bar icon, right-click for Settings).
+            Text(Self.findLine(display.layout.style)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
+                helpRow(icon: item.icon, title: item.title,
+                        line: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
+                            ?? Self.helpLine(title: item.title, line: item.line,
+                                             voiceKeyRegistered: voiceKeyRegistered))
+            }
+            OnboardingTourView().padding(.top, 14)
+        }
+        .padding(18)
+        .frame(width: 560)
+        .background(OnboardingBackdrop())
+        .preferredColorScheme(.dark)
     }
 
     /// One of the things Harbor does beside its tabs (Remembers, Voice, Private): an
@@ -3226,16 +3233,16 @@ struct FirstRunSetupView: View {
         .padding(.top, 6)
     }
 
-    private func howToRow(number: Int, title: String, line: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(number)").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(OnboardingPalette.onMint)
-                .frame(width: 18, height: 18).background(Circle().fill(OnboardingPalette.mint))
-            (Text(title).font(.system(size: 13.5, weight: .semibold)) + Text("  " + line).font(.system(size: 13))
-                .foregroundColor(Theme.textSecondary))
-                .fixedSize(horizontal: false, vertical: true)
+    /// The picture on each How to use tile.
+    static func howToIcon(_ title: String) -> String {
+        switch title {
+        case "Ask": return "text.bubble"
+        case "Brief": return "sun.horizon"
+        case "Day": return "calendar.day.timeline.left"
+        case "Meet": return "person.2"
+        case "Study": return "graduationcap"
+        default: return "sparkles"
         }
-        .padding(.bottom, 7)
-        .accessibilityElement(children: .combine)
     }
 
     /// Why the window just came forward, for a short while after a held-back click.
