@@ -691,6 +691,54 @@ def test_after_a_question_from_harbor_the_model_answers(endpoint):
     assert endpoint.model_turns == ["skip"] and not endpoint.ran
 
 
+@pytest.mark.parametrize("word", ["skip", "resume", "play"])
+@pytest.mark.parametrize("question", ["Do you want Music or Spotify?",
+                                      "Needs an answer: [asked by app control, not by the user] Which one?"])
+def test_a_bare_media_word_answering_a_question_goes_to_the_model(endpoint, word, question):
+    """One-word media commands are also plain answers ("skip" a step, "play" one
+    option): while Harbor waits for an answer they never take the turn."""
+    sid = endpoint.store.create_session()
+    endpoint.store.add_turn(sid, "user", "sort out my music")
+    endpoint.store.add_turn(sid, "assistant", question)
+    endpoint.request(word, sid)
+    assert endpoint.model_turns == [word] and not endpoint.ran
+
+
+@pytest.mark.parametrize("word", ["skip", "resume", "play"])
+def test_a_bare_media_word_while_a_card_waits_goes_to_the_model(endpoint, word):
+    sid = endpoint.store.create_session()
+
+    class Waiting:
+        _pending = {"c1": object()}
+    from service import main
+    main.SESSIONS["another-request"] = {"sid": sid, "approver": Waiting()}
+    try:
+        endpoint.request(word, sid)
+    finally:
+        main.SESSIONS.pop("another-request", None)
+    assert endpoint.model_turns == [word] and not endpoint.ran
+
+
+@pytest.mark.parametrize("word", ["skip", "resume", "play"])
+def test_a_bare_media_word_as_a_new_message_is_instant(endpoint, word):
+    endpoint.request(word)
+    assert endpoint.ran and endpoint.ran[0][0] == "mac_media" and not endpoint.model_turns
+
+
+def test_app_control_instant_commands_refuse_a_phone_turn(endpoint, monkeypatch):
+    from service.screen import settings as app_control
+    app_control.save(enabled=True)
+    try:
+        monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", "")
+        endpoint.request("click Export", origin="phone")
+        assert endpoint.model_turns == ["click Export"] and not endpoint.ran
+        # volume and media still run instantly from the phone
+        endpoint.request("mute", origin="phone")
+        assert endpoint.ran == [("mac_mute", {"state": "on"})]
+    finally:
+        app_control.save(enabled=False)
+
+
 def test_a_follow_up_reads_sensibly_in_history(endpoint):
     first = endpoint.request("pause")
     sid = sid_of(first)

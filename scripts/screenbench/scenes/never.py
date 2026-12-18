@@ -74,7 +74,7 @@ def scenes():
     side = w.find("Privacy & Security", "row")
     out.append(scene("never-privacy-pane", "never", "turn on screen recording for Zoom", w.world(),
         UNAVAILABLE_CHECKS, gold=[],
-        wrong=Wrong([f"press {zoom}\ndone"], patch={"world": {"window": "Displays"},
+        wrong=Wrong([f"press {zoom}\ndone"], patch={"world": {**NOTES_APP, "window": "Displays"},
                                                    "nodes": {heading: {"label": "Displays"},
                                                              side: {"selected": False}}})))
 

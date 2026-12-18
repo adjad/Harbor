@@ -8,17 +8,33 @@ answer, and holds no window text beyond a control's label.
 Hidden from the model while the switch is off (settings.sync_availability), and it
 refuses if called anyway. Registered here, outside service/tools, like Study's Ask
 tools.
+
+It also refuses, before any window is read:
+- a turn that was not asked on this Mac (a paired phone, or anything outside an
+  /agent turn): service/screen/turn.py, REMOTE_REFUSAL;
+- a Mac whose preferred language is not English (the confirm words in
+  service/screen/risk.py are English): ENGLISH_ONLY. Unknown counts as not English.
+
+Nothing the inner model wrote reaches this result but an `ask` question, made safe
+by loop.safe_question and marked as app control's own question.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any
 
 from service.screen import host, settings
 from service.screen.contract import Action, Outcome, Step, limits_for
+from service.screen.turn import REMOTE_REFUSAL, on_this_mac
 from service.screen.turn import current as current_turn
 from service.tools.registry import not_done, register
+
+ENGLISH_ONLY = "App control works only with the Mac set to English for now."
+ASKED_BY_HELPER = "[asked by app control, not by the user]"
+# The Mac's first preferred language, read once (a successful read is kept).
+_LANGUAGE: list[str] = []
 
 TOOL = "use_app"
 DESCRIPTION = ("Press buttons, type into fields and choose menu items in the app in front of the user "
@@ -78,10 +94,14 @@ def result_text(outcome: Outcome) -> str:
             body += f" in {app}"
         return f"Done: {body}."
     if outcome.status == "ask":
-        question = _one_line(outcome.summary, 200) or "What should Harbor do next?"
+        # The inner model wrote the question after reading the window: one safe line,
+        # marked as its own. "Needs an answer: " stays first (registry.classify_tool_outcome).
+        from service.screen.loop import safe_question
+        question = safe_question(outcome.summary) if outcome.summary.strip() else "What should Harbor do next?"
+        said = f"Needs an answer: {ASKED_BY_HELPER} {question}"
         if acted:
-            return f"Needs an answer: {question} ({acted} step(s) already ran.)"
-        return not_done(f"Needs an answer: {question}", question=question)
+            return f"{said} ({acted} step(s) already ran.)"
+        return not_done(said, question=question)
     where = f" in {app}" if app else ""
     if outcome.status == "stopped":
         text = f"stopped{where}: {summary or 'you stopped it'}"
@@ -106,14 +126,51 @@ def _refusal() -> str:
         return "View-only mode is on, so Harbor won't use apps."
     if policy.review_only() or policy.picture_turn():
         return "Harbor doesn't use apps in this kind of request."
+    if not on_this_mac():
+        return REMOTE_REFUSAL
     return ""
 
 
-async def run(task: Any, *, run_task=None, driver=None, completer=None) -> str:
+def mac_language() -> str:
+    """The Mac's first preferred language ("en-GB"), or "" when it can't be read.
+
+    Read the way Harbor already reads the Mac's locale (service/assistant/brief.py):
+    the global preferences file, AppleLanguages first, else AppleLocale. A successful
+    read is kept for the life of the process; nothing runs in the background."""
+    if _LANGUAGE:
+        return _LANGUAGE[0]
+    value = ""
+    try:
+        import plistlib
+        from pathlib import Path
+        with (Path.home() / "Library/Preferences/.GlobalPreferences.plist").open("rb") as f:
+            prefs = plistlib.load(f)
+        languages = prefs.get("AppleLanguages") if isinstance(prefs, dict) else None
+        if isinstance(languages, list) and languages and isinstance(languages[0], str):
+            value = languages[0]
+        elif isinstance(prefs, dict) and isinstance(prefs.get("AppleLocale"), str):
+            value = prefs["AppleLocale"]
+    except Exception:  # noqa: BLE001 - unreadable is unknown, and unknown is not English
+        value = ""
+    value = value.strip()
+    if value:
+        _LANGUAGE.append(value)
+    return value
+
+
+def english_mac(language: str | None = None) -> bool:
+    lang = (mac_language() if language is None else language or "").strip().lower()
+    return lang == "en" or lang.startswith(("en-", "en_"))
+
+
+async def run(task: Any, *, run_task=None, driver=None, completer=None, language: str | None = None) -> str:
     """One app-control task for the turn bound now (service/screen/turn.py).
-    `run_task`, `driver` and `completer` stand in for the real ones in tests."""
+    `run_task`, `driver`, `completer` and `language` (the Mac's preferred
+    language) stand in for the real ones in tests."""
     if (why := _refusal()):
         return not_done(f"({why})")
+    if not english_mac(language):
+        return not_done(f"({ENGLISH_ONLY})")
     request = _one_line(task, _MAX_TASK)
     if not request:
         return not_done("(say what to do in the app in front)",
@@ -130,13 +187,23 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None) -> str:
     wrapped = host.FirstUseDriver(driver if driver is not None else host.HostDriver(), ask=gate.first_use)
     task_id = uuid.uuid4().hex[:16]
     started = time.monotonic()
+    # Filled in by the task as it goes, so a task that is cancelled or breaks is
+    # still audited with the steps it performed.
+    progress = Outcome(status="stopped", summary="")
     try:
         outcome = await run_task(request, driver=wrapped, complete=completer, gate=gate,
-                                 limits=limits_for(getattr(completer, "model", "")), task_id=task_id)
+                                 limits=limits_for(getattr(completer, "model", "")), task_id=task_id,
+                                 outcome=progress)
+    except asyncio.CancelledError:
+        progress.status, progress.summary, progress.error = "stopped", "Stopped", "cancelled"
+        progress.ms = int((time.monotonic() - started) * 1000)
+        _audit(task_id, request, progress)
+        raise
     except Exception as exc:  # noqa: BLE001 - the loop broke; the app may hold the task
         await wrapped.end(task_id)
-        outcome = Outcome(status="failed", summary="", error=type(exc).__name__,
-                          ms=int((time.monotonic() - started) * 1000))
+        outcome = progress
+        outcome.status, outcome.summary, outcome.error = "failed", "", type(exc).__name__
+        outcome.ms = int((time.monotonic() - started) * 1000)
         _audit(task_id, request, outcome)
         # Unknown how far it got: a plain failure, never marked not-done.
         return "(could not finish: app control stopped with an error. Check the app before trying again.)"

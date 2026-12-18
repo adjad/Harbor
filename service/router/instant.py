@@ -562,15 +562,18 @@ def installed_app_names() -> frozenset[str]:
 
 
 def app_control_enabled() -> bool:
-    """App control is on when its own switch is on and its use_app tool is
-    registered and available. Any doubt reads as off."""
+    """App control is on when its own switch is on, its use_app tool is
+    registered and available, and this turn was asked on this Mac (a paired
+    phone's turn never drives the Mac: service/screen/turn.py). Any doubt reads
+    as off; volume, mute, media and "open X" are not affected."""
     from service.tools.registry import REGISTRY
     tool = REGISTRY.get("use_app")
     if tool is None or getattr(tool, "unavailable_reason", ""):
         return False
     try:
         from service.screen import settings
-        return settings.enabled() is True
+        from service.screen.turn import on_this_mac
+        return settings.enabled() is True and on_this_mac()
     except Exception:   # noqa: BLE001 - an unreadable switch is an off switch
         return False
 

@@ -42,8 +42,11 @@ A world is a plain dict (JSON-friendly). Node dicts use the field names of
 Effect keys: "add" (node dicts, appended), "remove" (ids), "change" ({id: {field:
 value}}; ids may be strings), "app", "bundle_id", "window", "modal", "default",
 "cancel", "focus", "goto" (a scene name, applied first), "error" + "detail" (the
-action fails with that code; nothing else in the effect is applied), "once" (the
-effect is used one time, then forgotten).
+action fails with that code; nothing else in the effect is applied unless
+"applied" is true: the app did it and still answered with the error), "blind"
+(the answer carries no window, as when the app timed out), "snapshot_error" (a
+code: every later reading of the window fails with it), "once" (the effect is used
+one time, then forgotten).
 
 Built-in behaviour without an effect: `set` writes the text into the node's value;
 pressing a node with `checked` on/off flips it; an id that does not exist answers
@@ -214,7 +217,12 @@ class FakeDriver:
         self.acts.append(action)
         self.act_nodes.append(node)
         effect = self._effect(action)
+        if effect and effect.get("snapshot_error"):
+            self.snapshot_error = effect["snapshot_error"]
+        observe = observe and not (effect and effect.get("blind"))
         if effect and effect.get("error"):
+            if effect.get("applied"):
+                self._apply(effect)
             return self._result(False, observe, max_nodes, effect["error"], effect.get("detail", ""))
         if action.id is not None and self._raw(action.id) is None:
             return self._result(False, observe, max_nodes, ERR_STALE, "no such element")
