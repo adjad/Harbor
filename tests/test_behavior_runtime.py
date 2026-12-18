@@ -262,7 +262,8 @@ def queued_delivery(tmp_path, monkeypatch, store):
     from service.safety import policy
 
     policy.set_read_only(False)
-    engine = BehaviorEngine(tmp_path / "queued-engine.db", clock=lambda: NOW, tz="UTC")
+    # The machine's own zone, as NOW is 9:00 there: in UTC, 9:00 in India falls in quiet hours.
+    engine = BehaviorEngine(tmp_path / "queued-engine.db", clock=lambda: NOW)
     observation = Observation(id="cal:g:1", kind="event_scheduled", ts=NOW+3600,
                               subject="Arbitrary activity", source="calendar")
     engine.observe([observation])
@@ -320,7 +321,7 @@ def test_queued_prepared_revocation_has_zero_effects(queued_delivery,store,withd
     from service.publication_authority import PublicationUnavailable
     from service.safety import policy
     runtime,engine,hub,nudge,source,_ = queued_delivery
-    other = BehaviorEngine(engine._store.path,clock=lambda:NOW,tz="UTC")
+    other = BehaviorEngine(engine._store.path,clock=lambda:NOW)
     async def run():
         queue = hub.subscribe()
         loop = hub.prepare_nudge_delivery(store)
@@ -378,7 +379,7 @@ def test_queued_delivery_wins_before_cross_engine_rejection_ack(queued_delivery,
     import threading
     from service.behavior.engine import BehaviorEngine
     runtime,engine,hub,nudge,source,_ = queued_delivery
-    other = BehaviorEngine(engine._store.path,clock=lambda:NOW,tz="UTC")
+    other = BehaviorEngine(engine._store.path,clock=lambda:NOW)
     attempted,acknowledged = threading.Event(),threading.Event()
     errors = []
     def reject():

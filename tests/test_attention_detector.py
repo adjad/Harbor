@@ -289,7 +289,8 @@ def test_mail_from_a_known_name_can_alert():
 
 # ----------------------------------------------------------------- reporting
 
-def test_registry_and_missed_by_gate_attribution():
+def test_registry_and_missed_by_gate_attribution(monkeypatch):
+    monkeypatch.setenv("TZ", TZ)   # the registry's detector reads the machine's zone
     assert "uncaptured_commitment" in evaluate.PREDICTORS
     items = history() + [msg("m", "Mom", "Meet me in the Quad at 6PM", T),
                          msg("p", "Mom", "50% OFF dinner tonight at 7pm! Reply STOP to opt out", T + 60)]

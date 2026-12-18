@@ -137,7 +137,11 @@ def test_both_sides_call_the_same_sites_schools():
              "instructure.com.evil.net", "notedu.com", "example.edu.evil.net", "mycanvas.example.org",
              "example.ac.in", "my.example.edu.au", "example.kent.sch.uk", "ac.uk", "edu.au", "example.ac.com"]
     urls = [f"{scheme}://{host}/courses/1" for host in hosts for scheme in ("https", "http")]
-    script = ("const A = require('./browser-extension/linux/address.js');"
+    # Run as the browser runs them, not with require(): that looks for a package.json in every folder
+    # above this one, and the build's sandbox refuses one in the home folder.
+    script = ("for (const file of ['shared/private-filter.js', 'linux/address.js']) new Function('module',"
+              "require('node:fs').readFileSync('browser-extension/' + file, 'utf8'))();"
+              "const A = globalThis.HarborAddress;"
               "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(A.school)))")
     done = subprocess.run([node(), "-e", script, json.dumps(urls)], cwd=ROOT, capture_output=True, text=True,
                           timeout=30, env=ENV, check=True)
