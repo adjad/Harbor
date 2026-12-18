@@ -2,7 +2,7 @@
 
 All notable changes to Harbor are documented here.
 
-## [0.2.3] - Unreleased
+## [0.2.3] - 2026-12-18
 
 See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
 
