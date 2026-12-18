@@ -53,8 +53,6 @@ enum OnboardingAccessPage {
     static let grantedLabel = "Allowed"
     static let notGrantedLabel = "Not allowed yet"
     static let optionalHeading = "Also optional"
-    /// Said under the optional rows: nothing here is needed to finish.
-    static let footnote = "Screen Recording and the microphone are asked for the first time you use them."
 
     /// What the page's footer shows: the page can always be finished.
     static let canFinishWithNothingGranted = true
@@ -67,11 +65,6 @@ enum OnboardingAccessPage {
     /// Your apps, where Google is the next step; the Google step says it again.
     static let appleMailOnlyShort = "Mail means the Apple Mail app. Read Gmail in a web browser? "
         + "Harbor can't see that here, so connect Google on the next step."
-
-    /// After Full Disk Access is switched on, macOS sometimes needs Harbor to quit and
-    /// reopen before it applies. Said before the trip, so it isn't a surprise.
-    static let reopenHeadsUp = "After you switch it on, Harbor may need to quit and reopen. "
-        + "If it does, it offers a Reopen Harbor button here, and setup picks up where you left off."
 
     /// The first answer loads the model into memory, which on some Macs takes about
     /// 20 seconds (the 2026-12 tester: 15 to 21 s to the first word). Said gently,

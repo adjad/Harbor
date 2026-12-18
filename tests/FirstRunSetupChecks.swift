@@ -1754,9 +1754,22 @@ struct FirstRunSetupChecks {
               && OnboardingAccessPage.openSettingsTitle == "Open System Settings",
               "Full Disk Access is the one prominent row and says it reads closed apps")
         check(OnboardingAccessPage.canFinishWithNothingGranted && OnboardingAccessPage.doneTitle.hasPrefix("Done")
-              && OnboardingAccessPage.footnote.contains("Screen Recording") && OnboardingAccessPage.footnote.contains("microphone")
               && !OnboardingAccessPage.order.map(\.title).joined().contains("Screen"),
-              "Nothing is required, and Screen Recording and the microphone are left for first use")
+              "Nothing is required, and Screen Recording is left for first use")
+        // The privacy promises on Welcome, word for word: a change here is a change of promise.
+        let promises = FirstRunSetupView.welcomePromises(remoteOnly: false)
+        check(promises.map(\.title) == ["Stays on your Mac", "The web, only when you ask", "You stay in charge"],
+              "Welcome makes three promises")
+        check(promises.map(\.line) == [
+            "Your mail, calendar and messages stay here. Harbor's AI runs on this Mac.",
+            "Only what a question needs, like search words or a town for the weather, "
+                + "goes to a site such as DuckDuckGo, Wikipedia or Open-Meteo.",
+            "Harbor asks before it sends a message or an email for you."], "Welcome's promises, word for word")
+        let remote = FirstRunSetupView.welcomePromises(remoteOnly: true)
+        check(remote.first?.title == "Answers from your model"
+              && remote.first?.line == "The model you set up isn't on this Mac, so what Harbor reads to answer goes to its provider."
+              && !remote.contains { $0.line.contains("stay here") },
+              "With a model elsewhere, Welcome never says everything stays on this Mac")
         // 0.2.2 (the owner: "looks a bit weird"): each picture holds about 3 s and crossfades
         // in 0.35-0.5 s, wraps round, pauses on hover and under Reduce Motion, and the tour is
         // one height whichever picture shows, at every width the setup window gives it.

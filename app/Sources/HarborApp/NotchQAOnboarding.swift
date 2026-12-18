@@ -130,12 +130,19 @@ enum NotchQAOnboarding {
             // not applied: the Reopen Harbor prompt (AccessProbeMonitor), drawn alone since
             // the prompt is shared.
             AccessProbeMonitor.shared.qaShowReopenPrompt(true)
-            var reopen = FirstRunSetupView(setup: ready, knowYou: knowYou(), google: google([]), initialStep: .access,
-                                           openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
-            reopen.qaPermissionStates = fresh
-            add("onboarding-window-7-access-reopen", AnyView(reopen.frame(height: windowHeight)),
-                size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
-            if let (name, window) = windows.last {
+            // Your apps offers it as well; "full" is that step at its tallest (Calendar allowed).
+            var calendarOnly = fresh
+            calendarOnly[.calendar] = .allowed
+            let reopenScenes: [(String, OnboardingStep, [FirstRunPermissions.Item: FirstRunPermissions.State])] = [
+                ("2-permissions-reopen", .permissions, fresh), ("2-permissions-reopen-full", .permissions, calendarOnly),
+                ("7-access-reopen", .access, fresh)]
+            for (scene, step, states) in reopenScenes {
+                var reopen = FirstRunSetupView(setup: step == .access ? ready : downloading, knowYou: knowYou(), google: google([]),
+                                               initialStep: step, openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
+                reopen.qaPermissionStates = states
+                add("onboarding-window-\(scene)", AnyView(reopen.frame(height: windowHeight)),
+                    size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
+                guard let (name, window) = windows.last else { continue }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.layoutSubtreeIfNeeded()

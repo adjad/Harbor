@@ -2708,7 +2708,7 @@ struct FirstRunSetupView: View {
     private var permissionsStep: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Let Harbor help with your day",
-                              subtitle: "Turn on the ones you'd like. Harbor only reads them, and asks before it changes anything.")
+                              subtitle: "Turn on the ones you'd like. Harbor asks before it sends a message or an email for you.")
             // The three everyday apps as picture tiles, side by side (2026-12-17).
             HStack(alignment: .top, spacing: 12) {
                 permissionRow(.calendar, icon: "calendar", title: "Calendar",
@@ -2736,7 +2736,11 @@ struct FirstRunSetupView: View {
             // its System Settings page, and the row re-checks when Harbor is back in front.
             permissionRow(.fullDiskAccess, icon: "envelope.open", title: "Full Disk Access",
                           detail: OnboardingAccessPage.Row.fullDiskAccess.detail)
-            if permissions.state(.fullDiskAccess) != .allowed {
+            if showsReopenCard {
+                // Back from System Settings with the switch not applied yet: the same card as on
+                // Finish, in place of the Mail note so the step stays short.
+                reopenCard
+            } else if permissions.state(.fullDiskAccess) != .allowed {
                 OnboardingNote(icon: "envelope", text: OnboardingAccessPage.appleMailOnlyShort)
                     .padding(.horizontal, 4).padding(.bottom, 12)
             }
@@ -2750,6 +2754,24 @@ struct FirstRunSetupView: View {
             Text("Skipped one? Choose Review next to Mac permissions in Harbor's Settings › Privacy, any time.")
                 .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.top, 10)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Full Disk Access can be switched on from Your apps and from Finish, so both show this.
+    private var showsReopenCard: Bool {
+        probe.reopenPromptVisible && permissions.state(.fullDiskAccess) != .allowed
+    }
+
+    /// Back from System Settings and macOS still hasn't applied the switch: the one click that
+    /// quits and reopens Harbor (AccessProbeMonitor). Setup comes back at the step the person
+    /// was on (FirstRunSetup.resumeKey and stepKey).
+    private var reopenCard: some View {
+        OnboardingCard(icon: "arrow.clockwise", title: ReopenPrompt.title, detail: ReopenPrompt.detail) {
+            HStack(spacing: 8) {
+                Button("Not now") { probe.dismissPrompt() }.buttonStyle(FirstRunButtonStyle())
+                Button(ReopenPrompt.button) { probe.reopenHarbor() }
+                    .buttonStyle(FirstRunButtonStyle(primary: true))
+            }
         }
     }
 
@@ -3000,17 +3022,8 @@ struct FirstRunSetupView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityValue(fda == .allowed ? OnboardingAccessPage.grantedLabel : OnboardingAccessPage.notGrantedLabel)
-                    if probe.reopenPromptVisible && fda != .allowed {
-                        // Back from System Settings and macOS still hasn't applied the switch:
-                        // the one click that quits and reopens Harbor (AccessProbeMonitor), and
-                        // setup comes back at this step (FirstRunSetup.resumeKey).
-                        OnboardingCard(icon: "arrow.clockwise", title: ReopenPrompt.title, detail: ReopenPrompt.detail) {
-                            HStack(spacing: 8) {
-                                Button("Not now") { probe.dismissPrompt() }.buttonStyle(FirstRunButtonStyle())
-                                Button(ReopenPrompt.button) { probe.reopenHarbor() }
-                                    .buttonStyle(FirstRunButtonStyle(primary: true))
-                            }
-                        }
+                    if showsReopenCard {
+                        reopenCard
                     } else if fda != .allowed && fda != .notOnThisMac {
                         // Where to click, as a picture, then what to expect after.
                         HStack(alignment: .top, spacing: 20) {

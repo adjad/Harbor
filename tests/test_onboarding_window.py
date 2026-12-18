@@ -1212,10 +1212,29 @@ def test_setup_says_the_three_things_a_first_timer_trips_on():
     setup = _sources()["FirstRunSetupView.swift"]
     page = _body(setup, "private var accessStep: some View")
     assert "OnboardingAccessPage.firstAnswerLine)" in page
-    assert "probe.reopenPromptVisible" in page and "Button(ReopenPrompt.button) { probe.reopenHarbor() }" in page
     assert "SystemSettingsHint()" in page
     apps = _body(setup, "private var permissionsStep: some View")
+    # Full Disk Access is on both steps, so the reopen card is too (0.2.3 audit).
+    for step in (page, apps):
+        assert re.search(r"if showsReopenCard \{\s*(//[^\n]*\s*)*reopenCard", step)
+    shows = _body(setup, "private var showsReopenCard: Bool")
+    assert "probe.reopenPromptVisible" in shows and "permissions.state(.fullDiskAccess) != .allowed" in shows
+    assert "Button(ReopenPrompt.button) { probe.reopenHarbor() }" in _body(setup, "private var reopenCard: some View")
     assert "OnboardingAccessPage.appleMailOnlyShort" in apps
     note = setup[setup.index("static let fullDiskAccessRelaunchNote ="):][:300]
     assert "If macOS needs Harbor to quit and reopen, a Reopen Harbor button shows here." in note
     assert "FirstRunPermissions.fullDiskAccessRelaunchNote" in page
+
+
+def test_your_apps_promises_only_what_the_policy_keeps():
+    """0.2.3 audit: the step said Harbor "only reads them, and asks before it changes
+    anything", but Harbor adds reminders when asked and Full access starts on. It now
+    promises what still asks every time: sending a message or an email."""
+    from service.safety.policy import ALWAYS_CONFIRM_CATEGORIES
+
+    setup = _sources()["FirstRunSetupView.swift"]
+    apps = _body(setup, "private var permissionsStep: some View")
+    assert 'subtitle: "Turn on the ones you\'d like. Harbor asks before it sends a message or an email for you.")' in apps
+    for text in _sources().values():
+        assert "only reads them, and asks" not in text and "asks before it changes anything" not in text
+    assert {"email_send", "messages_send"} <= ALWAYS_CONFIRM_CATEGORIES
