@@ -2,6 +2,26 @@
 
 All notable changes to Harbor are documented here.
 
+## [0.2.3] - Unreleased
+
+See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
+
+<!-- TO FILL when they merge: the Brief and Ask tester fixes (#265), the new setup (#266),
+     and the hardcoded-user-references work (PR to come). -->
+
+### Added
+- **Harbor for Linux.** The first build of Harbor for Linux: Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. See [docs/linux](docs/linux) (#259).
+
+### Changed
+- **The Day is rebuilt only when something has changed.** New mail, messages, calendar events or reminders still show up, but an idle Mac no longer redoes the plan every few minutes, which saves battery (#261).
+- **The built-in engine never runs code that comes with a model.** Every model profile turns it off (#260).
+- **Mail Harbor sends no longer names your computer.** Harbor introduces itself to your mail server with a fixed address instead of this Mac's network name, which also stops a send from stalling where that name is slow to look up (#263).
+- **Disconnect and Reset say they sign Harbor out of Google on your other computers too** (#149).
+
+### Fixed
+- **Forget removes only what you asked it to forget**, and a plain request to forget one named fact is carried out (#151, #217).
+- **With Reduce Motion on, the window fits** when a notice or Meet's notes change (#127).
+
 ## [0.2.2] - 2026-12-09
 
 See [docs/releases/0.2.2.md](docs/releases/0.2.2.md) for the release notes.
