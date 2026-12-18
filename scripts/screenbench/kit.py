@@ -136,9 +136,10 @@ class Win:
         self.add("list", label, **({"more": more} if more else {}))
         return self.many(role, labels, **kw)
 
-    def find(self, label: str) -> int:
-        """The id of the one element with this label."""
-        hits = [n["id"] for n in self.nodes if n.get("label") == label]
+    def find(self, label: str, role: str | None = None) -> int:
+        """The id of the one element with this label (and role, when given)."""
+        hits = [n["id"] for n in self.nodes
+                if n.get("label") == label and (role is None or n["role"] == role)]
         if len(hits) != 1:
             raise KeyError(f"{label!r}: {len(hits)} matches")
         return hits[0]
