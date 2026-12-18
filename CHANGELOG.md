@@ -6,12 +6,11 @@ All notable changes to Harbor are documented here.
 
 See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
 
-<!-- TO FILL when it merges: the new setup (#266). -->
-
 ### Added
 - **Harbor for Linux, in the source.** Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. The 0.2.3 release offers the Mac app only; see [docs/linux](docs/linux) to build it (#259).
 
 ### Changed
+- **Setup is bigger, plainer and easier to follow.** Seven named steps in a larger window, with pictures and tiles instead of paragraphs. It says that Mail means the Apple Mail app, that the first answer can take about 20 seconds, and offers Reopen Harbor when macOS hasn't applied Full Disk Access yet (#266).
 - **Harbor works for anyone, anywhere.** Phone numbers, dates, decimal commas, school and work mail, weather places, check-in and reminder hours and the Notes "Recently Deleted" folder now follow your Mac's region, language and working hours instead of one person's setup. The evening check-in comes in the last hour of your working day (up to 9 pm), a reminder with no time moves to the end of your quiet hours if 9 am falls inside them, dates read day-first outside the US, Canada and the Philippines, "IST" is answered only where it can mean one place, and setup no longer asks about your Desktop and Documents folders to look for models (#270).
 - **The Day is rebuilt only when something has changed.** New mail, messages, calendar events or reminders still show up, but an idle Mac no longer redoes the plan every few minutes, which saves battery (#261).
 - **The built-in engine never runs code that comes with a model.** Every model profile turns it off (#260).
