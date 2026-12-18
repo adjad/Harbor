@@ -2,6 +2,11 @@
 
 All notable changes to Harbor are documented here.
 
+## [Unreleased]
+
+### Changed
+- **The built-in engine is now oMLX 0.8.7,** up from 0.8.6, whose downloads oMLX has withdrawn. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.7-repin.md)).
+
 ## [0.2.3] - 2026-12-18
 
 See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
