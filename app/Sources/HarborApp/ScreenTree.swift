@@ -501,6 +501,8 @@ enum ScreenTree {
             var children: [AXUIElement] = []
             var visibleRows: [AXUIElement]?
             var url = ""
+            /// The value was asked for and couldn't be read.
+            var valueUnread = false
         }
 
         /// Reads one element; nil when it is skipped or could not be read.
@@ -536,6 +538,8 @@ enum ScreenTree {
                 let (error, value) = ScreenAX.copy(el, kAXValueAttribute as String)
                 if error == .cannotComplete { timeouts += 1 }
                 r.rawValue = error == .success ? value : nil
+                r.valueUnread = ScreenLogic.valueIsUnread(read: error == .success,
+                                                          noValue: error == .noValue || error == .attributeUnsupported)
             }
             r.label = ScreenTree.elementLabel(word: word, title: v[B.title.rawValue],
                                               description: v[B.description.rawValue], help: v[B.help.rawValue],
@@ -648,6 +652,8 @@ enum ScreenTree {
             }
             node.canScroll = inScroll || r.role == "scrollarea"
             node.fp = ScreenLogic.fingerprint(role: r.role, label: r.label, ancestors: ancestors)
+            // Sent only for text that takes typing, where an empty value would mislead.
+            node.valueUnread = r.valueUnread && !r.secure && ScreenLogic.textLikeRoles.contains(r.role)
             state.records[id] = ScreenTaskState.Record(element: el, role: r.role, label: r.label, ancestors: ancestors,
                                                        secure: r.secure, pid: ScreenAX.pid(el) ?? pid, fp: node.fp)
             nodes.append(node)

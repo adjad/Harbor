@@ -278,6 +278,9 @@ enum ScreenLogic {
         var more = 0
         var url = ""
         var fp = ""
+        /// The value couldn't be read (a timeout or an error): `value` is empty
+        /// because it is unknown, not because the field is.
+        var valueUnread = false
 
         /// Keys that are false or empty are left out, except id, role and enabled.
         func wire() -> [String: Any] {
@@ -297,6 +300,7 @@ enum ScreenLogic {
             if more > 0 { out["more"] = more }
             if !url.isEmpty { out["url"] = url }
             if !fp.isEmpty { out["fp"] = fp }
+            if valueUnread, !secure { out["value_unread"] = true }
             return out
         }
     }
@@ -335,6 +339,27 @@ enum ScreenLogic {
 
     /// UTF-16 units per synthesized key event at most.
     static let typingChunkUnits = 20
+    /// UTF-16 units Harbor types key by key at most (12 pieces): longer typing
+    /// takes long enough for the person to be at the keyboard meanwhile.
+    static let typingUnitLimit = 240
+
+    /// Why `text` is too long to type key by key, or nil.
+    static func typingLengthRefusal(_ text: String) -> String? {
+        guard text.utf16.count > typingUnitLimit else { return nil }
+        return "The app didn't take the text as a value, and it is too long for Harbor to type safely key by key."
+    }
+
+    /// Whether a value that was asked for counts as unread: the call failed for
+    /// a reason other than the element having no value (a timeout, an error).
+    static func valueIsUnread(read: Bool, noValue: Bool) -> Bool {
+        !read && !noValue
+    }
+
+    /// Whether any key press, click or scroll happened after `start`, given
+    /// the seconds since the last of each kind (all times on one clock).
+    static func inputSince(secondsSince: [InputKind: Double], now: Double, start: Double) -> Bool {
+        secondsSince.values.contains { seconds in seconds.isFinite && seconds >= 0 && now - seconds > start }
+    }
 
     /// Why `text` can't be typed key by key, or nil. A line break would arrive
     /// as Return (which can submit a form) and a tab as Tab (which moves to

@@ -285,7 +285,7 @@ enum ScreenActor {
         // The app ignored the value. Typing key by key is the fallback, and
         // the person's clipboard is never involved: an app that handles the
         // keys late can only ever get the text Harbor was told to type.
-        if let refusal = ScreenLogic.typingRefusal(text) {
+        if let refusal = ScreenLogic.typingRefusal(text) ?? ScreenLogic.typingLengthRefusal(text) {
             return .failed(ScreenFailure(ScreenLogic.errFailed, refusal), settler.wait())
         }
         guard let chunks = ScreenLogic.typingChunks(text) else {
@@ -298,6 +298,9 @@ enum ScreenActor {
         if let problem = typingProblem(el, pid: record.pid) {
             return .failed(problem, settler.wait())
         }
+        // From here on, any key press, click or scroll the person makes means
+        // they took over; Harbor's own posted keys must not count (see below).
+        let typingFrom = ProcessInfo.processInfo.systemUptime
         post(keyCode: keyCode(for: "a", fallback: 0x00), flags: .maskCommand, pid: record.pid)
         Thread.sleep(forTimeInterval: 0.05)
         if chunks.isEmpty {
@@ -309,6 +312,9 @@ enum ScreenActor {
             if let problem = typingProblem(el, pid: record.pid) {
                 return .failed(problem, settler.wait())
             }
+            if hardwareInput(since: typingFrom) {
+                return .failed(ScreenFailure(ScreenLogic.errUserActive, "You're using the Mac"), settler.wait())
+            }
             typeChunk(chunk, pid: record.pid)
         }
         let started = ProcessInfo.processInfo.systemUptime
@@ -318,6 +324,24 @@ enum ScreenActor {
         let settled = settler.wait()
         if holds(el, text) { return .done(settled) }
         return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text."), settled)
+    }
+
+    /// Whether the person pressed a key, clicked or scrolled since `start`
+    /// (systemUptime), read from the HID system state, which records input
+    /// from hardware. Events Harbor posts with `postToPid` are synthetic and
+    /// are not expected to reset these times. That is unverified without a
+    /// real app; if they did reset them, typing would stop after its first
+    /// piece with `user_active` (safe, not silent), and this would show at once.
+    private static func hardwareInput(since start: Double) -> Bool {
+        func since(_ type: CGEventType) -> Double {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        }
+        let secondsSince: [ScreenLogic.InputKind: Double] = [
+            .key: since(.keyDown),
+            .click: min(since(.leftMouseDown), since(.rightMouseDown), since(.otherMouseDown)),
+            .scroll: since(.scrollWheel),
+        ]
+        return ScreenLogic.inputSince(secondsSince: secondsSince, now: ProcessInfo.processInfo.systemUptime, start: start)
     }
 
     /// Why Harbor must not type into `el` now, or nil: the app is no longer in

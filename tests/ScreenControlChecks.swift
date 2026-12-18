@@ -183,6 +183,25 @@ struct ScreenControlChecks {
             check(L.typingRefusal(broken) != nil, "never typed: \(broken.unicodeScalars.map { $0.value })")
         }
         check(L.typingRefusal("one\ntwo")?.contains("line break") == true, "the detail names the line break")
+        check(L.typingUnitLimit == 240 && L.typingUnitLimit / L.typingChunkUnits == 12, "at most 12 pieces")
+        check(L.typingLengthRefusal(String(repeating: "a", count: 240)) == nil, "240 units are typed")
+        check(L.typingLengthRefusal(String(repeating: "a", count: 241))?.contains("too long") == true, "241 are not")
+        check(L.typingLengthRefusal(String(repeating: "\u{1F600}", count: 121)) != nil
+              && L.typingLengthRefusal(String(repeating: "\u{1F600}", count: 120)) == nil, "counted in UTF-16 units")
+        // The person's own input while Harbor types (from the hardware state).
+        check(L.inputSince(secondsSince: [.key: 0.2, .click: 9, .scroll: 9], now: 100, start: 99.5), "a key press while typing")
+        check(L.inputSince(secondsSince: [.key: 9, .click: 0.1, .scroll: 9], now: 100, start: 99.5), "a click while typing")
+        check(!L.inputSince(secondsSince: [.key: 1, .click: 9, .scroll: .infinity], now: 100, start: 99.5),
+              "input before typing began does not count")
+        // An unreadable value is marked, never sent as an empty one.
+        check(L.valueIsUnread(read: false, noValue: false) && !L.valueIsUnread(read: true, noValue: false)
+              && !L.valueIsUnread(read: false, noValue: true), "unread only on a failed read")
+        var unread = L.Node(id: 9, role: "textarea")
+        unread.valueUnread = true
+        check(unread.wire()["value_unread"] as? Bool == true && unread.wire()["value"] == nil, "value_unread sent")
+        check(L.Node(id: 9, role: "textarea").wire()["value_unread"] == nil, "left out when read")
+        unread.secure = true
+        check(unread.wire()["value_unread"] == nil, "never for a secure field")
         check(L.typingRefusal("Meeting moved to 3 pm, café ✓ \u{1F600}") == nil, "ordinary text is typed")
 
         // Menu titles.
@@ -280,6 +299,11 @@ struct ScreenControlChecks {
             check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
         }
         check(L.floorReason(bundleID: "", appName: "Keeper") != nil, "Keeper by its bare name")
+        for (bundle, name) in [("com.apple.installer", "Installer"), ("at.obdev.littlesnitch.agent", "Little Snitch 6"),
+                               ("com.objective-see.lulu.app", "LuLu")] {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by id or prefix")
+            check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
+        }
         // Entries of the backend's list, matched here by name, prefix or id.
         for name in ["1Password 7", "1Password 8", "Keeper Password Manager", "Keyboard Maestro Editor", "Xcode-beta"] {
             check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
