@@ -397,7 +397,7 @@ def test_a_stopped_program_takes_its_children_with_it(tmp_path, work):
         open({str(pidfile)!r}, 'w').write(str(kid.pid))
         time.sleep(60)
     """
-    assert readers._run([make_program(tmp_path, "stuck", stuck)], work, timeout=0.8).timed_out
+    assert readers._run([make_program(tmp_path, "stuck", stuck)], work, timeout=5).timed_out   # time to start two Pythons on a busy Mac
     pid = int(pidfile.read_text())
     for _ in range(50):
         try:
