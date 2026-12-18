@@ -161,12 +161,17 @@ def test_a_decimal_comma_is_a_decimal():
 
 def test_time_zone_abbreviations_of_other_places(monkeypatch):
     from service.tools import reference_tools as ref
-    assert str(ref._resolve_zone("EST")) == "America/New_York"
+    assert str(ref._resolve_zone("EST")) == "EST" and str(ref._resolve_zone("MST")) == "MST"   # as before
     assert str(ref._resolve_zone("CET")) == "Europe/Paris"
+    assert ref.world_time("CET").startswith("In CET it's")
     assert str(ref._resolve_zone("JST")) == "Asia/Tokyo"
     assert str(ref._resolve_zone("AEST")) == "Australia/Sydney"
-    monkeypatch.setenv("HARBOR_REGION", "US")
-    assert str(ref._resolve_zone("IST")) == "Asia/Kolkata"
+    # "IST" is India's, Ireland's and Israel's: answered only where the person is in one.
+    for elsewhere in ("US", "GB", ""):
+        monkeypatch.setenv("HARBOR_REGION", elsewhere)
+        assert ref._resolve_zone("IST") is None and ref.world_time("IST").startswith("(error")
+    monkeypatch.setenv("HARBOR_REGION", "IN")
+    assert str(ref._resolve_zone("IST")) == "Asia/Kolkata" and ref.world_time("IST").startswith("In IST it's")
     monkeypatch.setenv("HARBOR_REGION", "IE")
     assert str(ref._resolve_zone("IST")) == "Europe/Dublin"
     monkeypatch.setenv("HARBOR_REGION", "IL")
