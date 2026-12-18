@@ -562,11 +562,17 @@ def installed_app_names() -> frozenset[str]:
 
 
 def app_control_enabled() -> bool:
-    """App control counts as on when its use_app tool is registered and
-    available. The feature's own switch decides that registration."""
+    """App control is on when its own switch is on and its use_app tool is
+    registered and available. Any doubt reads as off."""
     from service.tools.registry import REGISTRY
     tool = REGISTRY.get("use_app")
-    return tool is not None and not getattr(tool, "unavailable_reason", "")
+    if tool is None or getattr(tool, "unavailable_reason", ""):
+        return False
+    try:
+        from service.screen import settings
+        return settings.enabled() is True
+    except Exception:   # noqa: BLE001 - an unreadable switch is an off switch
+        return False
 
 
 # --- carrying one out --------------------------------------------------------

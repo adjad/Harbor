@@ -723,19 +723,23 @@ def test_a_picture_is_never_instant(endpoint, monkeypatch):
 
 
 def test_app_control_runs_use_app_with_the_whole_task(endpoint, monkeypatch):
-    async def use_app(task: str) -> str:
-        return "Pressed Export"
-    assert "use_app" not in REGISTRY
-    REGISTRY["use_app"] = registry.Tool(
-        "use_app", "fixture", {"type": "object", "properties": {"task": {"type": "string"}},
-                               "required": ["task"]}, "app_control", use_app)
+    from service.screen import settings as app_control
+    # Off, as it is until the person turns it on: the model gets the words.
+    assert not app_control.enabled()
+    endpoint.request("click Export")
+    assert endpoint.model_turns == ["click Export"] and not endpoint.ran
+    endpoint.model_turns.clear()
+    app_control.save(enabled=True)
     try:
+        # The tool is Mac-only; this test is about the routing, on any host.
+        monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", "")
         events = endpoint.request("hey harbor, click Export please")
         assert endpoint.ran == [("use_app", {"task": "click Export"})]
-        assert [c["tool"] for c in Approver.cards] == ["use_app"]
+        # No card for the call as a whole: each risky step asks inside the task.
+        assert not Approver.cards
         assert texts(events) == ["Pressed Export."] and not endpoint.model_turns
     finally:
-        REGISTRY.pop("use_app", None)
+        app_control.save(enabled=False)
     endpoint.request("click Export")
     assert endpoint.model_turns == ["click Export"]
 

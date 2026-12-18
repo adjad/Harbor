@@ -1198,6 +1198,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_screen_host.py",
     "tests/test_screen_policy.py",
     "tests/test_screen_settings.py",
+    # Instant commands: what is recognised, what is not, and that each still goes through policy.
+    "tests/test_instant_commands.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
