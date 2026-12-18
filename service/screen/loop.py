@@ -13,13 +13,27 @@ limit), a third reply in a row after which nothing changed (the second gets one
 hint line), a second parse error in a row (the first goes back to the model),
 `limits.max_steps` model calls, `limits.max_seconds`, a second refused action.
 
+Every new window (after each action, and the re-read after an action that came back
+without one) is checked before it is judged, rendered or diffed: a never-list app
+ends the task and none of its text goes anywhere. Another app in front ends the task
+unless the step was meant to switch (`open`, or an app-switch key): then the new app
+must be the one opened or one the request names, or the person is asked ("Switch to
+X?"). An action that came back without a window is followed by a fresh reading
+before anything else is judged or the model is asked; if that fails the task ends.
+
+The model's own words never reach the result: `fail` ends with a fixed sentence and
+a reason the loop chose itself, and an `ask` question is made safe to carry
+(`safe_question`).
+
 `allowed_app` (a bundle id or an app name), when given, restricts the task to one
 app: the task is "unavailable" if that app is not in front at the start, `open`
 of another app is refused, and the task ends if another app comes to the front.
 """
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from collections import Counter
 from typing import Callable
 
@@ -81,17 +95,56 @@ class _End(Exception):
         self.outcome = outcome
 
 
-def _plain_reason(text: str) -> str:
-    text = " ".join((text or "").split()).strip().strip('"').rstrip(".")
-    if not text:
-        return "I couldn't do that"
-    return "I couldn't do that: " + text[0].lower() + text[1:]
+# Why a `fail` happened, as the loop itself saw it. Nothing the model wrote is used.
+FAIL_REASONS = ("ran out of steps", "nothing changed", "not found on screen")
+QUESTION_MAX = 120
+VAGUE_QUESTION = "Which one do you mean?"
+_ADDRESS = re.compile(r"(?i)://|\bwww\.|@|\b[a-z0-9-]+\.[a-z]{2,}\b")
+_QUOTE_MARKS = str.maketrans({'"': "'", "“": "'", "”": "'", "„": "'", "«": "'", "»": "'", "`": "'",
+                              "‘": "'", "’": "'"})
+
+
+def safe_question(text: str) -> str:
+    """An `ask` question fit to hand to the main model: one line, at most
+    QUESTION_MAX characters, control characters and quote marks normalised, and
+    no URL, domain or email address (a question holding one becomes VAGUE_QUESTION)."""
+    s = "".join(" " if unicodedata.category(c).startswith(("C", "Z")) else c for c in str(text or ""))
+    s = " ".join(s.translate(_QUOTE_MARKS).split()).strip(" '")
+    if not s or _ADDRESS.search(s):
+        return VAGUE_QUESTION
+    if len(s) > QUESTION_MAX:
+        s = s[:QUESTION_MAX - 1].rstrip() + "…"
+    return s
+
+
+def _clip(text: str, limit: int) -> str:
+    line = " ".join((text or "").split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
+def _same_app(a: Snapshot, b: Snapshot) -> bool:
+    if a.bundle_id and b.bundle_id:
+        return a.bundle_id.lower() == b.bundle_id.lower()
+    return a.app_name.strip().lower() == b.app_name.strip().lower()
+
+
+def _switches_app(action: Action) -> bool:
+    """`open`, or a key that changes the app in front (cmd+tab, cmd+space, cmd+grave)."""
+    if action.kind == "open":
+        return True
+    if action.kind != "key":
+        return False
+    try:
+        mods, key = actions.combo_parts(actions.normalise_combo(action.combo))
+    except ValueError:
+        return False
+    return "cmd" in mods and key in risk.SWITCH_KEYS
 
 
 class _Task:
     def __init__(self, request: str, *, driver: Driver, complete: Completer, gate: Gate,
                  limits: Limits, task_id: str, allowed_app: str | None,
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float], outcome: Outcome | None = None) -> None:
         self.request = request
         self.driver = driver
         self.complete = complete
@@ -101,8 +154,10 @@ class _Task:
         self.allowed_app = (allowed_app or "").strip().lower()
         self.clock = clock
         self.t0 = clock()
-        self.outcome = Outcome(status="failed", summary="")
+        self.outcome = outcome if outcome is not None else Outcome(status="failed", summary="")
         self.snap: Snapshot | None = None
+        self.problem = ""                   # one of FAIL_REASONS, or ""
+        self.direct_last = False            # the direct path's last planned action is running
         self.shown: set[int] = set()
         self.start_bundle = ""
         self.read_untrusted = False
@@ -167,6 +222,7 @@ class _Task:
             node = snap.node(action.id)
             if node is None or action.id not in self.shown:
                 self.record(action, line, "failed", by_model=by_model, detail="not on screen")
+                self.problem = "not found on screen"
                 return False, f"failed: {action.id} is not on screen"
 
         if action.kind == "open" and self.allowed_app and action.app.strip().lower() != self.allowed_app:
@@ -195,16 +251,8 @@ class _Task:
                                            max_nodes=self.limits.max_nodes)
         except ScreenError as exc:
             result = ActResult(ok=False, error=exc.code, detail=exc.detail)
-        if result.snapshot is not None:
-            self.snap = result.snapshot
-        if result.ok:
-            if result.snapshot is None:
-                self.snap = await self.read()
-            self.record(action, line, "ok", by_model=by_model, risk_=verdict.risk, said=said)
-            self.lines[line] += 1
-            return True, "ok"
         self.lines[line] += 1
-        code = result.error or ERR_FAILED
+        code = "" if result.ok else (result.error or ERR_FAILED)
         if code == ERR_USER_ACTIVE:
             self.record(action, line, "skipped", by_model=by_model, detail=code, said=said)
             raise self.end("stopped", say.summary("stopped", self.outcome.steps,
@@ -212,11 +260,54 @@ class _Task:
         if code in (ERR_NOT_PERMITTED, ERR_DISCONNECTED):
             self.record(action, line, "failed", by_model=by_model, detail=code, said=said)
             raise self.end_failed(UNAVAILABLE[code].rstrip("."), error=code)
+        # The step is written down first: whatever comes next, it was sent to the app.
+        if result.ok:
+            self.record(action, line, "ok", by_model=by_model, risk_=verdict.risk, said=said)
+        elif code == ERR_BLOCKED:
+            self.denials += 1
+            self.record(action, line, "denied", by_model=by_model, risk_="never", detail="Harbor can't use that.")
+        else:
+            self.record(action, line, "failed", by_model=by_model, risk_=verdict.risk,
+                        detail=result.detail or code, said=said)
+            if code in (ERR_STALE, ERR_NOT_FOUND):
+                self.problem = "not found on screen"
+        # Nothing is judged and the model is not asked again on a window older than
+        # this action: one that came back without a window is read again now.
+        fresh = result.snapshot if result.snapshot is not None else await self.read()
+        await self.accept(fresh, action, before=snap, by_model=by_model)
+        if result.ok:
+            return True, "ok"
         if code == ERR_BLOCKED:
-            return self.deny(action, line, "Harbor can't use that.", by_model=by_model)
-        self.record(action, line, "failed", by_model=by_model, risk_=verdict.risk,
-                    detail=result.detail or code, said=said)
+            if self.denials >= 2 or not by_model:
+                raise self.end_failed("Harbor can't use that")
+            return False, "denied: Harbor can't use that. Harbor will not do that; do something else or fail"
         return False, f"failed: {ACT_ERRORS.get(code, code)}"
+
+    async def accept(self, fresh: Snapshot, action: Action, *, before: Snapshot, by_model: bool) -> None:
+        """Take the window an action left behind, or end the task. A never-list app ends
+        it before any of its text is used. Another app in front ends it unless the
+        step was meant to switch apps; then it must be the app opened, one the request
+        names, or one the person says yes to."""
+        reason = risk.blocked(fresh)
+        if reason:
+            name = _clip(fresh.app_name or fresh.bundle_id or "that app", 40)
+            raise self.end_failed(f"Harbor doesn't use {name}, so I stopped", error=ERR_BLOCKED)
+        if _same_app(before, fresh) or (not by_model and self.direct_last):
+            self.snap = fresh
+            return
+        name = _clip(fresh.app_name or fresh.bundle_id or "Another app", 40)
+        if not _switches_app(action) or not self.app_ok(fresh):
+            raise self.end_failed(f"{name} came to the front, so I stopped")
+        opened = action.kind == "open" and risk.app_key(action.app) in (
+            risk.app_key(fresh.app_name), fresh.bundle_id.strip().lower())
+        if not (opened or risk.app_named(fresh.app_name, self.request)):
+            title = f"Switch to {name}?"
+            card = Card(title=title, reason="The task would go on in another app than the one you asked about.",
+                        app_name=fresh.app_name, bundle_id=fresh.bundle_id, action=action, request=self.request)
+            if not await self.gate.confirm(card):
+                raise self.end("stopped", say.summary(
+                    "stopped", self.outcome.steps, reason=f"Stopped: you said no to {title}"))
+        self.snap = fresh
 
     def deny(self, action: Action, line: str, reason: str, *, by_model: bool) -> tuple[bool, str]:
         self.denials += 1
@@ -250,9 +341,13 @@ class _Task:
         if len(planned) == 1 and planned[0].kind == "done":
             raise self.end("done", say.summary("done", [], reason=planned[0].text))
         self.shown = {n.id for n in self.snap.nodes}
-        for action in planned:
+        steps = [a for a in planned if a.kind not in TERMINAL_KINDS]
+        for index, action in enumerate(planned):
             if action.kind in TERMINAL_KINDS:
                 break
+            # After the last planned action nothing more is judged here, so another
+            # app coming to the front then is the person's own request finishing.
+            self.direct_last = index == len(steps) - 1
             self.shown |= {n.id for n in self.snap.nodes}
             said = say.say(action, self.snap)
             ok, result = await self.act(action, by_model=False, first=True)
@@ -309,9 +404,12 @@ class _Task:
             body = planned[:-1] if ending else planned
             if ending is not None and not body:
                 if ending.kind == "ask":
-                    raise self.end("ask", ending.text)
+                    raise self.end("ask", safe_question(ending.text))
                 if ending.kind == "fail":
-                    raise self.end_failed(_plain_reason(ending.text))
+                    # Fixed words only: the model may have copied them from the window.
+                    where = _clip(self.snap.app_name or "this app", 40)
+                    raise self.end_failed(f"I couldn't do that in {where}"
+                                          + (f": {self.problem}" if self.problem in FAIL_REASONS else ""))
                 raise self.end("done", say.summary("done", self.outcome.steps))
 
             results: list[str] = []
@@ -338,6 +436,8 @@ class _Task:
             self.shown = set(change.shown)
             seen = self.snap
             still = 0 if change.changed else still + 1
+            if all_ok:
+                self.problem = "nothing changed" if still else ""
             if still >= 3:
                 raise self.end_failed("Nothing changed on screen, so I stopped")
             if change.fresh:
@@ -354,11 +454,14 @@ class _Task:
 
 async def run_task(request: str, *, driver: Driver, complete: Completer, gate: Gate, limits: Limits,
                    task_id: str, allowed_app: str | None = None,
-                   clock: Callable[[], float] = time.monotonic) -> Outcome:
+                   clock: Callable[[], float] = time.monotonic, outcome: Outcome | None = None) -> Outcome:
     """Run one task to its end. Always calls `driver.end(task_id)`, also when an
-    exception or a cancellation passes through (which then propagates)."""
+    exception or a cancellation passes through (which then propagates).
+
+    `outcome`, when given, is the object the task fills in as it goes (and returns),
+    so a caller still has the steps performed so far when the task is cancelled."""
     task = _Task(request, driver=driver, complete=complete, gate=gate, limits=limits,
-                 task_id=task_id, allowed_app=allowed_app, clock=clock)
+                 task_id=task_id, allowed_app=allowed_app, clock=clock, outcome=outcome)
     try:
         try:
             outcome = await task.run()
