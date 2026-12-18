@@ -2,6 +2,28 @@
 
 All notable changes to Harbor are documented here.
 
+## [0.2.3] - 2026-12-18
+
+See [docs/releases/0.2.3.md](docs/releases/0.2.3.md) for the release notes.
+
+### Added
+- **Harbor for Linux, in the source.** Ask, Brief, Day, mail, calendar, texts through a paired phone, voice and the encrypted vault, with packages for Debian and Ubuntu, Fedora and openSUSE, Arch, and an archive that installs without root. Linux opens from its shortcut, a command or its icon instead of the notch. The 0.2.3 release offers the Mac app only; see [docs/linux](docs/linux) to build it (#259).
+
+### Changed
+- **Setup is bigger, plainer and easier to follow.** Seven named steps in a larger window, with pictures and tiles instead of paragraphs. It says that Mail means the Apple Mail app, that the first answer can take about 20 seconds, and offers Reopen Harbor when macOS hasn't applied Full Disk Access yet (#266).
+- **Harbor works for anyone, anywhere.** Phone numbers, dates, decimal commas, school and work mail, weather places, check-in and reminder hours and the Notes "Recently Deleted" folder now follow your Mac's region, language and working hours instead of one person's setup. The evening check-in comes in the last hour of your working day (up to 9 pm), a reminder with no time moves to the end of your quiet hours if 9 am falls inside them, dates read day-first outside the US, Canada and the Philippines, "IST" is answered only where it can mean one place, and setup no longer asks about your Desktop and Documents folders to look for models (#270).
+- **The built-in engine is now oMLX 0.8.6,** up from 0.8.6rc1. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.6-repin.md)).
+- **The Day is redone less often.** While the Mac is in use, Harbor checks every 30 seconds whether mail, messages, calendar or reminders changed, and redoes the Day only then, or after 5 minutes, instead of every 30 seconds (#261).
+- **Harbor's Gemma models can't run their own code.** Their profiles now turn off the engine's `trust_remote_code` setting, which 0.2.2 left on; updating turns it off too (#260).
+- **Mail Harbor sends no longer names your computer.** Harbor introduces itself to your mail server with a fixed address instead of this Mac's network name, which also stops a send from stalling where that name is slow to look up (#263).
+- **Disconnect and Reset say they sign Harbor out of Google on your other computers too** (#149).
+
+### Fixed
+- **The Brief says why it couldn't check your mail.** It names what's missing (the Apple Mail app has no account, or Full Disk Access still needs Harbor to reopen), and Try again really checks again. Ask keeps its "Thinking…" counter going while the model reads a long question (#265).
+- **Ask no longer stops on "I'm also checking…".** It does the check it mentions, and "which emails do I still owe a reply?" reads your mail when the day plan's list is incomplete (#269).
+- **Forget removes only what you asked it to forget**, and a plain request to forget one named fact is carried out (#151, #217).
+- **With Reduce Motion on, the window fits** when a notice or Meet's notes change (#127).
+
 ## [0.2.2] - 2026-12-09
 
 See [docs/releases/0.2.2.md](docs/releases/0.2.2.md) for the release notes.
