@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -22,7 +23,7 @@ os.environ.setdefault("HARBOR_HOME", tempfile.mkdtemp(prefix="toolbench-world-te
 
 from scripts.toolbench.world import (  # noqa: E402
     ACCESS_DOMAINS, CANONICAL, CANONICAL_TODAY, FACT_POOLS, HOLIDAYS, build_world, date_facts, generic_fake,
-    install_hooks, make_facts, make_fakes, register_extra_tools, seed_memory)
+    install_hooks, make_facts, make_fakes, register_extra_tools, seed_memory, LOCAL_TZ)
 
 TODAY = date(2026, 10, 14)  # a Wednesday; the world's "now" is 8:30 AM
 
@@ -508,7 +509,17 @@ def test_daily_brief_honours_include_flags_and_period(world, fk):
     assert fk["daily_brief"](days=99).startswith("(error: daily briefing needs")
 
 
-def test_get_my_day_plan_and_predictions(world, fk):
+@pytest.fixture
+def world_zone(monkeypatch):
+    """This machine's clock in the zone the fake world gives its day plan."""
+    with monkeypatch.context() as m:
+        m.setenv("TZ", LOCAL_TZ)
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def test_get_my_day_plan_and_predictions(world_zone, world, fk):
     plan = fk["get_my_day_plan"]()
     assert plan.startswith("Day plan for today, Wed Oct 14") and "Team standup" in plan and "Pay rent" in plan
     assert plan.index("Overdue:") < plan.index("Other to-dos:")
