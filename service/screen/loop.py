@@ -221,6 +221,26 @@ def _opened_chooser(before: Snapshot, after: Snapshot) -> bool:
     return any(n.id not in known and n.role in CHOOSER_ROLES for n in after.nodes)
 
 
+def _moved_on(judged: Snapshot, now: Snapshot, action: Action, node: Node | None) -> bool:
+    """Whether the window a card was shown for is no longer the one in front, as far as
+    the step is concerned: another app, window or dialog, the element gone or renamed,
+    or (for a key) another field in focus or other text in it."""
+    if not _same_app(judged, now) or now.window_title != judged.window_title or now.modal != judged.modal:
+        return True
+    if action.id is not None:
+        there = now.node(action.id)
+        if node is None or there is None:
+            return True
+        return (there.role, there.label, there.fp, there.enabled, there.secure, there.value) != \
+               (node.role, node.label, node.fp, node.enabled, node.secure, node.value)
+    if now.focus_id != judged.focus_id or now.default_id != judged.default_id:
+        return True
+    was = judged.node(judged.focus_id) if judged.focus_id is not None else None
+    held = now.node(now.focus_id) if now.focus_id is not None else None
+    return (was.label, was.value) != (held.label, held.value) if was is not None and held is not None \
+        else (was is None) != (held is None)
+
+
 _SENDS = re.compile(r"(?i)\b(?:search|address|url|message|reply|go to|find|filter|chat)\b")
 
 
@@ -371,6 +391,17 @@ class _Task:
                 self.record(action, line, "declined", by_model=by_model, risk_="confirm")
                 raise self.end("stopped", say.summary(
                     "stopped", self.outcome.steps, reason=f"Stopped: you said no to {verdict.title}"))
+            # The yes may have taken a while. The step runs only on the window as it
+            # is now: one that moved on while the card was up is read again and the
+            # step is not sent, because the yes was for what the card showed.
+            now = await self.read()
+            if _moved_on(snap, now, action, node):
+                self.record(action, line, "skipped", by_model=by_model, risk_="confirm",
+                            detail="the window changed while the card was up")
+                await self.accept(now, action, before=snap, by_model=by_model)
+                return False, "not run: the window changed while you were asked; look again"
+            self.snap = snap = now
+            node = now.node(action.id) if action.id is not None else None
 
         said = say.say(action, snap)
         await self.gate.status(said)
