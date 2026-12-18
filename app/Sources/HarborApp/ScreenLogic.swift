@@ -228,6 +228,14 @@ enum ScreenLogic {
         return String(padded.prefix(10))
     }
 
+    /// Whether an action aimed at an element may go ahead: the request carries
+    /// the fingerprint the snapshot gave (a missing one is not enough), and the
+    /// element's fingerprint recomputed now is still that one.
+    static func fingerprintHolds(requested: String, shown: String, live: String) -> Bool {
+        if shown.isEmpty { return requested.isEmpty || requested == live }
+        return requested == shown && live == shown
+    }
+
     // MARK: - Element numbers
 
     /// The numbers one task hands out: from 1, in order of first sight, the same
@@ -463,50 +471,81 @@ enum ScreenLogic {
 
     // MARK: - The never list
 
-    /// Why an app is off limits, or nil. `harborBundleID` is Harbor's own.
-    /// System Settings is not refused here: `settingsReason` decides it from the
-    /// window's titles.
+    /// Why an app is off limits, or nil, from its resolved bundle id and its
+    /// name(s). `harborBundleID` is Harbor's own. System Settings is refused as
+    /// a whole (ScreenFloor.systemSettings): pane titles are localised, so no
+    /// pane is judged by its title.
     static func floorReason(bundleID: String, appName: String, harborBundleID: String = "") -> String? {
-        let bundle = bundleID.lowercased(), name = appName.lowercased().trimmingCharacters(in: .whitespaces)
+        floorReason(bundleID: bundleID, appNames: [appName], harborBundleID: harborBundleID)
+    }
+
+    static func floorReason(bundleID: String, appNames: [String], harborBundleID: String = "") -> String? {
+        let bundle = bundleID.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let names = appNames.map { name -> String in
+            var folded = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if folded.hasSuffix(".app") { folded = String(folded.dropLast(4)) }
+            return folded
+        }.filter { !$0.isEmpty }
         let own = harborBundleID.lowercased()
         if (!own.isEmpty && bundle == own) || ScreenFloor.harborBundlePrefixes.contains(where: { bundle.hasPrefix($0) }) {
             return "Harbor doesn't use its own windows."
         }
-        if ScreenFloor.passwordBundleIDs.contains(bundle)
-            || ScreenFloor.passwordBundlePrefixes.contains(where: { bundle.hasPrefix($0) })
-            || ScreenFloor.passwordNamePrefixes.contains(where: { name.hasPrefix($0) })
-            || ScreenFloor.passwordNames.contains(name) {
-            return "Harbor never uses password managers."
-        }
-        if ScreenFloor.systemAgentBundleIDs.contains(bundle)
-            || ScreenFloor.systemAgentBundlePrefixes.contains(where: { bundle.hasPrefix($0) })
-            || ScreenFloor.systemAgentNames.contains(name.replacingOccurrences(of: " ", with: "")) {
-            return "Harbor never uses macOS sign-in or permission dialogs."
-        }
-        if ScreenFloor.terminalBundleIDs.contains(bundle)
-            || ScreenFloor.terminalBundlePrefixes.contains(where: { bundle.hasPrefix($0) })
-            || ScreenFloor.terminalNames.contains(name) {
-            return "Harbor never uses terminal apps."
+        for group in ScreenFloor.groups {
+            if !bundle.isEmpty, group.bundleIDs.contains(bundle)
+                || group.bundlePrefixes.contains(where: { bundle.hasPrefix($0) }) {
+                return group.reason
+            }
+            for name in names {
+                let squeezed = name.replacingOccurrences(of: " ", with: "")
+                if group.names.contains(name) || group.names.contains(squeezed)
+                    || group.namePrefixes.contains(where: { name.hasPrefix($0) }) {
+                    return group.reason
+                }
+            }
         }
         return nil
     }
 
-    static func isSystemSettings(bundleID: String, appName: String) -> Bool {
-        ScreenFloor.settingsBundleIDs.contains(bundleID.lowercased())
-            || ScreenFloor.settingsNames.contains(appName.lowercased().trimmingCharacters(in: .whitespaces))
+    // MARK: - Return, Enter and Space
+
+    /// Whether a key is one the backend judges against the focused element and
+    /// the default button of the last snapshot (Return, Enter, Space, with any
+    /// modifiers): such a key is posted only when those are unchanged.
+    static func isJudgedKey(_ combo: KeyCombo) -> Bool {
+        combo.character == nil && (combo.keyCode == 0x24 || combo.keyCode == 0x4C || combo.keyCode == 0x31)
     }
 
-    /// Why a System Settings window is off limits, or nil: any title (window,
-    /// sheet, selected sidebar row) names a sensitive pane, or none could be read.
-    static func settingsReason(titles: [String]) -> String? {
-        let readable = titles.map { menuKey($0) }.filter { !$0.isEmpty }
-        guard !readable.isEmpty else { return "Harbor couldn't tell which System Settings pane is open." }
-        for title in readable {
-            for word in ScreenFloor.settingsSensitiveWords
-            where title.contains(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)) {
-                return "Harbor never changes privacy, security or account settings."
-            }
+    /// What a snapshot reported about where Return and Space go, as identities
+    /// the app can compare later (element keys or nil).
+    struct KeyTarget<Key: Equatable>: Equatable {
+        var pid: Int32
+        var focus: Key?
+        var defaultButton: Key?
+    }
+
+    /// Why a judged key must not be posted now, or nil: no snapshot yet, or the
+    /// front app, its focused element or its default button differs from what
+    /// the last snapshot reported.
+    static func judgedKeyProblem<Key: Equatable>(last: KeyTarget<Key>?, now: KeyTarget<Key>) -> String? {
+        guard let last else { return "Harbor hasn't read this window yet." }
+        if last.pid != now.pid { return "A different app is in front now." }
+        if last.focus != now.focus { return "The focus moved since Harbor last read the window." }
+        if last.defaultButton != now.defaultButton { return "The window's default button changed." }
+        return nil
+    }
+
+    // MARK: - Menus (refused paths)
+
+    /// Why a menu path is refused before it is looked up, or nil: the Apple menu
+    /// (as its first title) and the Services menu (anywhere in the path) are
+    /// never used. Titles compared after `menuKey` normalisation, literally.
+    static func menuPathRefusal(_ path: [String]) -> String? {
+        let keys = path.map(menuKey)
+        // The Apple logo is a private-use character, which menuKey removes.
+        if let first = keys.first, first == "apple" || first.isEmpty {
+            return "Harbor never uses the Apple menu."
         }
+        if keys.contains("services") { return "Harbor never uses the Services menu." }
         return nil
     }
 
@@ -532,6 +571,56 @@ enum ScreenLogic {
     }
 
     // MARK: - Opening apps
+
+    /// What `open` was asked for: an app name or a bundle id, never a path,
+    /// a URL or a document.
+    enum OpenQuery: Equatable {
+        case name(String)
+        case bundleID(String)
+        /// Nothing usable was named (`not_found`).
+        case empty
+        /// A path, a URL or a document (`blocked`), with the reason.
+        case refused(String)
+    }
+
+    /// Endings that name a document or a script, never an app's bundle id.
+    static let fileExtensions: Set<String> = [
+        "txt", "rtf", "md", "pdf", "doc", "docx", "pages", "html", "htm", "json", "xml", "plist", "csv",
+        "sh", "zsh", "bash", "command", "tool", "py", "rb", "pl", "js", "scpt", "scptd", "applescript",
+        "workflow", "shortcut", "terminal", "webloc", "url", "inetloc", "zip", "dmg", "pkg", "mpkg",
+        "png", "jpg", "jpeg", "gif", "mov", "mp4", "mp3", "prefpane", "appex", "bundle", "framework",
+    ]
+
+    /// Classifies `open`'s argument. Refused: empty or over 100 characters,
+    /// control characters, anything with "/", "\\" or "://", a leading "~",
+    /// or a file extension other than ".app". A trailing ".app" is dropped. A
+    /// dotted word without spaces (reverse-DNS: letters, digits, "-", ".") is a
+    /// bundle id and is only ever resolved as one.
+    static func openQuery(_ raw: String) -> OpenQuery {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .empty }
+        guard text.count <= 100 else { return .refused("That is too long to be an app's name.") }
+        let pathLike = "Harbor opens apps by name, not files, folders or links."
+        if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return .refused(pathLike) }
+        if text.contains("/") || text.contains("\\") || text.contains("://") || text.hasPrefix("~") {
+            return .refused(pathLike)
+        }
+        if text.lowercased().hasSuffix(".app") {
+            text = String(text.dropLast(4)).trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { return .empty }
+        }
+        if text.contains(":") { return .refused(pathLike) }
+        guard text.contains(".") else { return .name(text) }
+        let bundleChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.")
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        let last = String(parts.last ?? "").lowercased()
+        if text.unicodeScalars.allSatisfy({ bundleChars.contains($0) }), parts.count >= 2,
+           !parts.contains(where: { $0.isEmpty }), !fileExtensions.contains(last) {
+            return .bundleID(text)
+        }
+        // A name with a dot that isn't a bundle id ("Notes.txt", "report.pdf").
+        return .refused(pathLike)
+    }
 
     /// Whether `query` names this app: its bundle id, or its name (case and
     /// diacritics folded, a trailing ".app" ignored).

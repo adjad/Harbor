@@ -81,7 +81,7 @@ enum ScreenHighlight {
             super.init(frame: .zero)
         }
 
-        required init?(coder: NSCoder) { nil }
+        required init?(coder: NSCoder) { return nil }
 
         override func draw(_ dirtyRect: NSRect) {
             let rect = bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)

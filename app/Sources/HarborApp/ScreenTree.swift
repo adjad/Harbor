@@ -24,11 +24,17 @@ final class ScreenTaskState {
         var ancestors: [String]
         var secure: Bool
         var pid: pid_t
+        /// The fingerprint the snapshot sent for it.
+        var fp: String
     }
 
     let taskID: String
     var ids = ScreenLogic.IDRegistry<ScreenElementKey>()
     var records: [Int: Record] = [:]
+    /// Where Return and Space went in the last snapshot this task sent: the
+    /// front pid, the focused element and the default button it reported. Nil
+    /// before the first snapshot and after one that was refused or failed.
+    var keyTarget: ScreenLogic.KeyTarget<ScreenElementKey>?
     var lastEvent = Date()
     /// Actions performed so far: the first is never refused for the person's input.
     var actions = 0
@@ -149,55 +155,31 @@ enum ScreenAX {
         return children(app, kAXWindowsAttribute as String).first
     }
 
-    /// The titles that decide whether a System Settings window is off limits:
-    /// the window's, its sheets', and the selected sidebar rows' texts (bounded).
-    static func settingsTitles(window: AXUIElement) -> [String] {
+    /// What Return and Escape press in a window: its default and cancel
+    /// buttons, overridden by those of an attached sheet (a sheet makes the
+    /// window modal). Read fresh from the window each time.
+    static func windowButtons(_ window: AXUIElement) -> (defaultButton: AXUIElement?, cancelButton: AXUIElement?, sheet: Bool) {
         AXUIElementSetMessagingTimeout(window, ScreenLogic.messagingTimeout)
-        var titles: [String] = []
-        if let title = string(window, kAXTitleAttribute as String) { titles.append(title) }
-        var queue = children(window)
-        var visited = 0
-        while !queue.isEmpty, visited < 400 {
-            let el = queue.removeFirst()
-            visited += 1
-            AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
-            let role = string(el, kAXRoleAttribute as String) ?? ""
-            if role == "AXSheet" || role == "AXWindow" {
-                if let title = string(el, kAXTitleAttribute as String) { titles.append(title) }
-            }
-            if role == "AXOutline" || role == "AXTable" || role == "AXList" {
-                for row in children(el, kAXSelectedRowsAttribute as String).prefix(3) {
-                    titles.append(contentsOf: texts(in: row, limit: 12))
-                }
-                for item in children(el, kAXSelectedChildrenAttribute as String).prefix(3) {
-                    titles.append(contentsOf: texts(in: item, limit: 12))
-                }
-                continue
-            }
-            if role == "AXScrollBar" || role == "AXWebArea" { continue }
-            queue.append(contentsOf: children(el))
+        let w = batch(window, [kAXDefaultButtonAttribute as String, kAXCancelButtonAttribute as String])
+        var defaultButton = element(w[0]), cancelButton = element(w[1])
+        var sheet = false
+        for child in children(window) {
+            AXUIElementSetMessagingTimeout(child, ScreenLogic.messagingTimeout)
+            guard string(child, kAXRoleAttribute as String) == "AXSheet" else { continue }
+            sheet = true
+            let s = batch(child, [kAXDefaultButtonAttribute as String, kAXCancelButtonAttribute as String])
+            if let d = element(s[0]) { defaultButton = d }
+            if let c = element(s[1]) { cancelButton = c }
         }
-        return titles
+        return (defaultButton, cancelButton, sheet)
     }
 
-    /// Texts of an element and its first descendants (titles, descriptions,
-    /// static text values), at most `limit` elements.
-    static func texts(in root: AXUIElement, limit: Int) -> [String] {
-        var out: [String] = []
-        var queue = [root]
-        var visited = 0
-        while !queue.isEmpty, visited < limit {
-            let el = queue.removeFirst()
-            visited += 1
-            AXUIElementSetMessagingTimeout(el, ScreenLogic.messagingTimeout)
-            let values = batch(el, [kAXRoleAttribute as String, kAXTitleAttribute as String,
-                                    kAXDescriptionAttribute as String])
-            let role = text(values[0]) ?? ""
-            for value in values.dropFirst() { if let s = text(value), !s.isEmpty { out.append(s) } }
-            if role == "AXStaticText", let s = string(el, kAXValueAttribute as String), !s.isEmpty { out.append(s) }
-            queue.append(contentsOf: children(el))
-        }
-        return out
+    /// The app's focused element, when it belongs to that app.
+    static func focusedElement(of app: AXUIElement, pid: pid_t) -> AXUIElement? {
+        guard let focused = element(attr(app, kAXFocusedUIElementAttribute as String)),
+              ScreenAX.pid(focused) == pid else { return nil }
+        AXUIElementSetMessagingTimeout(focused, ScreenLogic.messagingTimeout)
+        return focused
     }
 }
 
@@ -227,7 +209,9 @@ enum ScreenTree {
     static var harborBundleID: String { Bundle.main.bundleIdentifier ?? "" }
 
     /// The app in front, unless it is Harbor (then nothing: Harbor never reads
-    /// its own windows) or on the never list.
+    /// its own windows) or on the never list. The app that has keyboard focus
+    /// system-wide is checked too: a sign-in or permission dialog can hold the
+    /// keyboard without being the front app.
     static func front() -> Result<Front, ScreenFailure> {
         guard let app = NSWorkspace.shared.frontmostApplication else {
             return .failure(ScreenFailure(ScreenLogic.errNoWindow, "No app is in front."))
@@ -237,28 +221,32 @@ enum ScreenTree {
             return .failure(ScreenFailure(ScreenLogic.errNoWindow, "Harbor is in front; there is no other app to use."))
         }
         let front = Front(app: app, pid: pid, name: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "")
-        if let reason = ScreenLogic.floorReason(bundleID: front.bundleID, appName: front.name,
-                                                harborBundleID: harborBundleID) {
-            return .failure(ScreenFailure(ScreenLogic.errBlocked, reason))
+        if let blocked = floorCheck(pid: pid) { return .failure(blocked) }
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, ScreenLogic.messagingTimeout)
+        if let focusedApp = ScreenAX.element(ScreenAX.attr(systemWide, kAXFocusedApplicationAttribute as String)),
+           let focusedPID = ScreenAX.pid(focusedApp), focusedPID != pid,
+           focusedPID != ProcessInfo.processInfo.processIdentifier,
+           let blocked = floorCheck(pid: focusedPID) {
+            return .failure(blocked)
         }
         return .success(front)
     }
 
-    /// The never list for an app by pid and, for System Settings, the window's titles.
-    static func floorCheck(pid: pid_t, window: AXUIElement?) -> ScreenFailure? {
+    /// The never list for the process `pid`, by its resolved bundle id and name.
+    /// A process that can't be resolved to an app is refused.
+    static func floorCheck(pid: pid_t) -> ScreenFailure? {
         if pid == ProcessInfo.processInfo.processIdentifier {
             return ScreenFailure(ScreenLogic.errBlocked, "Harbor doesn't use its own windows.")
         }
-        let app = NSRunningApplication(processIdentifier: pid)
-        let name = app?.localizedName ?? "", bundle = app?.bundleIdentifier ?? ""
-        if let reason = ScreenLogic.floorReason(bundleID: bundle, appName: name, harborBundleID: harborBundleID) {
-            return ScreenFailure(ScreenLogic.errBlocked, reason)
+        guard let app = NSRunningApplication(processIdentifier: pid) else {
+            return ScreenFailure(ScreenLogic.errBlocked, "Harbor couldn't tell which app that is.")
         }
-        if ScreenLogic.isSystemSettings(bundleID: bundle, appName: name) {
-            let titles = window.map { ScreenAX.settingsTitles(window: $0) } ?? []
-            if let reason = ScreenLogic.settingsReason(titles: titles) {
-                return ScreenFailure(ScreenLogic.errBlocked, reason)
-            }
+        var names = [app.localizedName ?? ""]
+        if let url = app.bundleURL { names.append(url.deletingPathExtension().lastPathComponent) }
+        if let reason = ScreenLogic.floorReason(bundleID: app.bundleIdentifier ?? "", appNames: names,
+                                                harborBundleID: harborBundleID) {
+            return ScreenFailure(ScreenLogic.errBlocked, reason)
         }
         return nil
     }
@@ -304,6 +292,8 @@ enum ScreenTree {
     /// Snapshot.from_wire), or an error dictionary.
     static func snapshot(state: ScreenTaskState, maxNodes: Int?) -> [String: Any] {
         let started = DispatchTime.now().uptimeNanoseconds
+        // Set again only when this snapshot is sent with a window in it.
+        state.keyTarget = nil
         guard AXIsProcessTrusted() else {
             return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
         }
@@ -315,39 +305,32 @@ enum ScreenTree {
         prepare(front, state: state)
         let axApp = AXUIElementCreateApplication(front.pid)
         AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+        // Read fresh from the application element every time (never a cached
+        // window), so a sheet or dialog that appeared while settling is here.
         guard let window = ScreenAX.frontWindow(of: axApp) else {
             return ScreenLogic.failure(ScreenLogic.errNoWindow, "\(front.name.isEmpty ? "The app in front" : front.name) has no window open.")
         }
         AXUIElementSetMessagingTimeout(window, ScreenLogic.messagingTimeout)
-        if let blocked = floorCheck(pid: front.pid, window: window) { return blocked.wire }
+        if let pid = ScreenAX.pid(window), pid != front.pid, let blocked = floorCheck(pid: pid) { return blocked.wire }
 
         var walk = Walk(state: state, pid: front.pid, cap: ScreenLogic.clampNodes(maxNodes),
                         deadline: started + UInt64(ScreenLogic.walkBudget * 1_000_000_000))
 
         // The window itself: title, modality, its default and cancel buttons.
         let windowNames = [kAXTitleAttribute as String, kAXSubroleAttribute as String, kAXModalAttribute as String,
-                           kAXDefaultButtonAttribute as String, kAXCancelButtonAttribute as String,
                            kAXPositionAttribute as String, kAXSizeAttribute as String, kAXChildrenAttribute as String]
         let w = ScreenAX.batch(window, windowNames)
         let title = ScreenLogic.clean(ScreenAX.text(w[0]) ?? "", limit: ScreenLogic.labelLimit)
         let subrole = ScreenAX.text(w[1]) ?? ""
-        var modal = ScreenAX.bool(w[2]) == true || subrole == "AXDialog" || subrole == "AXSystemDialog"
-        var defaultButton = ScreenAX.element(w[3]), cancelButton = ScreenAX.element(w[4])
         var clip = CGRect.null
-        if let origin = ScreenAX.point(w[5]), let extent = ScreenAX.size(w[6]) {
+        if let origin = ScreenAX.point(w[3]), let extent = ScreenAX.size(w[4]) {
             clip = CGRect(origin: origin, size: extent)
         }
-        let children = (w[7] as? [AnyObject] ?? []).compactMap { ScreenAX.element($0 as CFTypeRef) }
+        let children = (w[5] as? [AnyObject] ?? []).compactMap { ScreenAX.element($0 as CFTypeRef) }
         // An attached sheet is part of the window and makes it modal; its own
         // default and cancel buttons are the ones Return and Escape press.
-        for child in children {
-            AXUIElementSetMessagingTimeout(child, ScreenLogic.messagingTimeout)
-            guard ScreenAX.string(child, kAXRoleAttribute as String) == "AXSheet" else { continue }
-            modal = true
-            let s = ScreenAX.batch(child, [kAXDefaultButtonAttribute as String, kAXCancelButtonAttribute as String])
-            if let d = ScreenAX.element(s[0]) { defaultButton = d }
-            if let c = ScreenAX.element(s[1]) { cancelButton = c }
-        }
+        let buttons = ScreenAX.windowButtons(window)
+        let modal = ScreenAX.bool(w[2]) == true || subrole == "AXDialog" || subrole == "AXSystemDialog" || buttons.sheet
         // A sheet first: it is what the person is looking at.
         let ordered = children.sorted { a, b in
             (ScreenAX.string(a, kAXRoleAttribute as String) == "AXSheet" ? 0 : 1)
@@ -367,11 +350,24 @@ enum ScreenTree {
 
         // The default and cancel buttons and the focused element are always
         // there, even past the cap.
-        let focused = ScreenAX.element(ScreenAX.attr(axApp, kAXFocusedUIElementAttribute as String))
+        let focused = ScreenAX.focusedElement(of: axApp, pid: front.pid)
         var defaultID: Int?, cancelID: Int?, focusID: Int?
-        if let defaultButton { defaultID = walk.ensure(defaultButton) }
-        if let cancelButton { cancelID = walk.ensure(cancelButton) }
-        if let focused, ScreenAX.pid(focused) == front.pid { focusID = walk.ensure(focused) }
+        if let button = buttons.defaultButton { defaultID = walk.ensure(button) }
+        if let button = buttons.cancelButton { cancelID = walk.ensure(button) }
+        if let element = focused { focusID = walk.ensure(element) }
+
+        // The never list once more, now that the walk is done: if an app on it
+        // came to the front meanwhile, the answer is that refusal.
+        if let now = NSWorkspace.shared.frontmostApplication?.processIdentifier, now != front.pid,
+           let blocked = floorCheck(pid: now) {
+            return blocked.wire
+        }
+
+        // What Return and Space would act on, as this snapshot reports it.
+        state.keyTarget = ScreenLogic.KeyTarget(
+            pid: front.pid,
+            focus: focusID == nil ? nil : focused.map { ScreenElementKey(element: $0) },
+            defaultButton: defaultID == nil ? nil : buttons.defaultButton.map { ScreenElementKey(element: $0) })
 
         let elapsed = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
         return ScreenLogic.snapshotWire(appName: front.name, bundleID: front.bundleID, title: title, modal: modal,
@@ -464,25 +460,16 @@ enum ScreenTree {
                 if error == .cannotComplete { timeouts += 1 }
                 r.rawValue = error == .success ? value : nil
             }
-            let titleElementText: String? = {
-                let title = ScreenAX.text(v[B.title.rawValue]) ?? "", description = ScreenAX.text(v[B.description.rawValue]) ?? ""
-                guard title.isEmpty, description.isEmpty, let titleElement = ScreenAX.element(v[B.titleElement.rawValue]) else { return nil }
-                AXUIElementSetMessagingTimeout(titleElement, ScreenLogic.messagingTimeout)
-                return ScreenAX.string(titleElement, kAXValueAttribute as String)
-                    ?? ScreenAX.string(titleElement, kAXTitleAttribute as String)
-            }()
-            if word == "text" || word == "heading" {
-                // Static text says what it says through its value.
-                let content = ScreenAX.text(r.rawValue) ?? ""
-                r.label = ScreenLogic.chooseLabel(title: content.isEmpty ? ScreenAX.text(v[B.title.rawValue]) : content,
-                                                  description: ScreenAX.text(v[B.description.rawValue]),
-                                                  titleElement: titleElementText, help: nil)
-                r.rawValue = nil
-            } else {
-                r.label = ScreenLogic.chooseLabel(title: ScreenAX.text(v[B.title.rawValue]),
-                                                  description: ScreenAX.text(v[B.description.rawValue]),
-                                                  titleElement: titleElementText,
-                                                  help: ScreenAX.text(v[B.help.rawValue]))
+            r.label = ScreenTree.elementLabel(word: word, title: v[B.title.rawValue],
+                                              description: v[B.description.rawValue], help: v[B.help.rawValue],
+                                              titleElement: v[B.titleElement.rawValue], value: r.rawValue)
+            // Static text says what it says through its value, now its label.
+            if word == "text" || word == "heading" { r.rawValue = nil }
+            // A button with no label still says something through its value.
+            if r.label.isEmpty, !r.secure, word == "button" || word == "menubutton", r.rawValue == nil {
+                let (error, value) = ScreenAX.copy(el, kAXValueAttribute as String)
+                if error == .cannotComplete { timeouts += 1 }
+                if error == .success { r.rawValue = value }
             }
             if !ScreenLogic.toggleRoles.contains(word), word != "tab" {
                 r.value = ScreenLogic.valueText(r.rawValue)
@@ -579,7 +566,7 @@ enum ScreenTree {
             node.canScroll = inScroll || r.role == "scrollarea"
             node.fp = ScreenLogic.fingerprint(role: r.role, label: r.label, ancestors: ancestors)
             state.records[id] = ScreenTaskState.Record(element: el, role: r.role, label: r.label, ancestors: ancestors,
-                                                       secure: r.secure, pid: pid)
+                                                       secure: r.secure, pid: pid, fp: node.fp)
             nodes.append(node)
             emitted[key] = nodes.count - 1
             return nodes.count - 1
@@ -596,6 +583,27 @@ enum ScreenTree {
         }
     }
 
+    /// An element's label as the snapshot gives it, and as its fingerprint is
+    /// recomputed: title, else description, else the text of the element that
+    /// titles it, else help. Static text and headings speak through their value.
+    static func elementLabel(word: String, title: CFTypeRef?, description: CFTypeRef?, help: CFTypeRef?,
+                             titleElement: CFTypeRef?, value: CFTypeRef?) -> String {
+        let titleText = ScreenAX.text(title) ?? "", descriptionText = ScreenAX.text(description) ?? ""
+        var titleElementText: String?
+        if titleText.isEmpty, descriptionText.isEmpty, let element = ScreenAX.element(titleElement) {
+            AXUIElementSetMessagingTimeout(element, ScreenLogic.messagingTimeout)
+            titleElementText = ScreenAX.string(element, kAXValueAttribute as String)
+                ?? ScreenAX.string(element, kAXTitleAttribute as String)
+        }
+        if word == "text" || word == "heading" {
+            let content = ScreenAX.text(value) ?? ""
+            return ScreenLogic.chooseLabel(title: content.isEmpty ? titleText : content, description: descriptionText,
+                                           titleElement: titleElementText, help: nil)
+        }
+        return ScreenLogic.chooseLabel(title: titleText, description: descriptionText,
+                                       titleElement: titleElementText, help: ScreenAX.text(help))
+    }
+
     // MARK: Resolving an id
 
     /// The element behind `id` in this task, checked: `not_found` for a number
@@ -609,32 +617,28 @@ enum ScreenTree {
         guard ScreenAX.isValid(el) else {
             return .failure(ScreenFailure(ScreenLogic.errStale, "That element is no longer on screen."))
         }
-        if !fp.isEmpty {
-            let v = ScreenAX.batch(el, [kAXRoleAttribute as String, kAXSubroleAttribute as String,
-                                        kAXTitleAttribute as String, kAXDescriptionAttribute as String,
-                                        kAXHelpAttribute as String, kAXTitleUIElementAttribute as String])
-            guard let word = ScreenLogic.roleWord(role: ScreenAX.text(v[0]) ?? "", subrole: ScreenAX.text(v[1]) ?? "") else {
-                return .failure(ScreenFailure(ScreenLogic.errStale, "That element has changed."))
-            }
-            var label: String
-            if word == "text" || word == "heading" {
-                label = ScreenLogic.chooseLabel(title: ScreenAX.string(el, kAXValueAttribute as String) ?? ScreenAX.text(v[2]),
-                                                description: ScreenAX.text(v[3]), titleElement: nil, help: nil)
-            } else {
-                var titleElementText: String?
-                if (ScreenAX.text(v[2]) ?? "").isEmpty, (ScreenAX.text(v[3]) ?? "").isEmpty,
-                   let titleElement = ScreenAX.element(v[5]) {
-                    AXUIElementSetMessagingTimeout(titleElement, ScreenLogic.messagingTimeout)
-                    titleElementText = ScreenAX.string(titleElement, kAXValueAttribute as String)
-                        ?? ScreenAX.string(titleElement, kAXTitleAttribute as String)
-                }
-                label = ScreenLogic.chooseLabel(title: ScreenAX.text(v[2]), description: ScreenAX.text(v[3]),
-                                                titleElement: titleElementText, help: ScreenAX.text(v[4]))
-            }
-            if word == "cell", label.isEmpty { label = record.label }
-            if ScreenLogic.fingerprint(role: word, label: label, ancestors: record.ancestors) != fp {
-                return .failure(ScreenFailure(ScreenLogic.errStale, "That element has changed since it was read."))
-            }
+        // The fingerprint recomputed now, the same way the snapshot computed it.
+        let v = ScreenAX.batch(el, [kAXRoleAttribute as String, kAXSubroleAttribute as String,
+                                    kAXTitleAttribute as String, kAXDescriptionAttribute as String,
+                                    kAXHelpAttribute as String, kAXTitleUIElementAttribute as String])
+        guard let word = ScreenLogic.roleWord(role: ScreenAX.text(v[0]) ?? "", subrole: ScreenAX.text(v[1]) ?? "") else {
+            return .failure(ScreenFailure(ScreenLogic.errStale, "That element has changed."))
+        }
+        let secure = ScreenLogic.isSecure(role: ScreenAX.text(v[0]) ?? "", subrole: ScreenAX.text(v[1]) ?? "")
+        var value: CFTypeRef?
+        if !secure, ScreenLogic.valueRoles.contains(word) {
+            value = ScreenAX.attr(el, kAXValueAttribute as String)
+        }
+        var label = elementLabel(word: word, title: v[2], description: v[3], help: v[4], titleElement: v[5], value: value)
+        if word == "cell", label.isEmpty { label = ScreenLogic.clip(ScreenLogic.valueText(value), limit: ScreenLogic.labelLimit) }
+        let live = ScreenLogic.fingerprint(role: word, label: label, ancestors: record.ancestors)
+        guard ScreenLogic.fingerprintHolds(requested: fp, shown: record.fp, live: live) else {
+            return .failure(ScreenFailure(ScreenLogic.errStale, fp.isEmpty
+                ? "The request didn't say which element it meant; read the window again."
+                : "That element has changed since it was read."))
+        }
+        if secure != record.secure {
+            return .failure(ScreenFailure(ScreenLogic.errStale, "That element has changed since it was read."))
         }
         return .success(record)
     }

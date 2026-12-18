@@ -69,7 +69,7 @@ enum ScreenActor {
         switch request.kind {
         case "press": outcome = press(request, state: state)
         case "set": outcome = set(request, state: state)
-        case "key": outcome = key(request)
+        case "key": outcome = key(request, state: state)
         case "menu": outcome = menu(request)
         case "scroll": outcome = scroll(request, state: state)
         default: outcome = open(request)
@@ -106,23 +106,19 @@ enum ScreenActor {
         }
         let resolved = ScreenTree.resolve(id, fp: request.fp, state: state)
         guard case .success(let record) = resolved else { return resolved }
-        if let blocked = ScreenTree.floorCheck(pid: record.pid, window: ScreenAX.window(of: record.element)) {
+        // The never list, by the resolved app of the process that owns the
+        // element now, checked on every action.
+        if let blocked = ScreenTree.floorCheck(pid: ScreenAX.pid(record.element) ?? record.pid) {
             return .failure(blocked)
         }
         return .success(record)
     }
 
     /// The app in front, checked against the never list (for key, menu and
-    /// scroll without an element).
+    /// scroll without an element): ScreenTree.front() refuses a front app, or
+    /// an app holding the keyboard, that is on it.
     private static func frontTarget() -> Result<ScreenTree.Front, ScreenFailure> {
-        let found = ScreenTree.front()
-        guard case .success(let front) = found else { return found }
-        let axApp = AXUIElementCreateApplication(front.pid)
-        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
-        if let blocked = ScreenTree.floorCheck(pid: front.pid, window: ScreenAX.frontWindow(of: axApp)) {
-            return .failure(blocked)
-        }
-        return .success(front)
+        ScreenTree.front()
     }
 
     private static func highlight(_ element: AXUIElement) {
@@ -144,7 +140,7 @@ enum ScreenActor {
             return .fail(ScreenLogic.errFailed, "That control is turned off right now.")
         }
         let actions = ScreenAX.actions(el)
-        guard let action = ScreenLogic.pressActions.first(where: actions.contains) else {
+        guard let action = ScreenLogic.pressActions.first(where: { actions.contains($0) }) else {
             return .fail(ScreenLogic.errFailed, "That element can't be pressed.")
         }
         highlight(el)
@@ -189,9 +185,20 @@ enum ScreenActor {
         Thread.sleep(forTimeInterval: 0.06)
         if holds(el, text) { return .done(settler.wait()) }
 
-        // The app ignored the value: focus the field, select all, and paste.
+        // The app ignored the value: focus the field, select all, and paste
+        // (the exact text, never typed key by key). Only when the field itself
+        // has the keyboard and no password field does.
         AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.08)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == record.pid,
+              holdsFocus(el, pid: record.pid) else {
+            return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text, and Harbor couldn't put the cursor in that field."),
+                           settler.wait())
+        }
+        if IsSecureEventInputEnabled() {
+            return .failed(ScreenFailure(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there."),
+                           settler.wait())
+        }
         post(keyCode: keyCode(for: "a", fallback: 0x00), flags: .maskCommand, pid: record.pid)
         Thread.sleep(forTimeInterval: 0.05)
         if text.isEmpty {
@@ -202,6 +209,24 @@ enum ScreenActor {
         let settled = settler.wait()
         if holds(el, text) { return .done(settled) }
         return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text."), settled)
+    }
+
+    /// Whether the app's focused element is `el` or inside it (a web field
+    /// focuses an inner element), and is not a password field.
+    private static func holdsFocus(_ el: AXUIElement, pid: pid_t) -> Bool {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+        guard let focused = ScreenAX.focusedElement(of: axApp, pid: pid) else { return false }
+        let roles = ScreenAX.batch(focused, [kAXRoleAttribute as String, kAXSubroleAttribute as String])
+        if ScreenLogic.isSecure(role: ScreenAX.text(roles[0]) ?? "", subrole: ScreenAX.text(roles[1]) ?? "") { return false }
+        var current: AXUIElement? = focused
+        for _ in 0..<4 {
+            guard let candidate = current else { return false }
+            if CFEqual(candidate, el) { return true }
+            AXUIElementSetMessagingTimeout(candidate, ScreenLogic.messagingTimeout)
+            current = ScreenAX.element(ScreenAX.attr(candidate, kAXParentAttribute as String))
+        }
+        return false
     }
 
     /// Whether the field now holds exactly `text` (line endings aside).
@@ -247,9 +272,13 @@ enum ScreenActor {
 
     // MARK: key
 
-    private static func key(_ request: ScreenActRequest) -> Outcome {
+    private static func key(_ request: ScreenActRequest, state: ScreenTaskState) -> Outcome {
         guard let combo = ScreenLogic.parseCombo(request.combo) else {
             return .fail(ScreenLogic.errFailed, "Harbor doesn't know the key \"\(ScreenLogic.clean(request.combo, limit: 40))\".")
+        }
+        // A key is judged against a window the backend has seen.
+        guard state.keyTarget != nil else {
+            return .fail(ScreenLogic.errStale, "Harbor hasn't read this window yet.")
         }
         let front: ScreenTree.Front
         switch frontTarget() {
@@ -261,11 +290,24 @@ enum ScreenActor {
         }
         let axApp = AXUIElementCreateApplication(front.pid)
         AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
-        if let focused = ScreenAX.element(ScreenAX.attr(axApp, kAXFocusedUIElementAttribute as String)) {
-            AXUIElementSetMessagingTimeout(focused, ScreenLogic.messagingTimeout)
+        let focused = ScreenAX.focusedElement(of: axApp, pid: front.pid)
+        if let focused {
             let roles = ScreenAX.batch(focused, [kAXRoleAttribute as String, kAXSubroleAttribute as String])
             if ScreenLogic.isSecure(role: ScreenAX.text(roles[0]) ?? "", subrole: ScreenAX.text(roles[1]) ?? "") {
                 return .fail(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there.")
+            }
+        }
+        // Return, Enter and Space act on what the backend judged: the focused
+        // element and the default button of the last snapshot it was sent.
+        // Anything different now is stale, and nothing is posted.
+        if ScreenLogic.isJudgedKey(combo) {
+            let window = ScreenAX.frontWindow(of: axApp)
+            let defaultButton = window.flatMap { ScreenAX.windowButtons($0).defaultButton }
+            let now = ScreenLogic.KeyTarget(pid: front.pid,
+                                            focus: focused.map { ScreenElementKey(element: $0) },
+                                            defaultButton: defaultButton.map { ScreenElementKey(element: $0) })
+            if let problem = ScreenLogic.judgedKeyProblem(last: state.keyTarget, now: now) {
+                return .fail(ScreenLogic.errStale, problem)
             }
         }
         var flags: CGEventFlags = []
@@ -327,9 +369,12 @@ enum ScreenActor {
     // MARK: menu
 
     private static func menu(_ request: ScreenActRequest) -> Outcome {
-        let path = request.path.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard !path.isEmpty, path.count <= 6 else {
+        let path = request.path.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard !path.isEmpty, path.count <= 6, !path.contains(where: { $0.isEmpty }) else {
             return .fail(ScreenLogic.errFailed, "A menu path needs one to six titles.")
+        }
+        if let refusal = ScreenLogic.menuPathRefusal(path) {
+            return .fail(ScreenLogic.errBlocked, refusal)
         }
         let front: ScreenTree.Front
         switch frontTarget() {
@@ -351,6 +396,13 @@ enum ScreenActor {
             guard let index = ScreenLogic.menuMatch(wanted, in: titles) else {
                 return .fail(ScreenLogic.errNotFound, ScreenLogic.menuMissingDetail(wanted, titles: titles))
             }
+            // The menu bar's first item is always the Apple menu, whatever its title.
+            if level == 0, index == 0 {
+                return .fail(ScreenLogic.errBlocked, "Harbor never uses the Apple menu.")
+            }
+            if ScreenLogic.menuKey(titles[index]) == "services" {
+                return .fail(ScreenLogic.errBlocked, "Harbor never uses the Services menu.")
+            }
             current = items[index]
             if level < path.count - 1 {
                 // A menu bar item or a submenu item holds one AXMenu with the items.
@@ -367,7 +419,7 @@ enum ScreenActor {
         let settler = ScreenSettler(pid: front.pid)
         AXUIElementSetMessagingTimeout(item, 1.0)
         let actions = ScreenAX.actions(item)
-        let action = ScreenLogic.pressActions.first(where: actions.contains) ?? "AXPress"
+        let action = ScreenLogic.pressActions.first(where: { actions.contains($0) }) ?? "AXPress"
         let error = AXUIElementPerformAction(item, action as CFString)
         let settled = settler.wait()
         if error == .success || error == .cannotComplete { return .done(settled) }
@@ -381,8 +433,8 @@ enum ScreenActor {
             return .fail(ScreenLogic.errFailed, "Scroll needs a direction: up, down, left or right.")
         }
         let amount = max(1, min(10, request.amount))
-        var area: AXUIElement?
-        var pid: pid_t
+        var candidate: AXUIElement?
+        let pid: pid_t
         var shown: AXUIElement?
         if request.id != nil {
             let record: ScreenTaskState.Record
@@ -392,7 +444,7 @@ enum ScreenActor {
             }
             pid = record.pid
             shown = record.element
-            area = scrollArea(containing: record.element)
+            candidate = scrollArea(containing: record.element)
         } else {
             let front: ScreenTree.Front
             switch frontTarget() {
@@ -402,12 +454,12 @@ enum ScreenActor {
             pid = front.pid
             let axApp = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
-            if let focused = ScreenAX.element(ScreenAX.attr(axApp, kAXFocusedUIElementAttribute as String)) {
-                area = scrollArea(containing: focused)
+            if let focused = ScreenAX.focusedElement(of: axApp, pid: pid) {
+                candidate = scrollArea(containing: focused)
             }
-            if area == nil, let window = ScreenAX.frontWindow(of: axApp) { area = firstScrollArea(in: window) }
+            if candidate == nil, let window = ScreenAX.frontWindow(of: axApp) { candidate = firstScrollArea(in: window) }
         }
-        guard let area else { return .fail(ScreenLogic.errNotFound, "There is nothing to scroll here.") }
+        guard let area = candidate else { return .fail(ScreenLogic.errNotFound, "There is nothing to scroll here.") }
         highlight(shown ?? area)
         let settler = ScreenSettler(pid: pid)
 
@@ -477,37 +529,53 @@ enum ScreenActor {
     // MARK: open
 
     private static func open(_ request: ScreenActRequest) -> Outcome {
-        let query = request.app.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, query.count <= 100 else { return .fail(ScreenLogic.errNotFound, "No app was named.") }
+        // A name or a bundle id only: never a path, a URL or a document.
+        let query: String, byBundleID: Bool
+        switch ScreenLogic.openQuery(request.app) {
+        case .empty: return .fail(ScreenLogic.errNotFound, "No app was named.")
+        case .refused(let reason): return .fail(ScreenLogic.errBlocked, reason)
+        case .name(let name): query = name; byBundleID = false
+        case .bundleID(let id): query = id; byBundleID = true
+        }
         let started = ProcessInfo.processInfo.systemUptime
         let me = ProcessInfo.processInfo.processIdentifier
         var running = NSWorkspace.shared.runningApplications.first { app in
-            app.activationPolicy == .regular && app.processIdentifier != me
-                && ScreenLogic.appMatches(query, name: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "")
+            guard app.activationPolicy == .regular, app.processIdentifier != me else { return false }
+            if byBundleID { return (app.bundleIdentifier ?? "").lowercased() == query.lowercased() }
+            return ScreenLogic.appMatches(query, name: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "")
         }
-        var url = running?.bundleURL
-        if running == nil { url = applicationURL(query) }
-        guard let url else { return .fail(ScreenLogic.errNotFound, "Harbor can't find an app called \"\(ScreenLogic.clean(query, limit: 60))\".") }
-        let bundle = Bundle(url: url)
+        let appURL: URL? = running?.bundleURL ?? (running == nil ? applicationURL(query, byBundleID: byBundleID) : nil)
+        let notFound = "Harbor can't find an app called \"\(ScreenLogic.clean(query, limit: 60))\"."
+        if running == nil {
+            // Only an application bundle is ever opened.
+            guard let found = appURL, found.pathExtension.lowercased() == "app" else {
+                return .fail(ScreenLogic.errNotFound, notFound)
+            }
+        }
+        let bundle = appURL.flatMap { Bundle(url: $0) }
         let bundleID = running?.bundleIdentifier ?? bundle?.bundleIdentifier ?? ""
-        let name = running?.localizedName ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-            ?? url.deletingPathExtension().lastPathComponent
-        if bundleID.lowercased() == ScreenTree.harborBundleID.lowercased() && !bundleID.isEmpty {
-            return .fail(ScreenLogic.errBlocked, "Harbor doesn't use its own windows.")
+        guard !bundleID.isEmpty else { return .fail(ScreenLogic.errNotFound, notFound) }
+        // The never list, by the resolved bundle id and every name the app goes by.
+        var names = [query, running?.localizedName ?? ""]
+        for key in ["CFBundleName", "CFBundleDisplayName"] {
+            if let name = bundle?.object(forInfoDictionaryKey: key) as? String { names.append(name) }
         }
-        if let reason = ScreenLogic.floorReason(bundleID: bundleID, appName: name, harborBundleID: ScreenTree.harborBundleID) {
+        if let found = appURL { names.append(found.deletingPathExtension().lastPathComponent) }
+        let name = running?.localizedName ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? appURL?.deletingPathExtension().lastPathComponent ?? query
+        if let reason = ScreenLogic.floorReason(bundleID: bundleID, appNames: names, harborBundleID: ScreenTree.harborBundleID) {
             return .fail(ScreenLogic.errBlocked, reason)
         }
 
         if let app = running {
             DispatchQueue.main.sync { _ = app.activate(options: []) }
-        } else {
+        } else if let launchURL = appURL {
             let done = DispatchSemaphore(value: 0)
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             final class Box: @unchecked Sendable { var app: NSRunningApplication? }
             let box = Box()
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
+            NSWorkspace.shared.openApplication(at: launchURL, configuration: configuration) { app, _ in
                 box.app = app
                 done.signal()
             }
@@ -530,11 +598,11 @@ enum ScreenActor {
                        Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
     }
 
-    /// An app's location by bundle id, or by name in the usual folders.
-    private static func applicationURL(_ query: String) -> URL? {
-        if query.contains("."), !query.contains(" "), !query.lowercased().hasSuffix(".app"),
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) {
-            return url
+    /// An installed app's bundle: by bundle id only for a bundle id, else by
+    /// name in the usual folders (application bundles only).
+    private static func applicationURL(_ query: String, byBundleID: Bool) -> URL? {
+        if byBundleID {
+            return NSWorkspace.shared.urlForApplication(withBundleIdentifier: query)
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
@@ -578,12 +646,12 @@ final class ScreenSettler {
     init(pid: pid_t) {
         app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, ScreenLogic.messagingTimeout)
-        var created: AXObserver?
+        var made: AXObserver?
         let callback: AXObserverCallback = { _, _, _, refcon in
             guard let refcon else { return }
             Unmanaged<Box>.fromOpaque(refcon).takeUnretainedValue().lastChange = ProcessInfo.processInfo.systemUptime
         }
-        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
+        guard AXObserverCreate(pid, callback, &made) == .success, let created = made else { return }
         observer = created
         let refcon = Unmanaged.passUnretained(box).toOpaque()
         for name in Self.notifications {

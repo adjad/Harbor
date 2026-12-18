@@ -188,19 +188,79 @@ struct ScreenControlChecks {
               "Harbor itself")
         check(L.floorReason(bundleID: "com.apple.mail", appName: "Mail") == nil, "Mail is fine")
         check(L.floorReason(bundleID: "com.apple.Safari", appName: "Safari") == nil, "Safari is fine")
-        check(L.floorReason(bundleID: "com.apple.systempreferences", appName: "System Settings") == nil,
-              "System Settings decided by its titles")
-        check(L.isSystemSettings(bundleID: "com.apple.systempreferences", appName: "")
-              && L.isSystemSettings(bundleID: "", appName: "System Settings"), "System Settings recognised")
-        check(L.settingsReason(titles: ["Privacy & Security"]) != nil, "privacy pane")
-        check(L.settingsReason(titles: ["Wi‑Fi", "Touch ID & Password"]) != nil, "sidebar row counts")
-        check(L.settingsReason(titles: ["Users & Groups"]) != nil && L.settingsReason(titles: ["Login Items & Extensions"]) != nil,
-              "users and login items")
-        check(L.settingsReason(titles: ["Lock Screen"]) != nil && L.settingsReason(titles: ["Accessibility"]) != nil,
-              "lock screen, accessibility")
-        check(L.settingsReason(titles: ["Displays"]) == nil && L.settingsReason(titles: ["Wallpaper", "Sound"]) == nil,
-              "ordinary panes allowed")
-        check(L.settingsReason(titles: []) != nil && L.settingsReason(titles: ["", "  "]) != nil, "unreadable titles refused")
+        // System Settings is refused as a whole, by bundle id or name, whatever pane is open.
+        check(L.floorReason(bundleID: "com.apple.systempreferences", appName: "System Settings") != nil, "System Settings")
+        check(L.floorReason(bundleID: "com.apple.Settings", appName: "") != nil, "com.apple.Settings")
+        check(L.floorReason(bundleID: "com.apple.systempreferences.extensionhost", appName: "") != nil, "pane extension host")
+        check(L.floorReason(bundleID: "", appName: "System Preferences") != nil
+              && L.floorReason(bundleID: "", appName: "System Settings") != nil, "System Settings by name")
+        // Scripting, code editors and IDEs, more terminals, remote control.
+        let refusedApps: [(String, String)] = [
+            ("com.apple.ScriptEditor2", "Script Editor"), ("com.apple.Automator", "Automator"),
+            ("com.apple.shortcuts", "Shortcuts"), ("com.microsoft.VSCode", "Code"),
+            ("com.microsoft.VSCodeInsiders", "Code - Insiders"), ("com.vscodium", "VSCodium"),
+            ("com.todesktop.230313mzl4w4u92", "Cursor"), ("com.exafunction.windsurf", "Windsurf"),
+            ("dev.zed.Zed", "Zed"), ("com.apple.dt.Xcode", "Xcode"), ("com.jetbrains.intellij", "IntelliJ IDEA"),
+            ("com.jetbrains.pycharm.ce", "PyCharm CE"), ("com.jetbrains.fleet", "Fleet"),
+            ("com.sublimetext.4", "Sublime Text"), ("com.panic.Nova", "Nova"),
+            ("com.google.android.studio", "Android Studio"), ("org.tabby", "Tabby"),
+            ("com.raphaelamorim.rio", "Rio"), ("com.apple.ScreenSharing", "Screen Sharing"),
+            ("com.apple.RemoteDesktop", "Remote Desktop"), ("com.teamviewer.TeamViewer", "TeamViewer"),
+            ("com.philandro.anydesk", "AnyDesk"),
+        ]
+        for (bundle, name) in refusedApps {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by bundle id")
+            check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
+        }
+        check(L.floorReason(bundleID: "", appName: "cool-retro-term") != nil, "cool-retro-term by name")
+        check(L.floorReason(bundleID: "com.example.unknown", appNames: ["Notes", "Visual Studio Code.app"]) != nil,
+              "any of the names counts, .app ignored")
+        check(L.floorReason(bundleID: "com.apple.Notes", appName: "Notes") == nil
+              && L.floorReason(bundleID: "com.apple.TextEdit", appName: "TextEdit") == nil
+              && L.floorReason(bundleID: "com.apple.finder", appName: "Finder") == nil, "everyday apps allowed")
+        check(L.floorReason(bundleID: "com.example.codecs", appName: "Codecs") == nil, "whole names only for short words")
+
+        // open: an app name or a bundle id, never a path, URL or document.
+        check(L.openQuery("Safari") == .name("Safari") && L.openQuery(" Safari.app ") == .name("Safari"), "names, .app dropped")
+        check(L.openQuery("com.apple.Safari") == .bundleID("com.apple.Safari") && L.openQuery("org.tabby") == .bundleID("org.tabby"),
+              "bundle ids")
+        check(L.openQuery("") == .empty && L.openQuery(".app") == .empty, "nothing named")
+        for bad in ["/Applications/Safari.app", "~/Applications/Foo", "https://example.com", "file:///tmp/x",
+                    "Foo/Bar", "notes.txt", "Report final.pdf", "run.command", "x:y", "a\\b", "evil.scpt"] {
+            if case .refused = L.openQuery(bad) { check(true, "refused \(bad)") } else { check(false, "refused \(bad)") }
+        }
+
+        // Menus: the Apple menu and Services are refused; titles compared literally.
+        check(L.menuPathRefusal(["Apple", "System Settings…"]) != nil, "Apple menu")
+        check(L.menuPathRefusal(["\u{F8FF}", "About This Mac"]) != nil, "Apple logo title")
+        check(L.menuPathRefusal(["Safari", "Services", "New Terminal at Folder"]) != nil, "Services anywhere")
+        check(L.menuPathRefusal(["File", "Export…"]) == nil && L.menuPathRefusal(["Mail", "Quit Mail"]) == nil,
+              "ordinary paths, Quit left to the backend")
+        check(L.menuMatch("Exp*", in: ["Export…"]) == nil && L.menuMatch(".*", in: ["File"]) == nil, "never patterns")
+
+        // Return, Enter and Space go only where the last snapshot said.
+        check(L.isJudgedKey(L.parseCombo("return")!) && L.isJudgedKey(L.parseCombo("enter")!)
+              && L.isJudgedKey(L.parseCombo("space")!) && L.isJudgedKey(L.parseCombo("cmd+return")!), "judged keys")
+        check(!L.isJudgedKey(L.parseCombo("escape")!) && !L.isJudgedKey(L.parseCombo("cmd+s")!), "other keys")
+        let seen = L.KeyTarget<String>(pid: 10, focus: "field", defaultButton: "send")
+        check(L.judgedKeyProblem(last: nil, now: seen) != nil, "no snapshot yet is stale")
+        check(L.judgedKeyProblem(last: seen, now: seen) == nil, "unchanged goes ahead")
+        check(L.judgedKeyProblem(last: seen, now: L.KeyTarget<String>(pid: 11, focus: "field", defaultButton: "send")) != nil,
+              "another app in front")
+        check(L.judgedKeyProblem(last: seen, now: L.KeyTarget<String>(pid: 10, focus: "other", defaultButton: "send")) != nil,
+              "focus moved")
+        check(L.judgedKeyProblem(last: seen, now: L.KeyTarget<String>(pid: 10, focus: nil, defaultButton: "send")) != nil,
+              "focus lost")
+        check(L.judgedKeyProblem(last: seen, now: L.KeyTarget<String>(pid: 10, focus: "field", defaultButton: nil)) != nil,
+              "default button appeared or went")
+        let none = L.KeyTarget<String>(pid: 10, focus: nil, defaultButton: nil)
+        check(L.judgedKeyProblem(last: none, now: none) == nil, "both none")
+
+        // Fingerprints travel back and must match.
+        check(L.fingerprintHolds(requested: "abc", shown: "abc", live: "abc"), "fp holds")
+        check(!L.fingerprintHolds(requested: "", shown: "abc", live: "abc"), "missing fp is stale")
+        check(!L.fingerprintHolds(requested: "abc", shown: "abc", live: "abd"), "changed element is stale")
+        check(!L.fingerprintHolds(requested: "abd", shown: "abc", live: "abc"), "wrong fp is stale")
         check(L.needsManualAccessibility(bundleID: "com.google.Chrome", frameworks: []), "Chrome")
         check(L.needsManualAccessibility(bundleID: "com.tinyspeck.slackmacgap", frameworks: ["Electron Framework.framework"]),
               "Electron")

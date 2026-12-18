@@ -31,11 +31,43 @@ enum ScreenBridge {
     // Confined to `queue`.
     private static var task: ScreenTaskState?
     private static var idleTimer: DispatchSourceTimer?
+    /// Tasks already ended here (newest last, bounded): a late event for one
+    /// is refused rather than starting it again with fresh element numbers.
+    private static var endedTasks: [String] = []
+
+    /// Action ids already taken, for every app control event: a re-delivered
+    /// event (a replayed stream, a second subscription) is neither performed
+    /// nor answered twice. Guarded by `seenLock`; receive runs on the main thread.
+    private static let seenLock = NSLock()
+    private static var seenOrder: [String] = []
+    private static var seen: Set<String> = []
+
+    private static func firstSight(_ actionID: String) -> Bool {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        guard seen.insert(actionID).inserted else { return false }
+        seenOrder.append(actionID)
+        if seenOrder.count > 500 { seen.remove(seenOrder.removeFirst()) }
+        return true
+    }
+
+    /// Ends the task when the person switches app control off, without waiting
+    /// for the next event. Installed on first use.
+    private static let flagObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+        guard !ScreenBridge.isEnabled() else { return }
+        ScreenBridge.queue.async { ScreenBridge.endTask() }
+    }
 
     /// Hands one backend event to app control. Returns at once; the answer is posted later.
     static func receive(_ type: String, _ payload: [String: Any]) {
+        _ = flagObserver
         let actionID = payload["action_id"] as? String ?? ""
         guard !actionID.isEmpty else { return }
+        guard firstSight(actionID) else {
+            NSLog("%@", "Harbor app control: ignored a repeat of \(type) action \(actionID)")
+            return
+        }
         let answer = Answer(actionID: actionID)
         guard isEnabled() else {
             queue.async { endTask() }
@@ -53,19 +85,39 @@ enum ScreenBridge {
             answer.send(ScreenLogic.failure(ScreenLogic.errTimeout, "The app took too long to answer."))
         }
         queue.async {
-            let result: [String: Any]
-            switch type {
-            case "screen_end":
-                if task?.taskID == taskID { endTask() }
-                result = ["ok": true]
-            case "screen_snapshot":
-                result = ScreenTree.snapshot(state: begin(taskID), maxNodes: maxNodes)
-            case "screen_act":
-                result = ScreenActor.perform(act, state: begin(taskID))
-            default:
-                result = ScreenLogic.failure(ScreenLogic.errFailed, "Unknown app control event.")
+            // Checked again here: the switch may have gone off while this waited.
+            guard isEnabled() else {
+                endTask()
+                answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "off"))
+                return
             }
-            answer.send(result)
+            // Already answered (the ceiling passed while earlier work ran):
+            // nothing is read or done for it any more.
+            guard !answer.isSent else { return }
+            if type == "screen_end" {
+                if task?.taskID == taskID { endTask() }
+                answer.send(["ok": true])
+                return
+            }
+            guard task?.taskID == taskID || !endedTasks.contains(taskID) else {
+                answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "That app control task has ended."))
+                return
+            }
+            let result: [String: Any]
+            let state: ScreenTaskState
+            switch type {
+            case "screen_snapshot":
+                state = begin(taskID)
+                result = ScreenTree.snapshot(state: state, maxNodes: maxNodes)
+            case "screen_act":
+                state = begin(taskID)
+                result = ScreenActor.perform(act, state: state)
+            default:
+                answer.send(ScreenLogic.failure(ScreenLogic.errFailed, "Unknown app control event."))
+                return
+            }
+            // A snapshot the backend never received is not one it judged by.
+            if !answer.send(result) { state.keyTarget = nil }
         }
     }
 
@@ -102,6 +154,8 @@ enum ScreenBridge {
         idleTimer = nil
         guard let current = task else { return }
         task = nil
+        endedTasks.append(current.taskID)
+        if endedTasks.count > 50 { endedTasks.removeFirst() }
         ScreenTree.restore(current)
         Task { @MainActor in ScreenHighlight.hide() }
     }
@@ -115,12 +169,21 @@ enum ScreenBridge {
 
         init(actionID: String) { self.actionID = actionID }
 
-        func send(_ result: [String: Any]) {
+        var isSent: Bool {
             lock.lock()
-            if sent { lock.unlock(); return }
+            defer { lock.unlock() }
+            return sent
+        }
+
+        /// Posts `result` unless an answer went already; whether this one went.
+        @discardableResult
+        func send(_ result: [String: Any]) -> Bool {
+            lock.lock()
+            if sent { lock.unlock(); return false }
             sent = true
             lock.unlock()
             ScreenBridge.post(actionID: actionID, result: result)
+            return true
         }
     }
 
