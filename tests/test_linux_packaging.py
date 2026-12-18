@@ -185,6 +185,142 @@ def test_everything_the_compiled_parts_are_made_from_is_pinned(tmp_path, monkeyp
     assert not (tmp_path / "source").exists()
 
 
+def _main_with_fake_docker(tmp_path, monkeypatch, fail_step=None):
+    """build_native.main with docker replaced: each step's command is recorded, "fetch" writes a
+    package and each suite's InRelease into /mirror, and "build" writes the parts the fake
+    repository names."""
+    runs = []
+
+    def run(command, check):
+        step = command[-1].split("inside.sh ", 1)[1].split()[0]
+        runs.append((step, command))
+        mirror = Path(next(arg for arg in command if arg.endswith(":/mirror:rw") or arg.endswith(":/mirror:ro"))
+                      .rsplit(":", 2)[0])
+        if step == fail_step:
+            (mirror / "pool").mkdir(exist_ok=True)
+            (mirror / "pool" / "half.deb").write_text("half")
+            raise subprocess.CalledProcessError(100, command)
+        if step == "fetch":
+            (mirror / "pool").mkdir()
+            (mirror / "pool" / "gcc.deb").write_text("gcc")
+            for suite in SUITES:
+                (mirror / "dists" / suite).mkdir(parents=True)
+                (mirror / "dists" / suite / "InRelease").write_text(f"signed {suite}")
+        else:
+            out = Path(next(arg for arg in command if arg.endswith(":/out:rw")).rsplit(":", 2)[0])
+            for name in NATIVE_PARTS:
+                (out / "files" / name).parent.mkdir(parents=True, exist_ok=True)
+                (out / "files" / name).write_text(name)
+        return subprocess.CompletedProcess(command, 0)
+
+    sums = tmp_path / "sums"
+    sums.mkdir()
+    files = tmp_path / "expected"
+    for name in NATIVE_PARTS:
+        (files / name).parent.mkdir(parents=True, exist_ok=True)
+        (files / name).write_text(name)
+    (sums / "SHA256SUMS.x86_64").write_text(build_native.written(build_native.sums(files)))
+    monkeypatch.setattr(build_native.check, "__defaults__", (sums,))
+    monkeypatch.setattr(build_native.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(build_native, "source", lambda _pin, into: into.write_bytes(b"source") and into)
+    monkeypatch.setattr(build_native.subprocess, "run", run)
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    pins["inrelease"] = {suite: hashlib.sha256(f"signed {suite}".encode()).hexdigest() for suite in SUITES}
+    monkeypatch.setattr(build_native, "load_pins", lambda: pins)
+    return runs
+
+
+SUITES = ("noble", "noble-updates", "noble-security")
+
+
+def test_only_fetching_ubuntus_packages_uses_the_network_and_the_build_reads_them_read_only(tmp_path, monkeypatch):
+    runs = _main_with_fake_docker(tmp_path, monkeypatch)
+    mirror = tmp_path / "apt-mirror"
+    assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 0
+    (fetch_step, fetch), (build_step, build) = runs
+    assert (fetch_step, build_step) == ("fetch", "build")
+    assert "--network" not in fetch and f"{mirror}:/mirror:rw" in fetch
+    assert build[build.index("--network") + 1] == "none"
+    assert f"{mirror}:/mirror:ro" in build and "/ca.crt" not in " ".join(build)
+    assert (mirror / "pool" / "gcc.deb").read_text() == "gcc"      # kept for the next run
+
+    runs.clear()
+    assert build_native.main(["--out", str(tmp_path / "again"), "--apt-mirror", str(mirror)]) == 0
+    assert [step for step, _ in runs] == ["build"]                  # a kept copy: Ubuntu's archive is not asked
+
+
+def test_a_failed_fetch_keeps_nothing(tmp_path, monkeypatch):
+    runs = _main_with_fake_docker(tmp_path, monkeypatch, fail_step="fetch")
+    mirror = tmp_path / "apt-mirror"
+    assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 1
+    assert not mirror.exists() and [step for step, _ in runs] == ["fetch"]
+
+
+
+def _kept(mirror, **inrelease):
+    (mirror / "pool").mkdir(parents=True)
+    (mirror / "pool" / "gcc.deb").write_text("gcc")
+    for suite in SUITES:
+        (mirror / "dists" / suite).mkdir(parents=True)
+        (mirror / "dists" / suite / "InRelease").write_text(inrelease.get(suite.replace("-", "_"), f"signed {suite}"))
+    return mirror
+
+
+@pytest.mark.parametrize("change", ["another day", "missing", "extra suite", "link"])
+def test_a_kept_copy_that_is_not_the_pinned_days_stops_before_anything_is_built(tmp_path, monkeypatch, change):
+    runs = _main_with_fake_docker(tmp_path, monkeypatch)
+    mirror = _kept(tmp_path / "apt-mirror")
+    inrelease = mirror / "dists" / "noble-updates" / "InRelease"
+    if change == "another day":
+        inrelease.write_text("signed noble-updates, a day earlier")     # Ubuntu's signature alone would allow it
+    elif change == "missing":
+        inrelease.unlink()
+    elif change == "extra suite":
+        (mirror / "dists" / "noble-proposed").mkdir()
+    else:
+        (mirror / "elsewhere").write_text("signed noble-updates")
+        inrelease.unlink()
+        inrelease.symlink_to(mirror / "elsewhere")
+    assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 1
+    assert runs == []
+
+
+def test_the_pinned_suites_are_the_ones_the_build_reads():
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    script = (ROOT / "linux/packaging/native/inside.sh").read_text()
+    assert re.search(r'^SUITES="([^"]*)"', script, re.M).group(1).split() == list(pins["inrelease"])
+    assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in pins["inrelease"].values())
+
+
+def test_a_kept_copy_apt_refuses_fails_the_build_and_is_not_fetched_around(tmp_path, monkeypatch):
+    runs = _main_with_fake_docker(tmp_path, monkeypatch, fail_step="build")
+    mirror = _kept(tmp_path / "apt-mirror")
+    (mirror / "pool" / "gcc.deb").write_text("not Ubuntu's")
+    assert build_native.main(["--out", str(tmp_path / "native"), "--apt-mirror", str(mirror)]) == 1
+    assert [step for step, _ in runs] == ["build"]
+
+
+def test_without_a_mirror_folder_the_fetched_packages_are_not_left_behind(tmp_path, monkeypatch):
+    _main_with_fake_docker(tmp_path, monkeypatch)
+    assert build_native.main(["--out", str(tmp_path / "native")]) == 0
+    assert not (tmp_path / "native-apt-mirror").exists()
+
+
+def test_the_build_trusts_only_ubuntus_signature_and_has_no_network():
+    script = (ROOT / "linux/packaging/native/inside.sh").read_text()
+    code = re.sub(r"(?m)^\s*#.*$", "", script)
+    for loosening in ("trusted=yes", "allow-insecure", "AllowInsecureRepositories", "AllowDowngradeToInsecure",
+                      "AllowUnauthenticated", "allow-unauthenticated", "check-valid-until=no", "--force-yes"):
+        assert loosening.lower() not in code.lower(), loosening
+    assert "signed-by=$KEYS" in code and "KEYS=/usr/share/keyrings/ubuntu-archive-keyring.gpg" in code
+    build = code[code.index("build) ;;"):]
+    assert "sources file:/mirror" in build and "https://" not in build
+    assert 'Acquire::http::Timeout "30"' in code and 'Acquire::https::Timeout "30"' in code
+    fetch = code[code.index("fetch)"):code.index("build) ;;")]
+    assert "tries 90 apt-get -q update" in fetch and "tries 200 sh -c 'cat /tmp/lists /tmp/debs | xargs" in fetch
+    assert 3 * (90 + 10) + 3 * (200 + 10) + 4 * 15 < 17 * 60      # gives up inside the job's 20 minutes
+
+
 def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):
     import ast
 

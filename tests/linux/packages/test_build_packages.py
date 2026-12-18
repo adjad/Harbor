@@ -202,6 +202,13 @@ def test_the_compiled_parts_are_rebuilt_every_night_and_a_difference_fails():
     assert "continue-on-error" not in job
     assert not any("continue-on-error" in step for step in job["steps"])
     assert any("build_native.py --out" in step.get("run", "") for step in job["steps"])
+    # A kept copy of Ubuntu's packages spares the archive on other runs; the nightly one asks it.
+    restore = next(step for step in job["steps"] if step.get("id") == "apt-cache")
+    assert restore["if"] == "github.event_name != 'schedule'"
+    save = next(step for step in job["steps"] if "actions/cache/save" in step.get("uses", ""))
+    assert "github.event_name != 'schedule'" in save["if"] and "refs/heads/main" in save["if"]
+    assert [step.get("name") for step in job["steps"]].index(save["name"]) > next(
+        i for i, step in enumerate(job["steps"]) if "build_native.py" in step.get("run", ""))
     plan = next(step["run"] for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan")
     both, pushes = plan.index('arches="$both"'), plan.index('"$EVENT" = push ] && [ "$BRANCH" != main ]')
     assert both < pushes and 'arches="$one"' not in plan[:pushes]      # only a push to a part's branch runs less

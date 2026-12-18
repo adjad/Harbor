@@ -58,10 +58,10 @@ def test_mail_is_delivered_and_read_back(mail_server):
 
 
 def test_sent_mail_is_kept_and_needs_a_sign_in(smtp_server):
-    with smtplib.SMTP("127.0.0.1", smtp_server.port, timeout=10) as smtp:
+    with smtplib.SMTP("127.0.0.1", smtp_server.port, timeout=10, local_hostname="[127.0.0.1]") as smtp:
         with pytest.raises(smtplib.SMTPSenderRefused):
             smtp.sendmail("robin@example.test", ["kim@example.test"], "Subject: no\r\n\r\n")
-    with smtplib.SMTP("127.0.0.1", smtp_server.port, timeout=10) as smtp:
+    with smtplib.SMTP("127.0.0.1", smtp_server.port, timeout=10, local_hostname="[127.0.0.1]") as smtp:
         smtp.login(smtp_server.user, smtp_server.password)
         smtp.sendmail("robin@example.test", ["kim@example.test"], "Subject: yes\r\n\r\n.dot\r\n")
     assert [(m["from"], m["to"]) for m in smtp_server.messages] == [
