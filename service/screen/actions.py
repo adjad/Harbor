@@ -415,6 +415,28 @@ _SEARCHES = re.compile(r"(?i)\b(?:search|find|look\s+(?:for|up)|filter|where)\b"
 _OPENS = re.compile(r"(?i)\b(?:open|launch|start|switch\s+to|bring\s+up)\b")
 
 
+_NOT_AN_APP = frozenset("the a an this that these those my your our it its first second third last next new "
+                        "other another all some any one two three and then".split())
+
+
+def app_names(request: str) -> list[str]:
+    """What `open` may name: the words right after open/launch/start/switch to, up to
+    three, when they do not begin like a thing in the window ("the first article",
+    "a new tab"). Nothing when the request opens no app."""
+    words = (request or "").translate(_SMART).split()
+    out: dict[str, None] = {}
+    for m in _OPENS.finditer(" ".join(words)):
+        rest = " ".join(words)[m.end():].split()
+        if not rest or rest[0].strip(_SPAN_EDGE).lower() in _NOT_AN_APP:
+            continue
+        for size in (3, 2, 1):
+            name = " ".join(rest[:size]).strip(_SPAN_EDGE)
+            if name and '"' not in name and "\\" not in name and len(name) <= MAX_APP_CHARS \
+                    and not any(w.lower() in ("and", "then") for w in name.split()):
+                out.setdefault(name, None)
+    return list(out)
+
+
 def request_spans(request: str) -> list[str]:
     """Every run of neighbouring words in the request, longest first, with and without
     punctuation at its ends: the only text a reply may type or name as an app when the
@@ -502,8 +524,9 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         acts.append('"scroll " dir')
     if spans is None:
         acts.append(f'"open \\"" [^"\\n]{{1,{MAX_APP_CHARS}}} "\\""')
-    elif spans and _OPENS.search(request or ""):
-        acts.append('"open \\"" span "\\""')
+    elif spans and app_names(request or ""):
+        acts.append('"open \\"" app "\\""')
+        rules.append("app ::= " + _alts(app_names(request or "")))
     rules.append(f'item ::= [^"\\n>]{{1,{MAX_MENU_ITEM_CHARS}}}')
     rules.append(f"dir ::= {_alts(SCROLL_DIRECTIONS)}")
     # A letter or digit alone is typing, not a shortcut: it needs a modifier.

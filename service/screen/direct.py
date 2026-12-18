@@ -342,6 +342,26 @@ def _go_to_shape(req: str, snap: Snapshot):
     return _REFUSE if len(hits) > 1 else None
 
 
+def _in_row_shape(req: str, snap: Snapshot):
+    """'edit Priya Raman's contact': a control whose name repeats down a list ("Edit" on
+    every row), picked by the row the request names. Both names must stand in the
+    request as whole words, and exactly one control may fit."""
+    from .observe import _holders
+    said = f" {norm(req)} "
+    hits = []
+    for node_id, holder in _holders(snap).items():
+        node = snap.node(node_id)
+        if node is None or not node.can_press or not node.enabled or node.secure:
+            continue
+        label, row = norm(node.label), norm(holder)
+        possessive = norm(re.sub(r"(?i)'s\b", "", req))
+        if label and row and f" {label} " in said and (f" {row} " in said or f" {row} " in f" {possessive} "):
+            hits.append(node)
+    if len(hits) == 1:
+        return [Action("press", id=hits[0].id)]
+    return _REFUSE if len(hits) > 1 else None
+
+
 _SCROLL = re.compile(r"^scroll\s+(?:back\s+|further\s+|a\s+bit\s+|the\s+page\s+)?(up|down|left|right)\b"
                      r"(?!\s+(?:and|then)\b)(?:\s+(?:to|for|a|the|so|in|on|some|more|please)\b.*)?$", re.I)
 
@@ -374,7 +394,8 @@ def _scroll_shape(req: str, snap: Snapshot):
     return [Action("scroll", id=best[0].id, direction=way)]
 
 
-_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape, _go_to_shape, _scroll_shape)
+_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape, _go_to_shape, _scroll_shape,
+           _in_row_shape)
 
 
 def _single(req: str, snap: Snapshot):

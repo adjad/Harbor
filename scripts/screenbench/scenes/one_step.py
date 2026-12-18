@@ -41,8 +41,7 @@ def scenes():
     edits = {}
     for name in ["Alder Street Books", "Dana Example", "Jordan Lee", "Mina Park", "Priya Raman", "Sam Ortiz",
                  "Tomas Weber"]:
-        w.row(name)
-        edits[name] = w.btn("Edit")
+        edits[name] = w.btn("Edit", parent=w.row(name))      # as apps report it: the button sits in its row
     w.text("7 contacts")
     pe = edits["Priya Raman"]
     others = [i for n, i in edits.items() if n != "Priya Raman"]

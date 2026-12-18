@@ -103,6 +103,41 @@ def worth_showing(node: Node, snap: Snapshot) -> bool:
                 or node.label or node.value or node.placeholder or node.more)
 
 
+_HOLDER_ROLES = frozenset({"row", "cell", "group", "list", "outline", "table"})
+_repeats_cache: list[tuple[Snapshot, dict[int, str]]] = []
+
+
+def _holders(snap: Snapshot) -> dict[int, str]:
+    """For each control whose name is shared with another control in the window (an
+    "Edit" on every row), the name of the row or group it sits in. That is what tells
+    them apart; a control with a name of its own gets nothing added."""
+    for kept, found in _repeats_cache:
+        if kept is snap:
+            return found
+    by_name: dict[tuple[str, str], list[Node]] = {}
+    for n in snap.nodes:
+        if n.label and (n.can_press or n.can_set):
+            by_name.setdefault((n.role, n.label.strip().lower()), []).append(n)
+    index = {n.id: n for n in snap.nodes}
+    found: dict[int, str] = {}
+    for group in by_name.values():
+        if len(group) < 2:
+            continue
+        for n in group:
+            up, hops = n.parent, 0
+            while up is not None and hops < 8:
+                holder = index.get(up)
+                if holder is None:
+                    break
+                if holder.role in _HOLDER_ROLES and holder.label and holder.role not in ("list", "outline", "table"):
+                    found[n.id] = holder.label
+                    break
+                up, hops = holder.parent, hops + 1
+    _repeats_cache.append((snap, found))
+    del _repeats_cache[:-6]
+    return found
+
+
 def node_line(node: Node, snap: Snapshot, *, with_focus: bool = True) -> str:
     role = ROLE_WORDS.get(node.role, node.role[:12] or "element")
     parts = [str(node.id), role]
@@ -113,6 +148,9 @@ def node_line(node: Node, snap: Snapshot, *, with_focus: bool = True) -> str:
     plain = not _actionable(node) and not node.label
     if name:
         parts.append(f'"{_clip(name, TEXT_MAX if plain else LABEL_MAX)}"')
+        holder = _holders(snap).get(node.id)
+        if holder:
+            parts.append(f'for "{_clip(holder, LABEL_MAX)}"')
     if value and value != name:
         parts.append(f'="{_clip(value, VALUE_MAX)}"')
     if with_focus and (node.focused or node.id == snap.focus_id):
