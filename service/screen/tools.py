@@ -33,8 +33,11 @@ from service.tools.registry import not_done, register
 
 ENGLISH_ONLY = "App control works only with the Mac set to English for now."
 ASKED_BY_HELPER = "[asked by app control, not by the user]"
-# The Mac's first preferred language, read once (a successful read is kept).
-_LANGUAGE: list[str] = []
+# The Mac's first preferred language: a successful read is kept for LANGUAGE_TTL_S
+# seconds ({"value": ..., "at": ...}), so a change of language is seen within a minute.
+LANGUAGE_TTL_S = 60.0
+_LANGUAGE: dict[str, Any] = {}
+_clock = time.monotonic
 
 TOOL = "use_app"
 DESCRIPTION = ("Press buttons, type into fields and choose menu items in the app in front of the user "
@@ -136,9 +139,11 @@ def mac_language() -> str:
 
     Read the way Harbor already reads the Mac's locale (service/assistant/brief.py):
     the global preferences file, AppleLanguages first, else AppleLocale. A successful
-    read is kept for the life of the process; nothing runs in the background."""
-    if _LANGUAGE:
-        return _LANGUAGE[0]
+    read is kept for a minute; its age is checked on each call (no thread, no timer)."""
+    now = _clock()
+    if _LANGUAGE and now - _LANGUAGE["at"] < LANGUAGE_TTL_S:
+        return _LANGUAGE["value"]
+    _LANGUAGE.clear()
     value = ""
     try:
         import plistlib
@@ -154,7 +159,7 @@ def mac_language() -> str:
         value = ""
     value = value.strip()
     if value:
-        _LANGUAGE.append(value)
+        _LANGUAGE.update(value=value, at=now)
     return value
 
 

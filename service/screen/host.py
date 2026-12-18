@@ -126,7 +126,8 @@ class FirstUseDriver:
     is held back and one card asks: "Always allow" remembers the app (a use_app grant
     scoped to its bundle id), "Allow once" covers this task only. A "no", a block the
     person set, or no one to ask, and the loop gets ScreenError(ERR_BLOCKED) instead
-    of the window (for an action, a refusal with no snapshot)."""
+    of the window. For an action, the action's own result comes back with no window,
+    and the loop's next reading gets that ScreenError."""
 
     def __init__(self, inner, *, ask: Callable[[Snapshot], Awaitable[bool]]) -> None:
         self._inner = inner
@@ -168,8 +169,13 @@ class FirstUseDriver:
     async def act(self, task_id: str, action: Action, node: Node | None, *,
                   observe: bool, max_nodes: int) -> ActResult:
         result = await self._inner.act(task_id, action, node, observe=observe, max_nodes=max_nodes)
-        if result.snapshot is not None and (problem := await self._refusal(result.snapshot)) is not None:
-            return ActResult(ok=False, error=ERR_BLOCKED, detail=problem, settled_ms=result.settled_ms)
+        if result.snapshot is not None and await self._refusal(result.snapshot) is not None:
+            # The action ran: its own result stands. Only the window it left behind is
+            # held back; the loop reads again after an answer with no window, and that
+            # reading is refused (the app is now refused or never-listed), which ends
+            # the task.
+            return ActResult(ok=result.ok, error=result.error, detail=result.detail,
+                             settled_ms=result.settled_ms)
         return result
 
     async def end(self, task_id: str) -> None:

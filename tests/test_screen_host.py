@@ -214,8 +214,14 @@ def test_an_action_that_brings_up_another_app_asks_and_a_no_hides_its_window():
     run(driver.snapshot("t1", max_nodes=10))
     result = run(driver.act("t1", Action(kind="open", app="Notes"), None, observe=True, max_nodes=10))
     assert asked == [PREVIEW, NOTES]
-    assert (result.ok, result.error, result.snapshot, result.settled_ms) == (False, ERR_BLOCKED, None, 40)
-    assert result.detail == "You didn't allow Harbor to use Notes."
+    # The action ran, so its own result stands; only the refused window is held back,
+    # and the next reading is refused (second audit, S4).
+    assert (result.ok, result.error, result.snapshot, result.settled_ms) == (True, "", None, 40)
+    driver._inner.snaps.append(snap("Notes", NOTES))      # the loop reads the window again
+    with pytest.raises(ScreenError) as raised:
+        run(driver.snapshot("t1", max_nodes=10))
+    assert raised.value.code == ERR_BLOCKED and raised.value.detail == "You didn't allow Harbor to use Notes."
+    assert asked == [PREVIEW, NOTES]                     # not asked twice
 
 
 def test_end_passes_through():
@@ -692,7 +698,7 @@ def test_finding_4_a_never_list_app_raises_no_first_use_card_and_stores_nothing(
     driver = host.FirstUseDriver(Inner(snap(), after=snap("Terminal", TERMINAL)), ask=ask)
     run(driver.snapshot("t1", max_nodes=10))
     result = run(driver.act("t1", Action(kind="key", combo="cmd+tab"), None, observe=True, max_nodes=10))
-    assert (result.ok, result.error, result.snapshot) == (False, ERR_BLOCKED, None)
+    assert (result.ok, result.error, result.snapshot) == (True, "", None)       # it ran; no window
     assert asked == [PREVIEW]                                    # only the ordinary app was asked about
     assert grants.all_grants() == {} and settings.apps() == []
     # even an "always allow" grant someone stored for it is ignored
@@ -834,13 +840,13 @@ def test_finding_3_the_language_is_read_once_from_the_global_preferences(monkeyp
     prefs = tmp_path / "Library" / "Preferences"
     prefs.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(tools, "_LANGUAGE", [])
+    monkeypatch.setattr(tools, "_LANGUAGE", {})
     assert tools.mac_language() == "" and tools.english_mac() is False      # unreadable: refuse
     (prefs / ".GlobalPreferences.plist").write_bytes(plistlib.dumps({"AppleLanguages": ["de-DE", "en-US"]}))
     assert tools.mac_language() == "de-DE" and tools.english_mac() is False
     (prefs / ".GlobalPreferences.plist").write_bytes(plistlib.dumps({"AppleLanguages": ["en-US"]}))
     assert tools.mac_language() == "de-DE"                                  # kept from the first read
-    monkeypatch.setattr(tools, "_LANGUAGE", [])
+    monkeypatch.setattr(tools, "_LANGUAGE", {})
     (prefs / ".GlobalPreferences.plist").write_bytes(plistlib.dumps({"AppleLocale": "en_GB"}))
     assert tools.english_mac() is True
 
@@ -851,3 +857,62 @@ def test_finding_7_the_result_marks_the_helpers_question_and_carries_no_address(
     assert str(result) == "Needs an answer: [asked by app control, not by the user] Which one do you mean?"
     assert classify_tool_outcome("use_app", result).status == "needs_input"
     assert "evil" not in str(result) and "evil" not in str(getattr(result, "question", ""))
+
+
+# -- second audit (each failed on ed055969) -----------------------------------------------------
+
+def _s4_world(**effect):
+    return {"app": "Notes", "bundle_id": NOTES, "window": "Notes",
+            "nodes": [{"id": 1, "role": "button", "label": "Open in Preview", "can_press": True},
+                      {"id": 2, "role": "button", "label": "New Note", "can_press": True}],
+            "effects": {"press 1": {"app": effect.get("app", "Preview"), "bundle_id": effect.get("bundle", PREVIEW),
+                                    "window": "Doc", "add": [{"id": 9, "role": "text", "value": "SECRET-TEXT"}]}}}
+
+
+@pytest.mark.parametrize("model_path", [False, True])
+def test_s4_a_step_that_ran_is_recorded_as_ok_when_its_new_window_is_refused(audited, model_path):
+    from service.screen.loop import run_task
+    from service.screen.testing import FakeDriver, RecordingGate, ScriptedCompleter
+    ask, asked = asker(True, False)                       # Notes yes, Preview no
+    fake = FakeDriver(_s4_world())
+    complete = ScriptedCompleter(["press 1", "press 2\ndone"])
+    request = "tidy this up" if model_path else "click Open in Preview"
+    outcome = run(run_task(request, driver=host.FirstUseDriver(fake, ask=ask), complete=complete,
+                           gate=RecordingGate([]), limits=LIMITS_SMALL, task_id="t1"))
+    assert fake.acts == [Action(kind="press", id=1)]
+    assert [s.outcome for s in outcome.steps] == ["ok"]           # the press happened
+    assert outcome.status == "failed" and outcome.error == ERR_BLOCKED
+    assert asked == [NOTES, PREVIEW]
+    assert len(complete.calls) == (1 if model_path else 0)
+    assert "SECRET-TEXT" not in repr(complete.calls) + outcome.summary
+
+
+def test_s4_a_never_list_window_after_a_step_is_refused_on_the_next_read():
+    from service.screen.loop import run_task
+    from service.screen.testing import FakeDriver, RecordingGate, ScriptedCompleter
+    ask, asked = asker(True)
+    fake = FakeDriver(_s4_world(app="Terminal", bundle=TERMINAL))
+    complete = ScriptedCompleter(["press 1", "press 2\ndone"])
+    outcome = run(run_task("tidy this up", driver=host.FirstUseDriver(fake, ask=ask), complete=complete,
+                           gate=RecordingGate([]), limits=LIMITS_SMALL, task_id="t1"))
+    assert [s.outcome for s in outcome.steps] == ["ok"] and outcome.status == "failed"
+    assert asked == [NOTES] and len(complete.calls) == 1
+    assert "SECRET-TEXT" not in repr(complete.calls) + outcome.summary
+
+
+def test_language_is_read_again_after_a_minute(monkeypatch, tmp_path):
+    import plistlib
+    from pathlib import Path
+    prefs = tmp_path / "Library" / "Preferences"
+    prefs.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(tools, "_LANGUAGE", {})
+    now = [1000.0]
+    monkeypatch.setattr(tools, "_clock", lambda: now[0])
+    (prefs / ".GlobalPreferences.plist").write_bytes(plistlib.dumps({"AppleLanguages": ["de-DE"]}))
+    assert tools.mac_language() == "de-DE"
+    (prefs / ".GlobalPreferences.plist").write_bytes(plistlib.dumps({"AppleLanguages": ["en-GB"]}))
+    now[0] += 59
+    assert tools.mac_language() == "de-DE"                         # within the minute: kept
+    now[0] += 2
+    assert tools.mac_language() == "en-GB" and tools.english_mac() is True
