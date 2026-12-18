@@ -97,14 +97,21 @@ CONFIRM_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This replaces or resets what is there now.",
      ("overwrite", "replace", "format", "reset", "restore")),
     ("This spends money or places an order.",
-     ("buy", "purchase", "pay", "checkout", "check out", "order", "subscribe", "unsubscribe",
-      "transfer")),
+     ("buy", "purchase", "pay", "checkout", "check out", "place order", "order now",
+      "complete order", "submit order", "confirm order", "subscribe", "unsubscribe", "transfer")),
     ("This installs or removes software.", ("install", "uninstall")),
     ("This signs, agrees or gives a permission.",
      ("sign", "accept", "agree", "confirm", "allow", "grant", "authorize", "authorise")),
     ("This shares something with other people.", ("share", "invite")),
     ("This quits the app or ends your session.", ("log out", "sign out", "log off", "quit")),
 )
+
+# A label that is one of these words and nothing else ("Order" on a shop page). Inside a
+# longer label they are everyday words ("Order by Date", "Sort Order").
+CONFIRM_ALONE: dict[str, str] = {"order": "This spends money or places an order."}
+# Pressing one of these opens a list or switches a view; the choice made there is judged
+# when it is pressed. So a pop-up called "Format" or a tab called "Trash" needs no card.
+OPENS_ONLY_ROLES = frozenset({"popup", "menubutton", "tab"})
 
 QUIT_COMBOS = frozenset({"cmd+q", "cmd+shift+q", "cmd+alt+shift+q", "cmd+ctrl+q",
                          "cmd+alt+escape", "cmd+alt+shift+escape", "cmd+ctrl+power"})
@@ -151,6 +158,8 @@ def has_phrase(text: str, phrase: str) -> bool:
 def confirm_reason(label: str) -> str | None:
     """The reason when `label` holds a confirm word, else None."""
     norm = normalise_words(label)
+    if norm.strip() in CONFIRM_ALONE:
+        return CONFIRM_ALONE[norm.strip()]
     for reason, words in CONFIRM_WORDS:
         if any(f" {w} " in norm for w in words):
             return reason
@@ -223,7 +232,7 @@ def _press_verdict(node: Node, snap: Snapshot, *, how: str = "") -> Verdict:
     name = node_name(node) or node.role
     if node.secure:
         return _never("Harbor never touches password fields.", f'Press "{name}" in {_app(snap)}')
-    reason = confirm_reason(node.label or node.placeholder)
+    reason = None if node.role in OPENS_ONLY_ROLES else confirm_reason(node.label or node.placeholder)
     if reason:
         title = f'Press {how} on "{name}" in {_app(snap)}' if how else f'Press "{name}" in {_app(snap)}'
         return Verdict("confirm", reason=reason, title=title)
@@ -306,12 +315,15 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
         if combo == "cmd+shift+d" and is_mail_app(snapshot):
             return Verdict("confirm", reason="This sends the message.", title=title)
         text_focused = is_text_node(focused)
+        # An app that does not say what is focused may well have the cursor in its
+        # message box, so "nothing focused" is treated as text where Return sends.
+        maybe_text = text_focused or focused is None
         if key in ("return", "enter") and mods <= {"cmd"}:
             if mods:
-                if text_focused and (is_chat_app(snapshot) or is_mail_app(snapshot)):
+                if maybe_text and (is_chat_app(snapshot) or is_mail_app(snapshot)):
                     return Verdict("confirm", reason="This sends the message.", title=title)
                 return Verdict("allow")
-            if text_focused and is_chat_app(snapshot):
+            if maybe_text and is_chat_app(snapshot):
                 return Verdict("confirm", reason="Return sends the message here.", title=title)
             if text_focused and is_browser(snapshot):
                 words = normalise_words(f"{focused.role} {focused.label} {focused.placeholder}")

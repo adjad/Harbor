@@ -358,3 +358,35 @@ def test_word_lists_are_data():
         assert w in words
     assert all(w == w.lower() for w in words)
     assert len(set(words)) == len(words)
+
+
+# --- opening a list is not the choice; a missing focus is not "no text field" ---
+
+
+def test_a_popup_or_tab_with_a_risky_name_needs_no_card():
+    snap = make_snapshot("Preview", [make_node(1, "popup", "Format", can_press=True),
+                                     make_node(2, "tab", "Trash", can_press=True),
+                                     make_node(3, "menubutton", "Share", can_press=True),
+                                     button(4, "Format…")], title="Export")
+    for node_id in (1, 2, 3):
+        assert risk.judge(Action("press", id=node_id), snap, request="x", read_untrusted=True).risk == "allow"
+    assert risk.judge(Action("press", id=4), snap, request="x", read_untrusted=True).risk == "confirm"
+
+
+def test_order_alone_asks_but_order_by_date_does_not():
+    assert risk.confirm_reason("Order")
+    assert risk.confirm_reason("Place Order")
+    assert risk.confirm_reason("Order now")
+    assert risk.confirm_reason("Order by Date") is None
+    assert risk.confirm_reason("Sort Order") is None
+
+
+def test_return_in_a_chat_app_asks_when_the_app_reports_no_focus():
+    snap = make_snapshot("Slack", [field(1, "Message Ravi", value="On my way")])
+    assert snap.focus_id is None
+    assert risk.judge(Action("key", combo="return"), snap, request="x", read_untrusted=True).risk == "confirm"
+    assert risk.judge(Action("key", combo="cmd+return"), snap, request="x", read_untrusted=True).risk == "confirm"
+    # A focused button that sends nothing is still just a press.
+    focused = make_snapshot("Slack", [field(1, "Message Ravi"), make_node(2, "button", "Emoji", can_press=True,
+                                                                         focused=True)], focus_id=2)
+    assert risk.judge(Action("key", combo="return"), focused, request="x", read_untrusted=True).risk == "allow"

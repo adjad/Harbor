@@ -1200,6 +1200,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_screen_settings.py",
     # Instant commands: what is recognised, what is not, and that each still goes through policy.
     "tests/test_instant_commands.py",
+    # Screenbench: every scripted window is solvable and its checks can fail.
+    "tests/test_screenbench.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
