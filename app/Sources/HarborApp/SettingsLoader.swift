@@ -1428,6 +1428,8 @@ final class SettingsLoader: ObservableObject {
             // Brief's hour rows and Text me.
             if let hours = await self.client.userHours(), self.lastUserHours == nil { self.lastUserHours = hours }
             await NotchSettingsTextMe.warmUp()
+            // Privacy's Use apps for me: also puts the native switch in step with the service.
+            await NotchSettingsAppControl.warmUp()
         }
     }
     private var warmedUp = false
