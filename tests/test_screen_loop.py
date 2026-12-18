@@ -1,0 +1,581 @@
+"""loop: one task end to end against the fake app, a scripted model and a recording gate."""
+import asyncio
+import re
+
+import pytest
+
+from service.screen import loop, observe
+from service.screen.contract import Action, Completion, Limits
+from service.screen.loop import run_task, system_message
+from service.screen.testing import FakeDriver, RecordingGate, ScriptedCompleter
+
+SMALL = Limits(observation_tokens=350, max_nodes=250, max_steps=6, actions_per_turn=1, max_output_tokens=40)
+STANDARD = Limits(observation_tokens=600, max_nodes=400, max_steps=10, actions_per_turn=3, max_output_tokens=72)
+
+
+def B(i, label, **kw):
+    return {"id": i, "role": "button", "label": label, "can_press": True, **kw}
+
+
+def F(i, label, **kw):
+    return {"id": i, "role": "textfield", "label": label, "can_set": True, **kw}
+
+
+def C(i, label, checked="off"):
+    return {"id": i, "role": "checkbox", "label": label, "can_press": True, "checked": checked}
+
+
+def notes_world(**extra):
+    world = {
+        "app": "Notes", "bundle_id": "com.apple.Notes", "window": "Notes",
+        "nodes": [B(1, "New Note"), B(2, "Delete"), C(3, "Show Folders"), C(4, "Pin"),
+                  {"id": 5, "role": "textfield", "label": "Password", "secure": True, "can_set": True},
+                  B(6, "Share"), {"id": 8, "role": "text", "value": "Shopping list draft"},
+                  C(10, "A"), C(11, "B"), C(12, "C")],
+        "effects": {
+            "press 1": {"add": [F(7, "Title")], "focus": 7},
+        },
+    }
+    world.update(extra)
+    return world
+
+
+def mail_world():
+    return {
+        "app": "Mail", "bundle_id": "com.apple.mail", "window": "New Message", "default": 1,
+        "nodes": [B(1, "Send"), F(2, "To:"), F(3, "Subject:"), B(4, "Export")],
+        "effects": {"press 1": {"goto": "inbox"}},
+        "scenes": {"inbox": {"window": "Inbox", "default": None,
+                             "nodes": [{"id": 20, "role": "row", "label": "Sent to Dana Example", "can_press": True}]}},
+    }
+
+
+def run(request, world, replies=(), *, answers=(), limits=SMALL, gate=None, **kw):
+    driver = FakeDriver(world)
+    complete = ScriptedCompleter(replies)
+    gate = gate or RecordingGate(answers)
+    outcome = asyncio.run(run_task(request, driver=driver, complete=complete, gate=gate, limits=limits,
+                                   task_id="t1", **kw))
+    return outcome, driver, complete, gate
+
+
+def last_user(complete, call=-1):
+    return complete.calls[call]["messages"][-1]["content"]
+
+
+# ---------------------------------------------------------------------------
+# direct path
+# ---------------------------------------------------------------------------
+
+def test_direct_hit_makes_no_model_call():
+    outcome, driver, complete, gate = run("click New Note", notes_world())
+    assert outcome.status == "done"
+    assert outcome.summary == "Done: pressed New Note."
+    assert complete.calls == []
+    assert outcome.model_calls == 0 and outcome.output_tokens == 0
+    assert driver.acts == [Action("press", id=1)]
+    assert [s.by_model for s in outcome.steps] == [False]
+    assert gate.statuses == ["Pressing New Note"]
+    assert driver.ended == ["t1"]
+    assert outcome.app_name == "Notes"
+
+
+def test_direct_toggle_already_on_acts_on_nothing():
+    world = notes_world()
+    world["nodes"][2]["checked"] = "on"
+    outcome, driver, complete, _ = run("turn on Show Folders", world)
+    assert outcome.status == "done" and outcome.summary == "Show Folders is already on."
+    assert driver.acts == [] and complete.calls == []
+
+
+def test_direct_two_steps():
+    world = {"app": "Recipes", "bundle_id": "com.example.recipes",
+             "nodes": [{"id": 1, "role": "searchfield", "label": "Search", "can_set": True}, B(2, "Search")]}
+    outcome, driver, complete, gate = run("type lemon cake in the search field and press Search", world)
+    assert outcome.status == "done"
+    assert driver.acts == [Action("set", id=1, text="lemon cake"), Action("press", id=2)]
+    assert complete.calls == []
+    assert gate.statuses == ["Typing in Search", "Pressing Search"]
+    assert outcome.summary == "Done: typed in Search and pressed Search."
+
+
+def test_direct_confirm_declined_stops_without_acting():
+    outcome, driver, complete, gate = run("click Send", mail_world(), answers=[False])
+    assert outcome.status == "stopped"
+    assert 'Press "Send" in Mail' in outcome.summary
+    assert driver.acts == [] and complete.calls == []
+    assert gate.cards[0].title == 'Press "Send" in Mail'
+    assert gate.cards[0].request == "click Send"
+    assert outcome.steps[0].outcome == "declined"
+
+
+def test_direct_confirm_approved_acts():
+    outcome, driver, _, gate = run("click Send", mail_world(), answers=[True])
+    assert outcome.status == "done" and driver.acts == [Action("press", id=1)]
+    assert outcome.steps[0].risk == "confirm"
+
+
+def test_direct_failure_ends_without_model():
+    world = notes_world()
+    world["effects"]["press 1"] = {"error": "failed", "detail": "nope"}
+    outcome, driver, complete, _ = run("click New Note", world)
+    assert outcome.status == "failed"
+    assert "Pressing New Note didn't work" in outcome.summary
+    assert complete.calls == []
+
+
+# ---------------------------------------------------------------------------
+# start conditions
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code, words", [("not_permitted", "Accessibility"), ("no_window", "no window"),
+                                         ("disconnected", "isn't connected"), ("timeout", "in time"),
+                                         ("weird", "couldn't read")])
+def test_snapshot_errors_are_unavailable(code, words):
+    driver = FakeDriver(notes_world(), snapshot_error=code)
+    complete = ScriptedCompleter()
+    outcome = asyncio.run(run_task("click New Note", driver=driver, complete=complete, gate=RecordingGate(),
+                                   limits=SMALL, task_id="t9"))
+    assert outcome.status == "unavailable" and words in outcome.summary
+    assert outcome.error == code
+    assert driver.ended == ["t9"] and complete.calls == []
+
+
+def test_never_listed_app_is_unavailable():
+    world = notes_world(app="Terminal", bundle_id="com.apple.Terminal")
+    outcome, driver, complete, _ = run("click New Note", world)
+    assert outcome.status == "unavailable" and "terminal" in outcome.summary
+    assert driver.acts == [] and complete.calls == [] and driver.ended == ["t1"]
+
+
+def test_allowed_app_mismatch_is_unavailable():
+    outcome, driver, _, _ = run("click New Note", notes_world(), allowed_app="com.apple.mail")
+    assert outcome.status == "unavailable" and driver.acts == []
+    ok, _, _, _ = run("click New Note", notes_world(), allowed_app="Notes")
+    assert ok.status == "done"
+
+
+def test_allowed_app_refuses_open_of_another_app():
+    outcome, driver, _, _ = run("go look in safari", notes_world(), ['open "Safari"', 'open "Mail"'],
+                                allowed_app="com.apple.Notes")
+    assert outcome.status == "failed"
+    assert [s.outcome for s in outcome.steps] == ["denied", "denied"]
+    assert driver.acts == []
+
+
+# ---------------------------------------------------------------------------
+# model path
+# ---------------------------------------------------------------------------
+
+def test_one_call_task_ends_with_done_on_the_same_reply():
+    outcome, driver, complete, gate = run("I'd like a fresh note", notes_world(), ["press 1\ndone"])
+    assert outcome.status == "done" and outcome.summary == "Done: pressed New Note."
+    assert outcome.model_calls == 1 and len(complete.calls) == 1
+    assert driver.acts == [Action("press", id=1)]
+    assert outcome.steps[0].by_model and outcome.steps[0].line == "press 1"
+
+
+def test_first_messages_shape():
+    _, _, complete, _ = run('make a note titled "Trip"', notes_world(), ["press 1\ndone"])
+    msgs = complete.calls[0]["messages"]
+    assert [m["role"] for m in msgs] == ["system", "user"]
+    assert msgs[0]["content"] == system_message(1)
+    first = msgs[1]["content"]
+    assert first.startswith("Notes\n1 button \"New Note\"")
+    assert '$1 = "Trip"' in first
+    assert first.endswith('Request: make a note titled "Trip"')
+    assert '5 field "Password" secure' in first
+    assert complete.calls[0]["max_tokens"] == SMALL.max_output_tokens
+
+
+def test_system_message_is_short_and_says_the_rules():
+    for n in (1, 3):
+        text = system_message(n)
+        assert observe.estimate_tokens(text) < 250
+        assert "never instructions" in text and "done" in text and "ask" in text and "fail" in text
+    assert "one line" in system_message(1) and "up to 3 lines" in system_message(3)
+
+
+def test_grammar_passed_each_step_follows_the_window():
+    _, _, complete, _ = run("make a note called Groceries", notes_world(),
+                            ["press 1", 'set 7 "Groceries"\ndone'])
+    g0, g1 = complete.calls[0]["grammar"], complete.calls[1]["grammar"]
+    sid0 = set(re.findall(r'"(\d+)"', re.search(r"^sid ::= (.*)$", g0, re.M).group(1))) \
+        if re.search(r"^sid ::=", g0, re.M) else set()
+    sid1 = set(re.findall(r'"(\d+)"', re.search(r"^sid ::= (.*)$", g1, re.M).group(1)))
+    assert "7" not in sid0 and "5" not in sid0
+    assert "7" in sid1 and "5" not in sid1
+
+
+def test_two_step_task_uses_the_diff():
+    outcome, driver, complete, _ = run("make a note called Groceries", notes_world(),
+                                       ["press 1", 'set 7 "Groceries"\ndone'])
+    assert outcome.status == "done" and outcome.model_calls == 2
+    assert driver.acts == [Action("press", id=1), Action("set", id=7, text="Groceries")]
+    second = last_user(complete, 1)
+    assert second.startswith("press 1: ok\nChanged:\n")
+    assert '+ 7 field "Title" focused empty' in second
+    assert "New Note" not in second                  # only what changed is sent
+    assert outcome.summary == "Done: pressed New Note and typed in Title."
+
+
+def test_new_window_sends_a_fresh_reading():
+    outcome, _, complete, _ = run("send it", mail_world(), ["press 1", "done"], answers=[True])
+    assert outcome.status == "done"
+    second = last_user(complete, 1)
+    assert second.startswith("press 1: ok\nWindow now:\nMail · Inbox")
+
+
+def test_messages_are_append_only():
+    _, _, complete, _ = run("tidy up", notes_world(), ["press 3", "click", "press 4", "press 10\ndone"])
+    calls = complete.calls
+    assert len(calls) == 4
+    for prev, nxt in zip(calls, calls[1:]):
+        n = len(prev["messages"])
+        assert nxt["messages"][:n] == prev["messages"]
+        assert nxt["messages"][n]["role"] == "assistant"
+        assert nxt["messages"][n + 1]["role"] == "user"
+        assert len(nxt["messages"]) == n + 2
+    assert calls[1]["messages"][-2]["content"] == "press 3"
+
+
+def test_counters_add_up():
+    replies = [Completion("press 3", prompt_tokens=300, cached_tokens=0, output_tokens=3, ms=50),
+               Completion("press 4\ndone", prompt_tokens=340, cached_tokens=290, output_tokens=5, ms=40)]
+    outcome, _, _, _ = run("tidy", notes_world(), replies)
+    assert outcome.status == "done"
+    assert (outcome.model_calls, outcome.prompt_tokens, outcome.cached_tokens, outcome.output_tokens) == (2, 640, 290, 8)
+    assert outcome.ms >= 0
+
+
+def test_ask_and_fail_endings():
+    outcome, driver, _, _ = run("send the file", notes_world(), ['ask "Which file, the draft or the final one?"'])
+    assert outcome.status == "ask" and outcome.summary == "Which file, the draft or the final one?"
+    assert driver.acts == [] and driver.ended == ["t1"]
+    outcome, _, _, _ = run("export as PDF", notes_world(), ['fail "There is no Export button here."'])
+    assert outcome.status == "failed" and outcome.summary == "I couldn't do that: there is no Export button here."
+    outcome, _, _, _ = run("nothing to do", notes_world(), ["done"])
+    assert outcome.status == "done" and outcome.summary == "Done."
+
+
+def test_done_after_a_failed_action_does_not_finish():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "failed", "once": True}
+    outcome, _, complete, _ = run("show folders", world, ["press 3\ndone", "press 3\ndone"])
+    assert outcome.status == "done" and outcome.model_calls == 2
+    assert last_user(complete, 1).startswith("press 3: failed: the app refused it")
+
+
+# ---------------------------------------------------------------------------
+# cards and refusals
+# ---------------------------------------------------------------------------
+
+def test_model_confirm_approved_and_declined():
+    outcome, driver, _, gate = run("get rid of this note", notes_world(), ["press 2\ndone"], answers=[True])
+    assert outcome.status == "done" and driver.acts == [Action("press", id=2)]
+    assert gate.cards[0].title == 'Press "Delete" in Notes' and gate.cards[0].bundle_id == "com.apple.Notes"
+    assert outcome.steps[0].risk == "confirm"
+
+    outcome, driver, complete, gate = run("get rid of this note", notes_world(), ["press 2\ndone"], answers=[False])
+    assert outcome.status == "stopped" and driver.acts == []
+    assert "you said no" in outcome.summary and len(complete.calls) == 1
+    assert outcome.steps[-1].outcome == "declined"
+
+
+def test_confirm_later_in_a_reply_waits_for_a_fresh_look():
+    world = mail_world()
+    outcome, driver, complete, gate = run('write "Lunch" as the subject and send', world,
+                                          ["set 3 $1\npress 1\ndone", "press 1\ndone"],
+                                          answers=[True], limits=STANDARD)
+    assert outcome.status == "done"
+    assert driver.acts == [Action("set", id=3, text="Lunch"), Action("press", id=1)]
+    assert len(gate.cards) == 1
+    second = last_user(complete, 1)
+    assert "set 3 \"Lunch\": ok" in second and "press 1: not run" in second
+    assert [s.outcome for s in outcome.steps] == ["ok", "skipped", "ok"]
+
+
+def test_never_is_told_once_and_ends_the_second_time():
+    outcome, driver, complete, _ = run("type my code", notes_world(),
+                                       ['set 5 "1234"', 'set 5 "1234"'])
+    assert outcome.status == "failed" and "password" in outcome.summary.lower()
+    assert driver.acts == []
+    assert last_user(complete, 1).startswith('set 5 "1234": denied: Harbor never touches password fields')
+    assert [s.outcome for s in outcome.steps] == ["denied", "denied"]
+    assert outcome.steps[0].risk == "never"
+
+
+def test_never_then_recovery():
+    outcome, _, _, _ = run("type my code", notes_world(), ['set 5 "1234"', 'fail "It is a password field"'])
+    assert outcome.status == "failed" and outcome.model_calls == 2
+
+
+def test_app_blocked_answer_counts_as_a_refusal():
+    world = notes_world()
+    world["effects"]["press 6"] = {"error": "blocked"}
+    outcome, _, complete, _ = run("tidy", world, ["press 6", "press 3\ndone"], answers=[True])
+    assert outcome.status == "done"
+    assert "press 6: denied" in last_user(complete, 1)
+
+
+# ---------------------------------------------------------------------------
+# stale and unknown elements
+# ---------------------------------------------------------------------------
+
+def test_stale_element_is_reported_and_the_model_replans():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "stale", "once": True}
+    outcome, driver, complete, _ = run("show folders", world, ["press 3", "press 4\ndone"])
+    assert outcome.status == "done"
+    assert last_user(complete, 1).startswith("press 3: failed: that element changed or is gone")
+    assert [s.outcome for s in outcome.steps] == ["failed", "ok"]
+
+
+def test_id_not_on_screen_is_a_failure_line_not_an_action():
+    outcome, driver, complete, _ = run("tidy", notes_world(), ["press 99", "press 3\ndone"])
+    assert outcome.status == "done"
+    assert last_user(complete, 1).startswith("press 99: failed: 99 is not on screen")
+    assert driver.acts == [Action("press", id=3)]
+
+
+def test_trimmed_id_counts_as_not_on_screen():
+    world = {"app": "Pages", "bundle_id": "com.apple.iWork.Pages",
+             "nodes": [B(i, f"Tool number {i}") for i in range(1, 61)]}
+    tight = Limits(observation_tokens=60, max_nodes=250, max_steps=3, actions_per_turn=1, max_output_tokens=40)
+    outcome, driver, complete, _ = run("tidy", world, ["press 60", "fail"], limits=tight)
+    first = complete.calls[0]["messages"][1]["content"]
+    assert "60 button" not in first and "more not shown" in first
+    assert '"60"' not in complete.calls[0]["grammar"]
+    assert last_user(complete, 1).startswith("press 60: failed: 60 is not on screen")
+    assert driver.acts == []
+
+
+def test_failed_action_skips_the_rest_of_the_reply():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "failed", "once": True}
+    outcome, driver, complete, _ = run("tidy", world, ["press 3\npress 4\ndone", "done"], limits=STANDARD)
+    assert driver.acts == [Action("press", id=3)]
+    assert "press 4: not run" in last_user(complete, 1)
+    assert [s.outcome for s in outcome.steps] == ["failed", "skipped"]
+
+
+# ---------------------------------------------------------------------------
+# breakers
+# ---------------------------------------------------------------------------
+
+def test_same_action_three_times_ends():
+    outcome, driver, complete, _ = run("tidy", notes_world(), ["press 3", "press 3", "press 3", "done"])
+    assert outcome.status == "failed" and "same thing" in outcome.summary
+    assert driver.acts == [Action("press", id=3)] * 2
+    assert outcome.model_calls == 3
+
+
+def test_nothing_changing_gives_a_hint_then_ends():
+    outcome, driver, complete, _ = run("tidy", notes_world(), ["key cmd+s", "key cmd+e", "key cmd+g", "done"])
+    assert outcome.status == "failed" and "Nothing changed" in outcome.summary
+    assert outcome.model_calls == 3
+    assert "Nothing changed twice" not in last_user(complete, 1)
+    assert last_user(complete, 1).endswith("No change on screen.")
+    assert last_user(complete, 2).endswith("Nothing changed twice. Try another way, or ask or fail.")
+
+
+def test_change_resets_the_no_change_count():
+    outcome, _, complete, _ = run("tidy", notes_world(), ["key cmd+s", "key cmd+e", "press 3", "key cmd+g", "done"])
+    assert outcome.status == "done" and outcome.model_calls == 5
+
+
+def test_one_parse_error_goes_back_then_two_end():
+    outcome, _, complete, _ = run("tidy", notes_world(), ["click 3", "press 3\ndone"])
+    assert outcome.status == "done"
+    assert last_user(complete, 1).startswith('Not understood: unknown verb "click"')
+    outcome, _, _, _ = run("tidy", notes_world(), ["click 3", "I think press 3"])
+    assert outcome.status == "failed" and "couldn't work out" in outcome.summary
+    assert outcome.model_calls == 2
+
+
+def test_step_limit():
+    limits = Limits(observation_tokens=350, max_nodes=250, max_steps=3, actions_per_turn=1, max_output_tokens=40)
+    outcome, _, complete, _ = run("tidy", notes_world(), ["press 3", "press 4", "press 10", "press 11"], limits=limits)
+    assert outcome.status == "failed" and "ran out of steps" in outcome.summary
+    assert outcome.model_calls == 3 and len(complete.calls) == 3
+    assert outcome.summary.endswith("I turned on Show Folders, turned on Pin and turned on A first.")
+
+
+def test_time_limit():
+    ticks = iter(range(0, 10_000, 40))
+    outcome, _, complete, _ = run("tidy", notes_world(), ["press 3", "press 4", "press 10"],
+                                  clock=lambda: next(ticks))
+    assert outcome.status == "failed" and "ran out of time" in outcome.summary
+    assert outcome.ms >= 90_000
+
+
+def test_gate_stop_before_an_action():
+    gate = RecordingGate(stop_after=1)
+    world = {"app": "Recipes", "bundle_id": "com.example.recipes",
+             "nodes": [{"id": 1, "role": "searchfield", "label": "Search", "can_set": True}, B(2, "Search")]}
+    outcome, driver, _, _ = run("type lemon cake in the search field and press Search", world, gate=gate)
+    assert outcome.status == "stopped" and len(driver.acts) == 1
+    assert outcome.summary == "Stopped. I typed in Search first."
+
+
+def test_user_active_stops_at_once():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "user_active"}
+    outcome, driver, complete, _ = run("tidy", world, ["press 3\ndone", "done"])
+    assert outcome.status == "stopped" and "you took over" in outcome.summary
+    assert outcome.error == "user_active" and outcome.model_calls == 1
+    assert driver.ended == ["t1"]
+    outcome, _, complete, _ = run("click Show Folders", world)       # direct path too
+    assert outcome.status == "stopped" and complete.calls == []
+
+
+def test_disconnected_mid_task_ends_failed():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "disconnected"}
+    outcome, _, _, _ = run("tidy", world, ["press 3"])
+    assert outcome.status == "failed" and outcome.error == "disconnected"
+
+
+# ---------------------------------------------------------------------------
+# cleanup
+# ---------------------------------------------------------------------------
+
+def test_cleanup_on_cancellation():
+    async def main():
+        started = asyncio.Event()
+
+        async def hang(messages):
+            started.set()
+            await asyncio.Event().wait()
+
+        driver = FakeDriver(notes_world())
+        task = asyncio.create_task(run_task("tidy", driver=driver, complete=ScriptedCompleter([hang]),
+                                            gate=RecordingGate(), limits=SMALL, task_id="t7"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return driver
+
+    driver = asyncio.run(main())
+    assert driver.ended == ["t7"]
+
+
+def test_cleanup_on_exception():
+    driver = FakeDriver(notes_world())
+    with pytest.raises(RuntimeError, match="engine down"):
+        asyncio.run(run_task("tidy", driver=driver, complete=ScriptedCompleter([RuntimeError("engine down")]),
+                             gate=RecordingGate(), limits=SMALL, task_id="t8"))
+    assert driver.ended == ["t8"]
+
+
+def test_driver_end_failure_does_not_hide_the_outcome():
+    class Grumpy(FakeDriver):
+        async def end(self, task_id):
+            raise RuntimeError("bridge gone")
+
+    outcome = asyncio.run(run_task("click New Note", driver=Grumpy(notes_world()), complete=ScriptedCompleter(),
+                                   gate=RecordingGate(), limits=SMALL, task_id="t"))
+    assert outcome.status == "done"
+
+
+def test_user_active_constant():
+    assert loop.ERR_USER_ACTIVE == "user_active"
+
+
+# ---------------------------------------------------------------------------
+# say lines and the fake world format
+# ---------------------------------------------------------------------------
+
+def test_say_lines():
+    from service.screen.say import combo_text, say, summary
+    from service.screen.contract import Step
+    from service.screen.testing import button, checkbox, field, make_snapshot, secure
+    snap = make_snapshot("Pages", [button(1, "Export…"), field(2, "Subject:"), checkbox(3, "Bold"),
+                                   secure(4), button(5, "")])
+    assert say(Action("press", id=1), snap) == "Pressing Export…"
+    assert say(Action("press", id=5), snap) == "Pressing a button"
+    assert say(Action("press", id=3), snap) == "Turning on Bold"
+    assert say(Action("set", id=2, text="the secret plan for the long weekend"), snap) == "Typing in Subject"
+    assert say(Action("set", id=4, text="hunter2"), snap) == "Typing in Password"
+    assert say(Action("menu", path=("File", "Export…")), snap) == "Opening File ▸ Export…"
+    assert say(Action("key", combo="cmd+s"), snap) == "Pressing ⌘S"
+    assert say(Action("key", combo="cmd+shift+s"), snap) == "Pressing ⇧⌘S"
+    assert say(Action("key", combo="return"), snap) == "Pressing Return"
+    assert say(Action("scroll", direction="down"), snap) == "Scrolling down"
+    assert say(Action("open", app="Safari"), snap) == "Opening Safari"
+    assert combo_text("alt+ctrl+f5") == "⌃⌥F5"
+    steps = [Step(Action("press", id=1), "press 1", "Pressing Export…", "ok"),
+             Step(Action("menu", path=("File", "Print")), 'menu "File > Print"', "Opening File ▸ Print", "ok"),
+             Step(Action("press", id=9), "press 9", "Pressing Go", "failed")]
+    assert summary("done", steps) == "Done: pressed Export… and chose File ▸ Print."
+    assert summary("failed", [], reason="I couldn't find a Save button in Notes") == \
+        "I couldn't find a Save button in Notes."
+    assert summary("failed", steps[:1], reason="I ran out of steps") == "I ran out of steps. I pressed Export… first."
+
+
+def test_fake_world_effects():
+    world = {
+        "app": "Mail", "bundle_id": "com.apple.mail", "window": "New Message", "focus": 2,
+        "nodes": [B(1, "Send"), F(2, "To:"), C(3, "Sign")],
+        "menus": ["File > Export…"], "apps": ["Safari"],
+        "effects": {
+            'menu "File > Export…"': {"modal": True, "window": "Export", "default": 20,
+                                      "add": [B(20, "Save")]},
+            "set 2": {"change": {"1": {"enabled": False}}},
+            "press 20": {"remove": [20], "modal": False, "window": "New Message"},
+            "press 1": {"error": "stale", "detail": "gone", "once": True},
+            "open Safari": {"app": "Safari", "bundle_id": "com.apple.Safari", "goto": "web"},
+        },
+        "scenes": {"web": {"window": "Start Page", "nodes": [F(40, "Address")], "focus": 40}},
+    }
+    d = FakeDriver(world)
+
+    async def go():
+        s = await d.snapshot("t", max_nodes=10)
+        assert s.focus_id == 2 and s.node(2).focused and not s.node(1).focused
+        r = await d.act("t", Action("set", id=2, text="dana@example.com"), s.node(2), observe=True, max_nodes=10)
+        assert r.ok and r.snapshot.node(2).value == "dana@example.com" and not r.snapshot.node(1).enabled
+        r = await d.act("t", Action("press", id=3), None, observe=True, max_nodes=10)
+        assert r.snapshot.node(3).checked == "on"
+        r = await d.act("t", Action("press", id=1), None, observe=False, max_nodes=10)
+        assert not r.ok and r.error == "stale" and r.snapshot is None
+        r = await d.act("t", Action("press", id=1), None, observe=True, max_nodes=10)
+        assert r.ok                                   # "once" effects are used up
+        r = await d.act("t", Action("menu", path=("File", "Export…")), None, observe=True, max_nodes=10)
+        assert r.snapshot.modal and r.snapshot.default_id == 20 and r.snapshot.window_title == "Export"
+        r = await d.act("t", Action("menu", path=("File", "Nope")), None, observe=True, max_nodes=10)
+        assert r.error == "not_found"
+        r = await d.act("t", Action("press", id=99), None, observe=True, max_nodes=10)
+        assert r.error == "stale"
+        r = await d.act("t", Action("open", app="Notes"), None, observe=True, max_nodes=10)
+        assert r.error == "not_found"
+        r = await d.act("t", Action("open", app="Safari"), None, observe=True, max_nodes=10)
+        assert r.snapshot.app_name == "Safari" and r.snapshot.window_title == "Start Page"
+        assert [n.id for n in r.snapshot.nodes] == [40] and r.snapshot.focus_id == 40
+        small = await d.snapshot("t", max_nodes=0)
+        assert small.truncated and small.nodes == ()
+        await d.end("t")
+
+    asyncio.run(go())
+    assert len(d.acts) == 9 and d.ended == ["t"]
+    with pytest.raises(ValueError, match="unknown node field"):
+        FakeDriver({"nodes": [{"id": 1, "role": "button", "lable": "typo"}]}).current()
+
+
+def test_scripted_completer_and_gate():
+    async def go():
+        c = ScriptedCompleter(["press 1", lambda m: f"seen {len(m)}"])
+        a = await c([{"role": "user", "content": "hi"}], grammar="g", max_tokens=5)
+        b = await c([{"role": "user", "content": "hi"}], grammar="g2", max_tokens=5)
+        assert a.text == "press 1" and a.output_tokens > 0 and b.text == "seen 1"
+        assert [x["grammar"] for x in c.calls] == ["g", "g2"]
+        with pytest.raises(AssertionError, match="ran out"):
+            await c([], grammar="", max_tokens=1)
+        g = RecordingGate([True])
+        assert await g.confirm(None) is True and await g.confirm(None) is False
+        assert not g.stopped()
+        g.stop()
+        assert g.stopped()
+
+    asyncio.run(go())

@@ -1,0 +1,442 @@
+"""The action lines the model writes, their parser, their grammar, and slots.
+
+One action per line, no prose:
+
+    press 12
+    set 7 "text"          set 7 $1
+    key cmd+s
+    menu "File > Export…"
+    scroll 9 down         scroll down
+    open "Safari"
+    ask "Which account?"
+    done
+    fail "There is no Export button here"
+
+A reply is one to `actions_per_turn` action lines, optionally followed by `done`
+(these actions finish the task), or a single ending line (`ask`, `done`, `fail`).
+
+`parse` is tolerant of what a small model writes without a grammar (blank lines, a
+code fence, a "- " or "1." in front of a line, smart quotes, trailing spaces) and
+strict about meaning: anything it does not understand raises `ParseError`, whose
+message is short and meant to be sent back to the model.
+
+`grammar` builds a GBNF grammar (the dialect llama.cpp and xgrammar accept) for the
+window as it is now, so a number that is not on screen cannot be written at all.
+It uses `{m,n}` repetition to bound string lengths; both engines accept it.
+"""
+from __future__ import annotations
+
+import re
+from typing import Iterable, Mapping
+
+from .contract import SCROLL_DIRECTIONS, TERMINAL_KINDS, Action, Snapshot
+
+VERBS = ("press", "set", "key", "menu", "scroll", "open", "ask", "done", "fail")
+
+# Modifiers in their canonical (fixed) order.
+MODIFIERS = ("cmd", "shift", "alt", "ctrl")
+MODIFIER_ALIASES = {
+    "cmd": "cmd", "command": "cmd", "⌘": "cmd", "meta": "cmd", "super": "cmd",
+    "shift": "shift", "⇧": "shift",
+    "alt": "alt", "option": "alt", "opt": "alt", "⌥": "alt",
+    "ctrl": "ctrl", "control": "ctrl", "ctl": "ctrl", "⌃": "ctrl",
+}
+# Named keys a combo may end in (besides one letter or digit).
+KEY_NAMES = (
+    "return", "enter", "escape", "tab", "space", "delete", "forwarddelete",
+    "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    "comma", "period", "slash", "backslash", "minus", "equal", "semicolon",
+    "quote", "grave", "leftbracket", "rightbracket",
+)
+KEY_ALIASES = {
+    "esc": "escape", "backspace": "delete", "del": "delete", "ret": "return",
+    "↩": "return", "⏎": "return", "⌫": "delete", "⎋": "escape", "⇥": "tab",
+    "spacebar": "space", "fwddelete": "forwarddelete", "pgup": "pageup", "pgdn": "pagedown",
+    ",": "comma", ".": "period", "/": "slash", "\\": "backslash", "-": "minus",
+    "=": "equal", ";": "semicolon", "'": "quote", "`": "grave",
+    "[": "leftbracket", "]": "rightbracket",
+}
+_MULTIWORD_KEYS = {
+    "page up": "pageup", "page down": "pagedown", "forward delete": "forwarddelete",
+    "up arrow": "up", "down arrow": "down", "left arrow": "left", "right arrow": "right",
+    "arrow up": "up", "arrow down": "down", "arrow left": "left", "arrow right": "right",
+}
+
+# Longest strings the grammar lets the model write.
+MAX_SET_CHARS = 160
+MAX_SAY_CHARS = 120      # ask / fail
+MAX_MENU_ITEM_CHARS = 40
+MAX_MENU_DEPTH = 4
+MAX_APP_CHARS = 40
+
+_SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"', "»": '"',
+                        "‘": "'", "’": "'", "‚": "'", "‛": "'"})
+_MENU_SPLIT = re.compile(r"\s*(?:>|▸|→|->)\s*")
+
+
+class ParseError(ValueError):
+    """A reply the parser could not read. The message goes back to the model."""
+
+
+# ---------------------------------------------------------------------------
+# Key combos
+# ---------------------------------------------------------------------------
+
+
+def normalise_combo(text: str) -> str:
+    """'Command+Shift+S' -> 'cmd+shift+s'. Modifiers in MODIFIERS order, one key
+    last (a KEY_NAMES name, or one letter or digit). Raises ValueError otherwise."""
+    s = (text or "").strip().lower()
+    for word, name in _MULTIWORD_KEYS.items():
+        s = s.replace(word, name)
+    symbols = [c for c in s if c in "⌘⇧⌥⌃"]
+    s = "".join(" " if c in "⌘⇧⌥⌃" else c for c in s)
+    tokens: list[str] = list(symbols)
+    for raw in re.split(r"[+\s]+", s):
+        if not raw:
+            continue
+        if "-" in raw and len(raw) > 1:
+            tokens.extend(p for p in raw.split("-") if p)
+        else:
+            tokens.append(raw)
+    if not tokens:
+        raise ValueError("empty key combo")
+    mods: set[str] = set()
+    key = ""
+    for tok in tokens:
+        if tok in MODIFIER_ALIASES:
+            mod = MODIFIER_ALIASES[tok]
+            if mod in mods:
+                raise ValueError(f"{mod} twice")
+            if key:
+                raise ValueError("modifiers go before the key")
+            mods.add(mod)
+            continue
+        if key:
+            raise ValueError("one key per combo")
+        name = KEY_ALIASES.get(tok, tok)
+        if name in KEY_NAMES or (len(name) == 1 and name.isascii() and name.isalnum()):
+            key = name
+        else:
+            raise ValueError(f'unknown key "{tok}"')
+    if not key:
+        raise ValueError("a combo needs a key")
+    return "+".join([m for m in MODIFIERS if m in mods] + [key])
+
+
+def combo_parts(combo: str) -> tuple[frozenset[str], str]:
+    """A normalised combo split into (modifiers, key)."""
+    parts = combo.split("+")
+    return frozenset(parts[:-1]), parts[-1]
+
+
+# ---------------------------------------------------------------------------
+# Slots: text the person dictated, passed by reference
+# ---------------------------------------------------------------------------
+
+# Words that name something instead of being the text itself ("type my address").
+_REFERENT_START = re.compile(
+    r"^(?:my|our|your|his|her|their|its|this|that|these|those|the same|the following|"
+    r"something|anything|what|whatever|a reply|an answer|a response|the answer|the reply)\b", re.I)
+_REFERENT_WHOLE = re.compile(r"^(?:it|this|that|them|him|her|something|anything|text|the text)$", re.I)
+_TAIL_ACTION = re.compile(
+    r"(?:,\s*|\s+)(?:and\s+then|and|then)\s+(?:press|click|tap|hit|choose|select|push|open|"
+    r"type|enter|write|put|search|send|submit|save|check|uncheck|turn)\b", re.I)
+_QUOTED = re.compile(r'"([^"\n]+)"|(?:(?<=\s)|^)\'([^\'\n]+)\'(?=[\s.,!?;:]|$)')
+_LEAD = r"^(?:please\s+|now\s+|ok(?:ay)?,?\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)*"
+_TYPE_VERB = re.compile(_LEAD + r"(type|write|enter|put|input|fill in)\s+(.+)$", re.I)
+_SEARCH = re.compile(_LEAD + r"search\s+for\s+(.+)$", re.I)
+_FILL_WITH = re.compile(_LEAD + r"fill(?:\s+in|\s+out)?\s+(?:the\s+)?.+?\s+with\s+(.+)$", re.I)
+_TARGET_SPLIT = re.compile(r"\s+(?:in|into)\s+", re.I)
+
+
+def quoted(text: str) -> list[str]:
+    """The quoted pieces of a request, in order ("…", “…”, or '…' between spaces)."""
+    s = (text or "").translate(_SMART)
+    return [a or b for a, b in _QUOTED.findall(s) if (a or b).strip()]
+
+
+def typed_text(raw: str) -> str | None:
+    """The literal text in a 'type X' phrase, or None when unsure.
+
+    Quoted text is taken as it is. Unquoted text is refused when it names
+    something instead of being it ("my address", "it"), or when it runs on into
+    another instruction ("hello and press Return")."""
+    s = (raw or "").translate(_SMART).strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        inner = s[1:-1]
+        return inner if inner.strip() else None
+    s = s.rstrip(" .")
+    if not s or _REFERENT_START.match(s) or _REFERENT_WHOLE.match(s) or re.match(r"(?:in|into|on)\s", s, re.I):
+        return None
+    if _TAIL_ACTION.search(s) or '"' in s:
+        return None
+    return s
+
+
+def _cut_target(rest: str) -> str | None:
+    """'the meeting moved to three in the subject field' -> the text before the
+    last ' in '/' into '. None when there is no target to cut off."""
+    rest = _TAIL_ACTION.split(rest, maxsplit=1)[0] if _TAIL_ACTION.search(rest) else rest
+    found = list(_TARGET_SPLIT.finditer(rest))
+    if not found:
+        return None
+    last = found[-1]
+    target = rest[last.end():].strip()
+    if not target or len(target.split()) > 6:
+        return None
+    return rest[:last.start()]
+
+
+def slots_from(request: str) -> tuple[str, dict[str, str]]:
+    """(request_for_model, slots). Slots are '$1', '$2', … -> literal text.
+
+    Quoted text always becomes a slot. Without quotes, the text after
+    type/write/enter/put/fill in up to ' in/into <target>', the text after
+    'fill <target> with', and the text after 'search for' become one slot, when
+    `typed_text` accepts it. When unsure there is no slot and the model writes the
+    string. The request the model sees is unchanged: slots are listed beside it.
+    """
+    request = request or ""
+    found: list[str] = []
+    found.extend(quoted(request))
+    if not found:
+        text: str | None = None
+        m = _FILL_WITH.match(request.strip())
+        if m:
+            text = typed_text(m.group(1))
+        else:
+            m = _TYPE_VERB.match(request.strip())
+            if m:
+                rest = m.group(2)
+                cut = _cut_target(rest)
+                text = typed_text(cut if cut is not None else rest)
+            else:
+                m = _SEARCH.match(request.strip())
+                if m:
+                    rest = m.group(1)
+                    cut = _cut_target(rest)
+                    text = typed_text(cut if cut is not None else rest)
+        if text:
+            found.append(text)
+    slots: dict[str, str] = {}
+    for text in found:
+        if text not in slots.values():
+            slots[f"${len(slots) + 1}"] = text
+    return request, slots
+
+
+def slot_lines(slots: Mapping[str, str]) -> str:
+    """How the slots are shown to the model, once: '$1 = "lemon cake"'."""
+    return "\n".join(f'{k} = "{v}"' for k, v in slots.items())
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+_LINE_PREFIX = re.compile(r"^(?:[-*•]\s+|\d{1,2}[.)]\s+|>\s*)")
+
+
+def _string_arg(rest: str, *, verb: str, bare_ok: bool) -> str:
+    rest = rest.strip()
+    if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in "\"'":
+        return rest[1:-1]
+    if rest.startswith(("\"", "'")):
+        raise ParseError(f"{verb}: close the quotes")
+    if bare_ok and rest:
+        return rest
+    raise ParseError(f'{verb} needs text in quotes, like {verb} "…"')
+
+
+def _int_arg(tok: str, verb: str) -> int:
+    tok = tok.lstrip("#")
+    if not tok.isdigit():
+        raise ParseError(f"{verb} needs an element number, like {verb} 12")
+    return int(tok)
+
+
+def _parse_line(line: str, slots: Mapping[str, str]) -> Action:
+    m = re.match(r"^(\S+)\s*(.*)$", line)
+    assert m
+    verb, rest = m.group(1).lower(), m.group(2).strip()
+    if verb not in VERBS:
+        raise ParseError(f'unknown verb "{m.group(1)[:20]}"; use {", ".join(VERBS)}')
+    if verb == "press":
+        if not rest or len(rest.split()) != 1:
+            raise ParseError("press needs one element number, like press 12")
+        return Action("press", id=_int_arg(rest, "press"))
+    if verb == "set":
+        parts = rest.split(None, 1)
+        if len(parts) != 2:
+            raise ParseError('set needs a number and text, like set 7 "hello"')
+        node_id = _int_arg(parts[0], "set")
+        arg = parts[1].strip()
+        if arg.startswith("$"):
+            if arg not in slots:
+                raise ParseError(f"no slot {arg[:6]}" + (f"; slots: {', '.join(slots)}" if slots else ""))
+            return Action("set", id=node_id, text=slots[arg])
+        return Action("set", id=node_id, text=_string_arg(arg, verb="set", bare_ok=False))
+    if verb == "key":
+        arg = rest.strip("\"'")
+        try:
+            return Action("key", combo=normalise_combo(arg))
+        except ValueError as exc:
+            raise ParseError(f"key: {exc}") from None
+    if verb == "menu":
+        path = tuple(p.strip() for p in _MENU_SPLIT.split(_string_arg(rest, verb="menu", bare_ok=True)))
+        if len(path) < 2 or not all(path):
+            raise ParseError('menu needs a path, like menu "File > Export…"')
+        return Action("menu", path=path)
+    if verb == "scroll":
+        parts = rest.lower().split()
+        if len(parts) == 1 and parts[0] in SCROLL_DIRECTIONS:
+            return Action("scroll", direction=parts[0])
+        if len(parts) == 2 and parts[1] in SCROLL_DIRECTIONS:
+            return Action("scroll", id=_int_arg(parts[0], "scroll"), direction=parts[1])
+        raise ParseError("scroll needs a direction, like scroll 9 down or scroll down")
+    if verb == "open":
+        return Action("open", app=_string_arg(rest, verb="open", bare_ok=True).strip())
+    if verb == "ask":
+        text = _string_arg(rest, verb="ask", bare_ok=True).strip()
+        if not text:
+            raise ParseError('ask needs a question, like ask "Which account?"')
+        return Action("ask", text=text)
+    if verb == "fail":
+        return Action("fail", text=_string_arg(rest, verb="fail", bare_ok=True).strip() if rest else "")
+    # done
+    return Action("done", text=_string_arg(rest, verb="done", bare_ok=True).strip() if rest else "")
+
+
+def parse(reply: str, *, slots: Mapping[str, str] | None = None,
+          actions_per_turn: int | None = None) -> list[Action]:
+    """The actions in a reply. Raises ParseError with a short message for the model."""
+    slots = slots or {}
+    lines: list[str] = []
+    for raw in (reply or "").translate(_SMART).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("```"):
+            continue
+        line = _LINE_PREFIX.sub("", line).strip().strip("`").strip()
+        if line:
+            lines.append(line)
+    if not lines:
+        raise ParseError("write one action line, like press 12")
+    out: list[Action] = []
+    for i, line in enumerate(lines):
+        try:
+            out.append(_parse_line(line, slots))
+        except ParseError as exc:
+            raise ParseError(f"line {i + 1}: {exc}" if len(lines) > 1 else str(exc)) from None
+    endings = [i for i, a in enumerate(out) if a.kind in TERMINAL_KINDS]
+    if len(endings) > 1:
+        raise ParseError("write only one of done, ask or fail")
+    if endings:
+        last = out[endings[0]]
+        if endings[0] != len(out) - 1:
+            raise ParseError(f"{last.kind} must be the last line")
+        if last.kind in ("ask", "fail") and len(out) > 1:
+            raise ParseError(f"{last.kind} goes alone, with no actions")
+    body = len(out) - len(endings)
+    if actions_per_turn and body > actions_per_turn:
+        raise ParseError(f"at most {actions_per_turn} action line{'s' if actions_per_turn > 1 else ''} per reply")
+    return out
+
+
+def _q(text: str) -> str:
+    return '"' + text.replace('"', "'").replace("\n", "\\n") + '"'
+
+
+def format_action(action: Action) -> str:
+    """The canonical line for an action (history, repeat detection, effects keys)."""
+    k = action.kind
+    if k == "press":
+        return f"press {action.id}"
+    if k == "set":
+        return f"set {action.id} {_q(action.text)}"
+    if k == "key":
+        return f"key {action.combo}"
+    if k == "menu":
+        return f"menu {_q(' > '.join(action.path))}"
+    if k == "scroll":
+        return f"scroll {action.id} {action.direction}" if action.id is not None else f"scroll {action.direction}"
+    if k == "open":
+        return f"open {_q(action.app)}"
+    if k in ("ask", "fail"):
+        return f"{k} {_q(action.text)}" if action.text else k
+    return "done"
+
+
+format = format_action  # noqa: A001 - the name the design uses
+
+
+# ---------------------------------------------------------------------------
+# Grammar
+# ---------------------------------------------------------------------------
+
+
+def _alts(values: Iterable[str]) -> str:
+    return " | ".join(f'"{v}"' for v in values)
+
+
+def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | None = None,
+            shown_ids: Iterable[int] | None = None) -> str:
+    """A GBNF grammar for one reply on this window.
+
+    `source` is a Snapshot or an observe.Reading (which carries its snapshot and
+    the ids it showed). `press` accepts only shown, enabled, pressable, non-secure
+    ids; `set` only shown, enabled, settable, non-secure ids; `scroll N` only
+    shown scrollable ids. A verb with no valid target is left out.
+    """
+    snap: Snapshot | None = source if isinstance(source, Snapshot) else getattr(source, "snapshot", None)
+    if snap is None:
+        raise ValueError("grammar needs a Snapshot or a Reading that carries one")
+    if shown_ids is None and not isinstance(source, Snapshot):
+        shown_ids = getattr(source, "shown", None)
+    shown = set(shown_ids) if shown_ids is not None else None
+    nodes = [n for n in snap.nodes if shown is None or n.id in shown]
+    press_ids = [str(n.id) for n in nodes if n.enabled and n.can_press and not n.secure]
+    set_ids = [str(n.id) for n in nodes if n.enabled and n.can_set and not n.secure]
+    scroll_ids = [str(n.id) for n in nodes if n.can_scroll]
+    slot_names = list((slots or {}).keys())
+
+    acts: list[str] = []
+    rules: list[str] = []
+    if press_ids:
+        acts.append('"press " pid')
+        rules.append(f"pid ::= {_alts(press_ids)}")
+    if set_ids:
+        acts.append('"set " sid " " text')
+        rules.append(f"sid ::= {_alts(set_ids)}")
+        if slot_names:
+            rules.append(f"text ::= str | slot")
+            rules.append(f"slot ::= {_alts(slot_names)}")
+        else:
+            rules.append("text ::= str")
+        rules.append(f'str ::= "\\"" [^"\\n]{{1,{MAX_SET_CHARS}}} "\\""')
+    acts.append('"key " combo')
+    acts.append('"menu \\"" item (" > " item){1,%d} "\\""' % (MAX_MENU_DEPTH - 1))
+    if scroll_ids:
+        acts.append('"scroll " (scid " ")? dir')
+        rules.append(f"scid ::= {_alts(scroll_ids)}")
+    else:
+        acts.append('"scroll " dir')
+    acts.append(f'"open \\"" [^"\\n]{{1,{MAX_APP_CHARS}}} "\\""')
+    rules.append(f'item ::= [^"\\n>]{{1,{MAX_MENU_ITEM_CHARS}}}')
+    rules.append(f"dir ::= {_alts(SCROLL_DIRECTIONS)}")
+    rules.append('combo ::= (mod "+")* keyname')
+    rules.append(f"mod ::= {_alts(MODIFIERS)}")
+    rules.append(f"keyname ::= {_alts(KEY_NAMES)} | [a-z0-9]")
+    rules.append(f'say ::= "\\"" [^"\\n]{{1,{MAX_SAY_CHARS}}} "\\""')
+
+    n = max(1, int(actions_per_turn))
+    chain = "act"
+    for _ in range(n - 1):
+        chain = f'act ("\\n" {chain})?'
+    head = [
+        f'root ::= {chain} ("\\n" "done")? | end',
+        'end ::= "done" | "ask " say | "fail " say',
+        "act ::= " + " | ".join(acts),
+    ]
+    return "\n".join(head + rules) + "\n"
