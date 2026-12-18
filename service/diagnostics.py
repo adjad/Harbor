@@ -151,7 +151,7 @@ class Trace:
                 "native_outcome": {"succeeded", "failed", "unknown"},
                 "component": {"agent", "today", "daily_brief", "source_sync", "native"},
                 "route_role": {"fast", "agent", "general", "coding", "reasoning"},
-                "route_source": {"rules", "fallback", "default", "semantic", "model"},
+                "route_source": {"rules", "fallback", "default", "semantic", "model", "instant"},
             }.items():
                 value = fields.get(key)
                 if isinstance(value, str) and value in choices:

@@ -2401,6 +2401,10 @@ async def run_agent(
     # for when a rule is allowed to set this, and the execution block below for
     # what it shares with the model-driven path.
     direct_calls: list[tuple[str, dict]] | None = None,
+    # An instant command (service/router/instant.py): code chose the one direct
+    # call above and words the reply from its result, (result, status) -> text.
+    # The turn ends after that call with no model call, whatever its tier.
+    instant_reply: Callable[[str, str], str] | None = None,
     required_tool_groups: tuple[frozenset[str], ...] = (),
     forbidden_tools: frozenset[str] = frozenset(),
     forget_choices: list[dict] | None = None,
@@ -4495,6 +4499,17 @@ async def run_agent(
                 and not (_direct_outcome.status == "no_match" and _reads_only)
                 and frozenset({_name}) in required_tool_groups):
             break
+
+    if instant_reply is not None and direct_calls and not test_mode:
+        # An instant command ends here, with its own words and no model call. A
+        # refusal, a dismissed card or a failure reaches instant_reply as such
+        # (its status), and the reply then says what the tool said.
+        last = next((outcome for name, outcome in reversed(tool_outcomes)
+                     if name == direct_calls[-1][0]), None)
+        response = instant_reply(str(last.text) if last else "", last.status if last else "")
+        await emit({"type": "text", "text": response})
+        await emit({"type": "done"})
+        return response
 
     # A deterministic source workflow must never continue to its outbound
     # effect with a missing or partial source. This used to let one successful
