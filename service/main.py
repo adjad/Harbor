@@ -4000,7 +4000,7 @@ async def agent(body: dict[str, Any]):
                             emit if final else instant.quiet(emit), approver,
                             tools=[tool_name], direct_calls=[(tool_name, tool_args)],
                             instant_reply=reply, include_identity_context=False,
-                            include_memory_context=False, model_led_discovery=False, debug=debug)
+                            include_memory_context=False, debug=debug)
                     said = await instant.run(found, instant_dispatch, emit)
                     persist_user_turn()
                     store.add_turn(sid, "assistant", captured["text"] or said,
