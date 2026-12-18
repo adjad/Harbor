@@ -32,8 +32,8 @@ final class ScreenTaskState {
     var lastEvent = Date()
     /// Actions performed so far: the first is never refused for the person's input.
     var actions = 0
-    /// The app whose AXManualAccessibility this task switched on, to switch off at the end.
-    var manualAccessibilityPID: pid_t?
+    /// The apps whose AXManualAccessibility this task switched on, to switch off at the end.
+    var manualAccessibilityPIDs: Set<pid_t> = []
     /// Apps already prepared (Chromium/Electron) in this task.
     var prepared: Set<pid_t> = []
 
@@ -283,18 +283,19 @@ enum ScreenTree {
         let read = AXUIElementCopyAttributeValue(axApp, name, &before)
         if read == .success, ScreenAX.bool(before) == true { return }
         guard AXUIElementSetAttributeValue(axApp, name, kCFBooleanTrue) == .success else { return }
-        if state.manualAccessibilityPID == nil { state.manualAccessibilityPID = front.pid }
+        state.manualAccessibilityPIDs.insert(front.pid)
         Thread.sleep(forTimeInterval: 0.3)
     }
 
-    /// Switches AXManualAccessibility back off for the app this task switched it on for.
+    /// Switches AXManualAccessibility back off for the apps this task switched it on for.
     static func restore(_ state: ScreenTaskState) {
-        guard let pid = state.manualAccessibilityPID else { return }
-        state.manualAccessibilityPID = nil
-        guard NSRunningApplication(processIdentifier: pid) != nil else { return }
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
-        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+        let pids = state.manualAccessibilityPIDs
+        state.manualAccessibilityPIDs = []
+        for pid in pids where NSRunningApplication(processIdentifier: pid) != nil {
+            let axApp = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(axApp, ScreenLogic.messagingTimeout)
+            AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+        }
     }
 
     // MARK: Reading

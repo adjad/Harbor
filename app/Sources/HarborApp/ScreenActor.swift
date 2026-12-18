@@ -312,8 +312,8 @@ enum ScreenActor {
                 var length = 0
                 var chars = [UniChar](repeating: 0, count: 4)
                 let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
-                                            UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
-                                            &dead, chars.count, &length, &chars)
+                                            UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                            &dead, 4, &length, &chars)
                 guard status == noErr, length == 1 else { continue }
                 let text = String(utf16CodeUnits: chars, count: length).lowercased()
                 guard let character = text.first, character.isLetter || character.isNumber || character.isPunctuation
