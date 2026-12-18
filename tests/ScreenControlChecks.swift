@@ -1,0 +1,233 @@
+// Contract for app control's pure rules (app/Sources/HarborApp/ScreenLogic.swift
+// and the never list in ScreenFloor.swift): role words, labels, fingerprints,
+// element numbers, the wire shape, key combinations, menu titles, the never
+// list, the "person took over" timing, settling and frame conversion.
+// Pure logic: never touches Accessibility, posts no events, launches nothing.
+import CoreGraphics
+import Foundation
+
+@main
+struct ScreenControlChecks {
+    static func main() {
+        var count = 0
+        func check(_ condition: Bool, _ message: String) {
+            count += 1
+            if !condition { fputs("FAIL: \(message)\n", stderr); exit(1) }
+        }
+        typealias L = ScreenLogic
+
+        // Role words: only contract.py's ROLES, subroles decide.
+        let contractRoles = ["button", "link", "textfield", "textarea", "searchfield", "combobox", "checkbox",
+                             "radio", "switch", "popup", "menubutton", "tab", "slider", "stepper", "row", "cell",
+                             "text", "heading", "image", "list", "table", "outline", "group", "toolbar", "menu",
+                             "menuitem", "scrollarea", "webarea", "dialog", "sheet", "window", "element"]
+        check(L.roleWords == Set(contractRoles), "role words are exactly contract.py's ROLES")
+        check(L.roleWord(role: "AXButton", subrole: "") == "button", "button")
+        check(L.roleWord(role: "AXButton", subrole: "AXToggle") == "checkbox", "a toggle button is a checkbox")
+        check(L.roleWord(role: "AXCheckBox", subrole: "AXSwitch") == "switch", "a switch")
+        check(L.roleWord(role: "AXCheckBox", subrole: "") == "checkbox", "checkbox")
+        check(L.roleWord(role: "AXTextField", subrole: "AXSearchField") == "searchfield", "search field")
+        check(L.roleWord(role: "AXTextField", subrole: "AXSecureTextField") == "textfield", "secure field is a textfield")
+        check(L.isSecure(role: "AXTextField", subrole: "AXSecureTextField"), "secure subrole is secure")
+        check(!L.isSecure(role: "AXTextField", subrole: "AXSearchField"), "search field is not secure")
+        check(L.roleWord(role: "AXRadioButton", subrole: "AXTabButton") == "tab", "a tab button is a tab")
+        check(L.roleWord(role: "AXRadioButton", subrole: "") == "radio", "radio")
+        check(L.roleWord(role: "AXPopUpButton", subrole: "") == "popup", "popup")
+        check(L.roleWord(role: "AXMenuButton", subrole: "") == "menubutton", "menu button")
+        check(L.roleWord(role: "AXIncrementor", subrole: "") == "stepper", "stepper")
+        check(L.roleWord(role: "AXStaticText", subrole: "") == "text", "text")
+        check(L.roleWord(role: "AXWindow", subrole: "AXDialog") == "dialog", "dialog window")
+        check(L.roleWord(role: "AXWindow", subrole: "AXStandardWindow") == "window", "window")
+        check(L.roleWord(role: "AXSheet", subrole: "") == "sheet", "sheet")
+        check(L.roleWord(role: "AXSomethingNew", subrole: "") == "element", "unknown role is element")
+        for skipped in ["AXScrollBar", "AXGrowArea", "AXSplitter", "AXRuler", "AXMenuBar"] {
+            check(L.roleWord(role: skipped, subrole: "") == nil, "\(skipped) is skipped")
+        }
+        for role in ["AXButton", "AXLink", "AXTextArea", "AXComboBox", "AXSlider", "AXRow", "AXCell", "AXHeading",
+                     "AXImage", "AXList", "AXTable", "AXOutline", "AXGroup", "AXToolbar", "AXMenu", "AXMenuItem",
+                     "AXScrollArea", "AXWebArea"] {
+            check(L.roleWords.contains(L.roleWord(role: role, subrole: "") ?? "-"), "\(role) maps to a contract word")
+        }
+
+        // What is emitted.
+        check(L.emits(role: "button", label: "", value: ""), "controls always")
+        check(!L.emits(role: "group", label: "", value: ""), "unlabelled container walked through")
+        check(L.emits(role: "group", label: "Sidebar", value: ""), "labelled container emitted")
+        check(!L.emits(role: "text", label: "", value: ""), "empty text skipped")
+        check(L.emits(role: "text", label: "Hello", value: ""), "text with content")
+        check(!L.emits(role: "image", label: "", value: ""), "unlabelled image skipped")
+        check(L.emits(role: "cell", label: "", value: "42"), "cell with content")
+
+        // Labels: title, description, title element, help; private-use glyphs out; clipped.
+        check(L.chooseLabel(title: "Send", description: "x", titleElement: nil, help: nil) == "Send", "title first")
+        check(L.chooseLabel(title: "", description: "Close", titleElement: nil, help: "h") == "Close", "then description")
+        check(L.chooseLabel(title: nil, description: "", titleElement: "Name:", help: "h") == "Name:", "then title element")
+        check(L.chooseLabel(title: nil, description: nil, titleElement: nil, help: "Helps") == "Helps", "then help")
+        check(L.chooseLabel(title: "\u{F8FF}\u{E001}", description: "Share", titleElement: nil, help: nil) == "Share",
+              "a title of icon glyphs only counts as empty")
+        check(L.clean("  Save\u{E000}  as\n PDF ", limit: 120) == "Save as PDF", "glyphs and whitespace cleaned")
+        let long = L.chooseLabel(title: String(repeating: "a", count: 300), description: nil, titleElement: nil, help: nil)
+        check(long.count == 120 && long.hasSuffix("…"), "label clipped to 120")
+        check(L.clean("a\u{202E}b", limit: 10) == "ab", "display-changing characters removed")
+        check(L.checked(from: NSNumber(value: 1)) == "on" && L.checked(from: NSNumber(value: 0)) == "off"
+              && L.checked(from: NSNumber(value: 2)) == "mixed" && L.checked(from: nil) == nil, "checked states")
+        check(L.valueText(NSNumber(value: 5.0)) == "5" && L.valueText(NSNumber(value: 0.5)) == "0.5", "numbers")
+        check(L.valueText(String(repeating: "b", count: 400)).count == 160, "value clipped to 160")
+
+        // Fingerprint: 10 hex characters, stable, from role, label and ancestors only.
+        let fp = L.fingerprint(role: "button", label: "Send", ancestors: ["toolbar"])
+        check(fp.count == 10 && fp.allSatisfy { $0.isHexDigit }, "10 hex characters")
+        check(fp == L.fingerprint(role: "button", label: "Send", ancestors: ["toolbar"]), "stable")
+        check(fp != L.fingerprint(role: "button", label: "Delete", ancestors: ["toolbar"]), "label matters")
+        check(fp != L.fingerprint(role: "link", label: "Send", ancestors: ["toolbar"]), "role matters")
+        check(fp != L.fingerprint(role: "button", label: "Send", ancestors: ["sheet", "toolbar"]), "ancestors matter")
+        check(L.fnv1a64("") == 0xcbf2_9ce4_8422_2325, "FNV-1a offset basis")
+        check(L.fnv1a64("a") == 0xaf63_dc4c_8601_ec8c, "FNV-1a of \"a\"")
+
+        // Element numbers: from 1, first sight, kept, never reused.
+        var ids = L.IDRegistry<String>()
+        check(ids.id(for: "send") == 1 && ids.id(for: "cancel") == 2 && ids.id(for: "send") == 1, "kept per element")
+        check(ids.id(for: "new") == 3 && ids.known("cancel") == 2 && ids.known("gone") == nil, "next number, lookups")
+
+        // Wire: false and empty keys left out except id, role and enabled; never a secure value.
+        var node = L.Node(id: 4, role: "textfield")
+        node.secure = true
+        node.value = "hunter2"
+        node.enabled = false
+        let wire = node.wire()
+        check(wire["id"] as? Int == 4 && wire["role"] as? String == "textfield" && wire["enabled"] as? Bool == false,
+              "id, role, enabled always")
+        check(wire["value"] == nil && wire["secure"] as? Bool == true, "secure value never sent")
+        check(wire["label"] == nil && wire["focused"] == nil && wire["parent"] == nil && wire["more"] == nil,
+              "empty keys left out")
+        var button = L.Node(id: 1, role: "button")
+        button.parent = 7; button.depth = 2; button.label = "Send"; button.canPress = true; button.more = 3; button.fp = fp
+        let b = button.wire()
+        check(b["parent"] as? Int == 7 && b["depth"] as? Int == 2 && b["can_press"] as? Bool == true
+              && b["more"] as? Int == 3 && b["fp"] as? String == fp && b["label"] as? String == "Send", "keys present")
+        let snap = L.snapshotWire(appName: "Mail", bundleID: "com.apple.mail", title: "New Message", modal: false,
+                                  defaultID: 1, cancelID: nil, focusID: 4, nodes: [button, node], truncated: false,
+                                  elapsedMS: 84)
+        check(snap["ok"] as? Bool == true && (snap["app"] as? [String: Any])?["bundle_id"] as? String == "com.apple.mail",
+              "snapshot app")
+        let window = snap["window"] as? [String: Any]
+        check(window?["default"] as? Int == 1 && window?["cancel"] is NSNull && window?["modal"] as? Bool == false,
+              "snapshot window")
+        check(snap["focus"] as? Int == 4 && (snap["nodes"] as? [[String: Any]])?.count == 2, "snapshot focus, nodes")
+        check(JSONSerialization.isValidJSONObject(snap), "snapshot is JSON")
+        let failure = L.failure(L.errBlocked, "No.")
+        check(failure["ok"] as? Bool == false && failure["error"] as? String == "blocked", "error shape")
+        check(L.clampNodes(10) == 50 && L.clampNodes(5000) == 800 && L.clampNodes(300) == 300 && L.clampNodes(nil) == 250,
+              "max_nodes clamped")
+
+        // Key combinations.
+        let save = L.parseCombo("cmd+s")
+        check(save?.command == true && save?.keyCode == 0x01 && save?.character == "s" && save?.shift == false, "cmd+s")
+        let shifted = L.parseCombo("Shift+Command+Z")
+        check(shifted?.command == true && shifted?.shift == true && shifted?.keyCode == 0x06, "any order, any case")
+        check(L.parseCombo("ctrl-alt-delete")?.control == true && L.parseCombo("ctrl-alt-delete")?.option == true
+              && L.parseCombo("ctrl-alt-delete")?.keyCode == 0x33, "dashes and delete")
+        check(L.parseCombo("option+⌘+left")?.keyCode == 0x7B, "aliases and arrows")
+        check(L.parseCombo("return")?.keyCode == 0x24 && L.parseCombo("enter")?.keyCode == 0x24, "return, enter")
+        check(L.parseCombo("escape")?.keyCode == 0x35 && L.parseCombo("esc")?.keyCode == 0x35, "escape")
+        check(L.parseCombo("tab")?.keyCode == 0x30 && L.parseCombo("space")?.keyCode == 0x31, "tab, space")
+        check(L.parseCombo("backspace")?.keyCode == 0x33, "backspace")
+        check(L.parseCombo("page down")?.keyCode == 0x79 && L.parseCombo("pageup")?.keyCode == 0x74, "page keys")
+        check(L.parseCombo("home")?.keyCode == 0x73 && L.parseCombo("end")?.keyCode == 0x77, "home, end")
+        check(L.parseCombo("f1")?.keyCode == 0x7A && L.parseCombo("F12")?.keyCode == 0x6F && L.parseCombo("f5")?.keyCode == 0x60,
+              "function keys")
+        check(L.parseCombo("cmd+1")?.keyCode == 0x12, "digits")
+        check(L.parseCombo("cmd+return")?.character == nil, "named keys carry no character")
+        check(L.parseCombo("cmd s")?.command == true, "spaces separate")
+        check(L.parseCombo("") == nil && L.parseCombo("cmd+") == nil && L.parseCombo("hyper+s") == nil
+              && L.parseCombo("cmd+s+t") == nil && L.parseCombo("f13") == nil && L.parseCombo("cmd+é") == nil,
+              "malformed combinations refused")
+
+        // Menu titles.
+        check(L.menuKey("Export…") == "export" && L.menuKey("Export...") == "export", "ellipses ignored")
+        check(L.menuKey("  Résumé ") == "resume", "diacritics and case folded")
+        check(L.menuMatch("export as pdf", in: ["Export", "Export as PDF…", "Print…"]) == 1, "matched")
+        check(L.menuMatch("Save", in: ["Save As…"]) == nil && L.menuMatch("", in: ["File"]) == nil, "no partial match")
+        let missing = L.menuMissingDetail("Exprot", titles: ["New", "Open…", "Save"])
+        check(missing.contains("Exprot") && missing.contains("Open…") && missing.count <= 280, "not found lists titles")
+
+        // The never list.
+        check(L.floorReason(bundleID: "com.1password.1password", appName: "1Password") != nil, "1Password")
+        check(L.floorReason(bundleID: "com.AgileBits.onepassword7", appName: "") != nil, "bundle ids folded")
+        check(L.floorReason(bundleID: "", appName: "Bitwarden") != nil, "by name")
+        check(L.floorReason(bundleID: "com.apple.Passwords", appName: "Passwords") != nil, "Apple Passwords")
+        check(L.floorReason(bundleID: "com.apple.keychainaccess", appName: "Keychain Access") != nil, "Keychain Access")
+        check(L.floorReason(bundleID: "org.keepassxc.keepassxc", appName: "KeePassXC") != nil, "KeePassXC")
+        check(L.floorReason(bundleID: "com.apple.SecurityAgent", appName: "SecurityAgent") != nil, "SecurityAgent")
+        check(L.floorReason(bundleID: "com.apple.coreservices.uiagent", appName: "CoreServicesUIAgent") != nil, "CSUIAgent")
+        check(L.floorReason(bundleID: "com.apple.UserNotificationCenter", appName: "") != nil, "UserNotificationCenter")
+        check(L.floorReason(bundleID: "com.apple.Terminal", appName: "Terminal") != nil, "Terminal")
+        check(L.floorReason(bundleID: "com.googlecode.iterm2", appName: "iTerm2") != nil, "iTerm2")
+        check(L.floorReason(bundleID: "dev.warp.Warp-Stable", appName: "Warp") != nil, "Warp")
+        check(L.floorReason(bundleID: "com.mitchellh.ghostty", appName: "Ghostty") != nil, "Ghostty")
+        check(L.floorReason(bundleID: "", appName: "kitty") != nil && L.floorReason(bundleID: "", appName: "Alacritty") != nil,
+              "terminals by name")
+        check(L.floorReason(bundleID: "com.example.harbor", appName: "Harbor", harborBundleID: "com.example.Harbor") != nil,
+              "Harbor itself")
+        check(L.floorReason(bundleID: "com.apple.mail", appName: "Mail") == nil, "Mail is fine")
+        check(L.floorReason(bundleID: "com.apple.Safari", appName: "Safari") == nil, "Safari is fine")
+        check(L.floorReason(bundleID: "com.apple.systempreferences", appName: "System Settings") == nil,
+              "System Settings decided by its titles")
+        check(L.isSystemSettings(bundleID: "com.apple.systempreferences", appName: "")
+              && L.isSystemSettings(bundleID: "", appName: "System Settings"), "System Settings recognised")
+        check(L.settingsReason(titles: ["Privacy & Security"]) != nil, "privacy pane")
+        check(L.settingsReason(titles: ["Wi‑Fi", "Touch ID & Password"]) != nil, "sidebar row counts")
+        check(L.settingsReason(titles: ["Users & Groups"]) != nil && L.settingsReason(titles: ["Login Items & Extensions"]) != nil,
+              "users and login items")
+        check(L.settingsReason(titles: ["Lock Screen"]) != nil && L.settingsReason(titles: ["Accessibility"]) != nil,
+              "lock screen, accessibility")
+        check(L.settingsReason(titles: ["Displays"]) == nil && L.settingsReason(titles: ["Wallpaper", "Sound"]) == nil,
+              "ordinary panes allowed")
+        check(L.settingsReason(titles: []) != nil && L.settingsReason(titles: ["", "  "]) != nil, "unreadable titles refused")
+        check(L.needsManualAccessibility(bundleID: "com.google.Chrome", frameworks: []), "Chrome")
+        check(L.needsManualAccessibility(bundleID: "com.tinyspeck.slackmacgap", frameworks: ["Electron Framework.framework"]),
+              "Electron")
+        check(!L.needsManualAccessibility(bundleID: "com.apple.Safari", frameworks: ["Sparkle.framework"]), "Safari")
+        check(L.appMatches("safari", name: "Safari", bundleID: "com.apple.Safari")
+              && L.appMatches("com.apple.safari", name: "Safari", bundleID: "com.apple.Safari")
+              && L.appMatches("Safari.app", name: "Safari", bundleID: "") && !L.appMatches("Saf", name: "Safari", bundleID: ""),
+              "app names")
+
+        // The person takes over.
+        check(!L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: nil, firstAction: true),
+              "never on a task's first action")
+        check(L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: nil, firstAction: false), "recent input")
+        check(!L.userTookOver(secondsSinceInput: 0.5, now: 100, lastPostedAt: nil, firstAction: false), "older input")
+        check(!L.userTookOver(secondsSinceInput: 0.1, now: 100, lastPostedAt: 99.85, firstAction: false),
+              "input within 0.25 s after Harbor's own event is Harbor's")
+        check(L.userTookOver(secondsSinceInput: 0.05, now: 100, lastPostedAt: 99.5, firstAction: false),
+              "input well after Harbor's event is the person's")
+
+        // Settling.
+        check(!L.settled(elapsed: 0.05, sinceChange: 0.05), "floor of 80 ms")
+        check(L.settled(elapsed: 0.2, sinceChange: 0.19), "quiet for 180 ms")
+        check(!L.settled(elapsed: 1.0, sinceChange: 0.1), "still changing")
+        check(L.settled(elapsed: 2.0, sinceChange: 0.0), "2 s at most")
+
+        // Frames: AX (top-left, y down) to AppKit (bottom-left, y up), every display.
+        check(L.appKitRect(fromAX: CGRect(x: 100, y: 50, width: 200, height: 30), primaryHeight: 1000)
+              == CGRect(x: 100, y: 920, width: 200, height: 30), "primary display")
+        check(L.appKitRect(fromAX: CGRect(x: -1500, y: -400, width: 100, height: 100), primaryHeight: 1000)
+              == CGRect(x: -1500, y: 1300, width: 100, height: 100), "a display above and left of the primary")
+        check(L.appKitRect(fromAX: CGRect(x: 1800, y: 1100, width: 50, height: 20), primaryHeight: 1117)
+              == CGRect(x: 1800, y: -3, width: 50, height: 20), "a display below the primary")
+        let round = L.axRect(fromAppKit: L.appKitRect(fromAX: CGRect(x: 3, y: 4, width: 5, height: 6), primaryHeight: 900),
+                             primaryHeight: 900)
+        check(round == CGRect(x: 3, y: 4, width: 5, height: 6), "round trip")
+        let clip = CGRect(x: 0, y: 0, width: 800, height: 600)
+        check(L.visibility(of: CGRect(x: 10, y: 10, width: 20, height: 20), in: clip) == .on, "on screen")
+        check(L.visibility(of: CGRect(x: 10, y: 900, width: 20, height: 20), in: clip) == .off, "scrolled away")
+        check(L.visibility(of: nil, in: clip) == .unknown && L.visibility(of: .zero, in: clip) == .unknown, "unknown")
+        check(L.wheelDeltas(direction: "down", amount: 1, size: CGSize(width: 400, height: 500))?.dy == -425, "wheel down")
+        check(L.wheelDeltas(direction: "left", amount: 2, size: CGSize(width: 400, height: 500))?.dx == 680, "wheel left")
+        check(L.wheelDeltas(direction: "sideways", amount: 1, size: .zero) == nil, "bad direction")
+        check(L.pageAction("up") == "AXScrollUpByPage", "page actions")
+
+        print("ScreenControlChecks: \(count) checks passed")
+    }
+}

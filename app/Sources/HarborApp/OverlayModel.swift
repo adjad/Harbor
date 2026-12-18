@@ -3234,6 +3234,9 @@ final class OverlayModel: ObservableObject {
             guard BuildFeatures.whatsApp else { break }
             WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"),
                                 name: ev.str("name"))
+        case "screen_snapshot": ScreenBridge.receive(ev.type, ev.payload)
+        case "screen_act": ScreenBridge.receive(ev.type, ev.payload)
+        case "screen_end": ScreenBridge.receive(ev.type, ev.payload)
         case "scheduled_send_result":
             // A send the user approved earlier just fired on its own. They
             // weren't necessarily watching, so this is a notification rather
