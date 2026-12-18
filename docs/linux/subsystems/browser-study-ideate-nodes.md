@@ -350,8 +350,10 @@ bwrap --die-with-parent --new-session --unshare-all --cap-drop ALL \
   file descriptor holding a compiled classic BPF program. The tmpfs home hides everything the
   profile does not bind back.
 - AppArmor on Ubuntu decides per executable, and Ubuntu 24.04 and later need a profile for Form A.
-  The `.deb` installs that profile; the per-user archive cannot (it has no root), so there Form B
-  is used. The process that creates the user namespace is `bwrap`, not `harbor-jail`, so a profile
+  The plan was for the `.deb` to install that profile; the per-user archive cannot (it has no root),
+  so there Form B is used. **As built:** no package carries an AppArmor profile yet
+  (`SHIP_APPARMOR_PROFILE = False` in `linux/packaging/build_packages.py`), so where the system's own
+  profile does not let bubblewrap start, Form B is used from every package. The process that creates the user namespace is `bwrap`, not `harbor-jail`, so a profile
   for the `harbor-jail` path does not help when `harbor-jail` runs `/usr/bin/bwrap`. Either the
   package ships its own copy of `bwrap` under `/usr/libexec/harbor/` with a profile for that path
   that grants `userns`, or `harbor-jail` creates the namespaces itself. Not yet proven (see below).
@@ -370,8 +372,9 @@ bwrap --die-with-parent --new-session --unshare-all --cap-drop ALL \
   not allow, which is what keeps a tool off the session bus, the keyring socket and Harbor's own
   sockets. It is a fallback, not an equal.
 - Refuse otherwise. `refusal()` returns a non-empty string for `missing`, `userns-blocked` and
-  `broken` on Linux, with the fix for this distro (install `bubblewrap`; the Ubuntu AppArmor profile
-  from the `.deb`).
+  `broken` on Linux, with the fix for this distro (install `bubblewrap`). **As built:** the refusal
+  says to install the bubblewrap package (`NOT_HERE` in `service/linux/sandbox.py`); there is no
+  AppArmor profile from the `.deb` to point to.
 - Path lists: add `~/.local/share/keyrings`, `~/.config/gcloud`, `~/.ssh`, `~/.gnupg`, `/etc`,
   `/proc`, `/sys`, `/boot`, `/root`, `/run` to `_NEVER_READ` and `scopes._REFUSED_ROOTS`.
 - Kill and limits: below.
@@ -492,10 +495,12 @@ manual checks.
   service runs on the bundled interpreter (DESIGN.md sections 3 and 9). Ubuntu introduced the
   AppArmor restriction on unprivileged user namespaces in 23.10 as opt-in and turned it on by
   default in 24.04
-  (`kernel.apparmor_restrict_unprivileged_userns`). The `.deb` ships an AppArmor profile for the
-  executable that creates the namespace (see Process sandbox) and installs it in `postinst`; the
-  per-user archive cannot install it and uses Form B.
-  Without it bubblewrap fails with EPERM. Setting `kernel.apparmor_restrict_unprivileged_userns=0`
+  (`kernel.apparmor_restrict_unprivileged_userns`). The plan was for the `.deb` to ship an AppArmor
+  profile for the executable that creates the namespace (see Process sandbox) and install it in
+  `postinst`; the per-user archive cannot install it and uses Form B. **As built:** no package
+  carries the profile yet (`SHIP_APPARMOR_PROFILE = False`). On Ubuntu 26.04 the system's own
+  profile let bubblewrap start on real hardware; where it does not, Form B is used.
+  Without a profile bubblewrap fails with EPERM. Setting `kernel.apparmor_restrict_unprivileged_userns=0`
   is the weak workaround and Harbor does not do it. The default Firefox and Chromium are snaps:
   the extension works over the WebSocket; native messaging is not relied on.
 - Fedora, RHEL, Alma, Rocky, openSUSE: same package names under the distro's names. RHEL-family
