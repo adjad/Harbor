@@ -28,6 +28,7 @@ import httpx
 from service.research.web import (WebError, _SSRF_MESSAGE_PREFIXES,
                                   fetch_page as research_fetch_page,
                                   render_search_results, search_web, short_text_fetch)
+from service import region
 from service.tools.registry import DisplayOnlyToolResult, PublicSearchToolResult, register
 from service.tools.untrusted import WEB_PAGE, fence, neutralize
 
@@ -1377,7 +1378,7 @@ async def get_stock_price(symbols: list[str], period: str = "") -> str:
 # MEASURED FAILURES (2026-08-18 22:36 log), all from hand-built wttr.in URLs:
 #
 #   1. NO LOCATION -> INVENTED ONE. "can you check the weather for tomorrow"
-#      became `wttr.in/Los_Angeles`. The user is in California. Nothing
+#      became `wttr.in/Los_Angeles`. Nothing
 #      in the prompt said Los Angeles; the model simply supplied a plausible
 #      city and reported the result as fact.
 #   2. AMBIGUOUS CITY -> WRONG CONTINENT. Told "in dublin ca", it fetched
@@ -1528,8 +1529,8 @@ def _weather_forecast_rows(raw: object) -> list[dict]:
     "need their state ('Paris,TX' — plain 'Paris' is Paris, France). "
     "If you do not know where the user is, ASK them; never guess a city, and "
     "never answer a weather question from memory. The result names the area it "
-    "resolved to. California lookups verify the provider's city, state and "
-    "country before returning numbers; ambiguous city names require clarification. "
+    "resolved to, checked against the place asked for; ambiguous city names "
+    "require clarification. "
     "Add `include` only when asked: 'alerts' for severe-weather warnings (US only), "
     "'air_quality' for AQI/smoke, 'rain_next_hours' for hour-by-hour rain chance.",
     {"type": "object",
@@ -1554,7 +1555,7 @@ async def get_weather(location: str, period: str = "", include: list[str] | None
 # 2026-11-13 real-app failures: the model sent the placeholder "home city,ST"
 # (wttr.in geocoded it to Fort Beaufort, South Africa) and "Chicago,IL" (wttr.in
 # picked Mccormickville, Illinois). Filler is refused; real cities are resolved
-# by the most populous exact-name geocoding match and queried by coordinates.
+# by service/tools/weather_places.py and queried by coordinates.
 _WEATHER_FILLER = frozenset({
     "home", "home city", "my city", "city", "town", "here", "current", "current location",
     "my location", "location", "local", "locally", "nearby", "outside", "weather", "forecast",
@@ -1562,20 +1563,6 @@ _WEATHER_FILLER = frozenset({
     "city name", "unknown", "default",
 })
 _WEATHER_NOISE = re.compile(r"\b(?:weather|forecast|temperature|today|tomorrow|tonight)\b", re.I)
-_US_STATES = {
-    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
-    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia",
-    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
-    "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
-    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
-    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire",
-    "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina",
-    "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania",
-    "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee",
-    "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
-    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
-}
-
 
 def _weather_clean_place(place: str) -> str:
     """Drop weather/time words; return '' when only filler is left."""
@@ -1589,60 +1576,38 @@ def _weather_clean_place(place: str) -> str:
     return ", ".join([re.sub(r"^(?:in|for|at)\s+", "", parts[0], flags=re.I).strip(), *parts[1:]])
 
 
-async def _geocode_weather_place(place: str) -> tuple[str, str] | None:
-    """Best open-meteo match for 'City[, State]': exact name, state match, most people."""
-    parts = [p.strip() for p in place.split(",") if p.strip()]
-    if not parts or not re.fullmatch(r"[^\W\d_]+(?:[ .’'\-][^\W\d_]+)*", parts[0]):
-        return None
-    city, region = parts[0], (parts[1] if len(parts) > 1 else "")
-    # Only "City, <US state>" is geocoded here; other places keep the provider's lookup.
-    if region.strip(". ").upper() not in _US_STATES and region.strip(". ").title() not in _US_STATES.values():
-        return None
-    r = await _yahoo_get("https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name="
-                         + quote(city))
+def _celsius(fahrenheit) -> str:
+    """A report's °F reading in °C, whole degrees; a word such as "unknown" stays itself."""
+    try:
+        return str(round((float(fahrenheit) - 32) * 5 / 9))
+    except ValueError:
+        return str(fahrenheit)
+
+
+def _wind(mph) -> str:
+    if region.miles():
+        return f"{mph} mph"
+    try:
+        return f"{round(float(mph) * 1.609344)} km/h"
+    except ValueError:
+        return f"{mph} km/h"
+
+
+async def _search_weather_places(name: str) -> list | None:
+    """Open-Meteo's places called `name`, or None when the gazetteer could not be read."""
+    r = await _yahoo_get("https://geocoding-api.open-meteo.com/v1/search?count=50&language=en&format=json&name="
+                         + quote(name))
     if isinstance(r, str) or getattr(r, "status_code", 500) >= 400:
         return None
     try:
-        results = [x for x in (r.json().get("results") or []) if isinstance(x, dict)]
+        found = r.json().get("results")
     except Exception:  # noqa: BLE001
         return None
-    want = city.casefold()
-    exact = [x for x in results if str(x.get("name", "")).casefold() == want]
-    if region:
-        raw = region.strip(". ")
-        key = raw.upper()
-        state = _US_STATES.get(key, "")
-        if len(raw) == 2 and state:
-            # A two-letter code after a city is a US state only when a US place
-            # of that name exists in that state ("Dover, DE" is Delaware,
-            # "Salem, IN" is Indiana). Otherwise it is an ISO country code
-            # ("Delhi, IN" is India, "Jakarta, ID" is Indonesia).
-            in_state = [x for x in exact if str(x.get("country_code") or "US").upper() == "US"
-                        and str(x.get("admin1", "")).casefold() == state.casefold()]
-            exact = in_state or [x for x in exact
-                                 if str(x.get("country_code", "")).upper() == key]
-        else:
-            names = {raw.casefold(), state.casefold()} - {""}
-            matched = [x for x in exact if str(x.get("admin1", "")).casefold() in names
-                       or str(x.get("country", "")).casefold() in names
-                       or str(x.get("country_code", "")).casefold() in names]
-            us_first = [x for x in matched if str(x.get("country_code", "")).upper() == "US"]
-            exact = us_first or matched
-    elif exact:
-        pass
-    if not exact:
-        return None
-    best = max(exact, key=lambda x: x.get("population") or 0)
-    try:
-        lat, lon = float(best["latitude"]), float(best["longitude"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    label = ", ".join(str(x) for x in (best.get("name"), best.get("admin1"), best.get("country")) if x)
-    return f"{lat},{lon}", label
+    return found if isinstance(found, list) else None
 
 
 async def _get_weather_impl(location: str, period: str = "", include: list[str] | None = None) -> str:
-    from service.tools.ca_locations import normalize_weather_location, provider_area_matches
+    from service.tools import weather_places
     from service.workflows.compiler import is_temporal_location
     if not isinstance(location, str) or len(location) > 200:
         return "(error: weather location must be a string of at most 200 characters.)"
@@ -1674,15 +1639,10 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
     except (TypeError, ValueError, OSError) as exc:
         return f"(error: unsupported weather range: {exc}; hourly/daypart forecasts are unsupported.)"
     try:
-        requested = normalize_weather_location(place)
-    except ValueError as exc:
+        requested = await weather_places.resolve(place, _search_weather_places)
+    except weather_places.PlaceQuestion as exc:
         return f"(error: no unambiguous location — {exc}; do not guess one)"
-    provider_query, geo_label = requested.provider_query, ""
-    if not requested.california_city:
-        geo = await _geocode_weather_place(place)
-        if geo:
-            provider_query, geo_label = geo
-    r = await _yahoo_get(f"https://wttr.in/{quote(provider_query)}?format=j1")
+    r = await _yahoo_get(f"https://wttr.in/{quote(requested.query)}?format=j1")
     if isinstance(r, str):
         problem = r.replace("Yahoo Finance", "the weather service")
         return problem if problem.startswith("(error") else f"(error: weather service lookup failed: {problem})"
@@ -1699,9 +1659,8 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
     except Exception:  # noqa: BLE001
         return f"(error: weather data for {place!r} came back in an unexpected shape)"
 
-    if requested.california_city and (len(d["nearest_area"]) != 1
-            or not provider_area_matches(area, requested.california_city)):
-        return (f"(error: weather lookup could not verify {requested.query!r}: the provider's "
+    if not weather_places.matches(requested, d["nearest_area"]):
+        return (f"(error: weather lookup could not verify {place!r}: the provider's "
                 "resolved city/state/country is missing or different; no weather "
                 "numbers are available for the requested place)")
 
@@ -1726,29 +1685,26 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
             return f"(error: weather forecast does not cover {period!r}; available dates: {', '.join(sorted(available))}.)"
         forecast = [day for day in forecast if day["date"] in required]
 
-    area_name = _first(area, "areaName")
-    if requested.california_city:
-        # A coordinate lookup may label a downtown point with a neighbourhood
-        # ("Wingfoot" for Los Angeles); name the verified city, keep the label.
-        area_name = requested.california_city
-    resolved = ", ".join(x for x in (area_name,
-                                     _first(area, "region"),
-                                     _first(area, "country")) if x)
-    if geo_label:
-        resolved = geo_label
-    asked = f"asked for: {place}"
     label = _first(area, "areaName").strip()
-    if requested.california_city and label and label.casefold() != area_name.casefold():
+    resolved = requested.label or ", ".join(x for x in (label, _first(area, "region"),
+                                                        _first(area, "country")) if x)
+    asked = f"asked for: {place}"
+    # A coordinate lookup may label a downtown point with a neighbourhood ("Wingfoot" for
+    # Los Angeles); name the verified city, keep the label.
+    if requested.point and label and weather_places.fold(label) != weather_places.fold(requested.name):
         asked = f"reporting area: {label}; " + asked
-    if requested.assumed_state:
-        asked += (f"; assumed {requested.california_city}, California — "
-                  "say so if you meant a different one")
+    if requested.assumed:
+        asked += f"; assumed {requested.assumed} — say so if you meant a different one"
+    local = str if region.fahrenheit() else _celsius
+    unit = "°F" if region.fahrenheit() else "°C"
+    now_temp = (f"{current['temp_F']}°F ({current['temp_C']}°C)" if region.fahrenheit()
+                else f"{current['temp_C']}°C ({current['temp_F']}°F)")
     out = [f"Weather for {resolved or place} ({asked})",
-           f"  now: {current['temp_F']}°F ({current['temp_C']}°C), "
+           f"  now: {now_temp}, "
            f"{_first(cur, 'weatherDesc').strip()}, "
-           f"feels like {current['FeelsLikeF']}°F, "
+           f"feels like {local(current['FeelsLikeF'])}{unit}, "
            f"humidity {current['humidity']}%, "
-           f"wind {current['windspeedMiles']} mph"]
+           f"wind {_wind(current['windspeedMiles'])}"]
     if period:
         out = [out[0] + f" — {period}; forecast only"]
     for day in forecast:
@@ -1758,19 +1714,19 @@ async def _get_weather_impl(location: str, period: str = "", include: list[str] 
         rain = ("chance of rain unknown" if day["rain"] == "unknown"
                 else f"{day['rain']}% chance of rain")
         out.append(f"  forecast ({day['date']}): "
-                   f"high {day['maximum']}°F / low {day['minimum']}°F, "
+                   f"high {local(day['maximum'])}{unit} / low {local(day['minimum'])}{unit}, "
                    f"{_first(day['mid'], 'weatherDesc').strip()}, {rain}")
     if extras:
         out.extend(await _weather_extras(extras, area, resolved or place,
                                          _first(area, "country")))
-    if geo_label:
+    if requested.label:
         from service.tools.web_extras import OPEN_METEO_PLACE_ATTRIBUTION
         out.append(f"  {OPEN_METEO_PLACE_ATTRIBUTION}.")   # the place came from its geocoder
     return "\n".join(out)
 
 
 # Optional get_weather sections. Each runs against the coordinates of the area
-# get_weather already resolved (and, for California, verified) — never a second
+# get_weather already resolved and verified — never a second
 # free-text place lookup that could land on a different city of the same name.
 _WEATHER_EXTRAS = {"alerts": "severe-weather alerts",
                    "air_quality": "air quality",
@@ -2792,14 +2748,23 @@ def _news_feed_params(feed_query: str, region: str, language: str, recency: str)
             "ceid": f"{region}:{language.split('-')[0]}"}
 
 
-async def current_news(query: str, limit: int = 6, region: str = "US",
+# Countries Google News has an English edition for; anyone else gets the US one.
+_NEWS_EDITIONS = frozenset("US GB AU CA IN IE NZ SG ZA NG KE GH PK PH MY IL BW ET NA TZ UG ZW".split())
+
+
+def _news_edition() -> str:
+    here = region.region()
+    return here if here in _NEWS_EDITIONS else "US"
+
+
+async def current_news(query: str, limit: int = 6, region: str = "",
                        language: str = "", recency: str = "1d") -> str:
     # Preserve the user's topic, geography, exclusions and quoted entities.
     # Replacing a stock-market query with generic headlines discarded them.
     # A broad conversational question has no topic to preserve, though, and
     # performs much better against the search feed as its canonical category.
     feed_query = "top stories" if _broad_news_query(query) else query
-    params = _news_feed_params(feed_query, region, language, recency)
+    params = _news_feed_params(feed_query, region or _news_edition(), language, recency)
     recency_token = params["q"].rsplit("when:", 1)[1]
     unit = {"h": 3600, "d": 86400, "m": 30 * 86400, "y": 365 * 86400}[recency_token[-1]]
     max_age = int(recency_token[:-1]) * unit

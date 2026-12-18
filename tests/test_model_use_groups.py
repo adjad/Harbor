@@ -71,10 +71,13 @@ def test_user_model_dirs_are_the_existing_real_folders(tmp_path):
     elsewhere.mkdir()
     (home / "Documents").mkdir()
     (home / "Documents/OMLX_Model_Files").symlink_to(elsewhere)      # a shortcut: left out
-    found = engine_manager.user_model_dirs(home)
+    # Desktop and Documents only where this Mac's engine listed them before.
+    assert engine_manager.user_model_dirs(home, listed_before=set()) == [home / ".omlx/models"]
+    before = {str(home / "Desktop/OMLX_Model_Files"), str(home / "Documents/OMLX_Model_Files")}
+    found = engine_manager.user_model_dirs(home, listed_before=before)
     assert found == [home / "Desktop/OMLX_Model_Files", home / ".omlx/models"]
     # Harbor's own folder is never listed twice.
-    assert engine_manager.user_model_dirs(home, own=home / ".omlx/models") == [home / "Desktop/OMLX_Model_Files"]
+    assert engine_manager.user_model_dirs(home, own=home / ".omlx/models", listed_before=before) == [home / "Desktop/OMLX_Model_Files"]
     assert engine_manager.user_model_dirs(tmp_path / "nobody") == []
 
 

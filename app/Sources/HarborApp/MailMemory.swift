@@ -62,9 +62,15 @@ struct MailSuggestion: Identifiable, Equatable {
               !code.isEmpty else { return nil }
         let retry = "Harbor tries again in 15 minutes."
         switch code {
+        case "no_mail_access":
+            // macOS refused Mail's folder: Full Disk Access is off, or was just turned on
+            // and Harbor hasn't been reopened since.
+            return "Harbor isn't allowed to read Mail yet. Turn on Full Disk Access for Harbor in "
+                + "System Settings → Privacy & Security. If it's already on, quit Harbor and open it again."
         case "no_mail_index":
-            return "Couldn't read Mail: Harbor can't see Mail's data. Turn on Full Disk Access for Harbor in "
-                + "System Settings → Privacy & Security, and open Mail once. \(retry)"
+            // Mail's folder opens but holds no mail: Apple Mail has no account on this Mac.
+            return "Apple Mail isn't set up on this Mac, so there's no mail here to check for deadlines. "
+                + "Add your account in the Mail app and Harbor will start checking."
         case "unreadable", "index_unreadable":
             return "Couldn't read Mail: its index wouldn't open. Check Full Disk Access for Harbor. \(retry)"
         case "unsupported_schema":
@@ -238,6 +244,24 @@ final class MailMemoryModel: ObservableObject {
         update(\.failures, failures.filter { id, _ in suggestions.contains { $0.id == id } || held.contains { $0.id == id } })
     }
 
+    /// "Try again": asks the service to read Mail now instead of at its next 15-minute
+    /// retry (it does so only after a failed read), then shows what that read found.
+    /// Before, Try again only reloaded the last answer, so after turning Full Disk Access
+    /// on the line kept failing until the next scheduled read.
+    func retry(settle: UInt64 = 2_000_000_000) async {
+        var request = URLRequest(url: baseURL.appendingPathComponent("assistant/mail_memory/retry"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        request.timeoutInterval = 15
+        if let (data, response) = try? await transport(request), (response as? HTTPURLResponse)?.statusCode == 200,
+           let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           reply["started"] as? Bool == true, settle > 0 {
+            try? await Task.sleep(nanoseconds: settle)    // the index read takes about a second
+        }
+        await refresh()
+    }
+
     /// Sets a published value only when it differs. Every Brief open refreshes,
     /// and each plain assignment would publish even an unchanged answer, which
     /// redraws the Brief (and Settings) for nothing.
@@ -392,6 +416,11 @@ final class MailMemoryModel: ObservableObject {
 enum MailMemoryText {
     static let overdue = "Overdue"
     static let checkFailed = "Couldn't check your mail for deadlines"
+    /// The reason shown under that line, or nil when it would only repeat it.
+    static func failureReason(_ reason: String) -> String? {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == checkFailed ? nil : trimmed
+    }
     static let tryAgain = "Try again"
     static let show = "Show"
     static let hide = "Hide"

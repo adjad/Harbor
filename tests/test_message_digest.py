@@ -3074,7 +3074,7 @@ def test_distinct_redacted_requests_keep_both_source_occurrences(monkeypatch):
 def test_handles_match_on_the_full_number_with_its_country_code():
     n = M._norm_handle
     assert n("+1 (555) 010-0142") == n("555-010-0142") == n("+15550100142")
-    assert n("+44 20 7946 0958") != n("+1 207 946 0958")
+    assert n("+44 20 7946 0958") != n("+1 207 555 0133")
     assert n("0044 20 7946 0958") == n("+44 20 7946 0958")
     assert n("Pat@Example.com ") == "pat@example.com"
 
@@ -3082,8 +3082,8 @@ def test_handles_match_on_the_full_number_with_its_country_code():
 def test_a_number_in_another_country_is_not_named_after_a_us_number(monkeypatch):
     monkeypatch.setattr(M, "_contacts", {})
     monkeypatch.setattr(M.cache_store, "save", lambda *a, **k: None)
-    M.cache_contacts({"+1 207 946 0958": "Dana Example"})
-    assert M.resolve_contact("+12079460958") == "Dana Example"
+    M.cache_contacts({"+1 207 555 0133": "Dana Example"})
+    assert M.resolve_contact("+12075550133") == "Dana Example"
     assert M.resolve_contact("+442079460958") == "+442079460958"
 
 

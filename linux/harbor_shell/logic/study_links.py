@@ -30,6 +30,8 @@ def is_school(url: str) -> bool:
         return True
     if any(host == name or host.endswith("." + name) for name in _SCHOOL_DOMAINS):
         return True
+    if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in ("edu", "ac", "sch"):
+        return True         # .ac.uk, .edu.au, .sch.uk
     if any(label in _NAMED_LABELS or label.startswith("moodle") for label in labels) or labels[-1] == "edu":
         return True
     return len(labels) >= 4 and labels[-1] == "us" and labels[-3] == "k12"

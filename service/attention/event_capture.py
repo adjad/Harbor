@@ -23,6 +23,7 @@ from service.attention.live import LOOKBACK_S, Settings, _clause, items_from_rec
 from service.attention.matching import find_on_file, shares_words
 from service.attention.resolve import Resolved, _CANCEL, _TENTATIVE, resolve
 from service.mail_sender import is_odd, real_address, shown
+from service.school_hosts import is_school_domain
 
 # Mail never captures by itself in this release, mirroring service/proactive/autoadd.MAIL_ACTS.
 # A mail sender's identity comes from an unauthenticated From header: it can be forged
@@ -349,7 +350,7 @@ def mail_items(rows: list[dict]) -> tuple[list[Item], set[str]]:
             items.append(item)
             # School is judged on the REAL address's domain only; an odd sender or one with
             # no real address is never school mail.
-            school = not odd and (domain.endswith('.edu') or domain in {'edstem.org', 'us.edstem.org', 'edstem.com', 'instructure.com'})
+            school = not odd and (is_school_domain(domain) or domain in {'edstem.org', 'us.edstem.org', 'edstem.com', 'instructure.com'})
             course = re.search(r"\b(?:[A-Z]{2,8}[- ]?\d{1,4}|exam|quiz|midterm|class|course)\b", subject, re.I)
             if school and (course or _EVENT.search(subject)) and _EVENT.search(text) and not (_PROMO.search(subject) or _SCAM_PHRASES.search(text)):
                 institutional.add(sid)

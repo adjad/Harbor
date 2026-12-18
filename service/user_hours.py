@@ -107,6 +107,7 @@ class Hours:
 
 DEFAULT_WORKING = Hours(9 * 60, 17 * 60, WEEKDAYS)
 DEFAULT_QUIET = Hours(22 * 60, 8 * 60, ALL_DAYS)
+_MORNING = 9 * 60       # when a reminder for a day, not a time, goes off
 
 
 def path() -> Path:
@@ -423,3 +424,19 @@ def clear() -> dict:
     with _lock:
         _write({"version": _FILE_VERSION})
     return snapshot()
+
+
+def morning(day, zone) -> datetime:
+    """When a reminder for that day as a whole goes off: 9 AM, or the end of quiet hours for
+    someone still asleep then."""
+    quiet = quiet_hours()
+    minute = quiet.end_minute if quiet.contains(_MORNING) else _MORNING
+    return datetime(day.year, day.month, day.day, minute // 60, minute % 60, tzinfo=zone)
+
+
+def awake(default: tuple[int, int]) -> tuple[int, int]:
+    """(start, end) minutes of the part of a day outside quiet hours; `default` without any."""
+    quiet = quiet_hours()
+    if quiet.is_empty:
+        return default
+    return quiet.end_minute, quiet.start_minute if quiet.wraps else MINUTES_PER_DAY

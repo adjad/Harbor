@@ -30,6 +30,7 @@ from pathlib import Path
 
 from service.delegate import kinds as K
 from service.paths import moe_dir, private_write_bytes
+from service.person_names import is_name
 
 PLATFORMS = ("slack", "discord")
 # The scope of a Discord direct message (no server id): its own approval, separate from any server.
@@ -43,7 +44,12 @@ OUTBOX_MAX = 200
 PEOPLE_MAX = 500
 NAME_MAX = 60
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-_OWNER_NAME = re.compile(r"^[A-Za-z][A-Za-z '\-]{0,29}$")
+
+
+def _owner_name(name: str) -> bool:
+    return is_name(name, most=30)
+
+
 SHARING = "free_busy"
 
 _lock = threading.RLock()
@@ -132,7 +138,7 @@ def settings() -> dict:
             if type(switches.get(kind)) is bool:
                 out["kinds"][kind] = switches[kind]
     name = raw.get("owner_name")
-    if isinstance(name, str) and (name == "" or _OWNER_NAME.match(name)):
+    if isinstance(name, str) and (name == "" or _owner_name(name)):
         out["owner_name"] = name
     horizon = raw.get("horizon_days")
     if type(horizon) is int and 1 <= horizon <= MAX_HORIZON:
@@ -180,7 +186,7 @@ def check_settings_change(body: dict) -> dict:
         change["kinds"] = switches
     if "owner_name" in body:
         name = body["owner_name"]
-        if not isinstance(name, str) or not (name.strip() == "" or _OWNER_NAME.match(name.strip())):
+        if not isinstance(name, str) or not (name.strip() == "" or _owner_name(name.strip())):
             raise ValueError("Use a first name of up to 30 letters.")
         change["owner_name"] = name.strip()
     if "horizon_days" in body:

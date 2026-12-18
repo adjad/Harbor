@@ -22,6 +22,7 @@ from typing import ClassVar, NamedTuple
 from zoneinfo import ZoneInfo
 
 from .day_sources import SourceAccess, SourceState
+from .zone import system_zone
 
 
 # ---- Swift's Calendar and text helpers ---------------------------------------------------------------
@@ -33,22 +34,7 @@ def _zone(name: str) -> ZoneInfo:
 
 def local_zone_name() -> str:
     """The machine's IANA zone: $TZ, else where /etc/localtime points, else UTC."""
-    name = os.environ.get("TZ", "").lstrip(":")
-    if name:
-        try:
-            _zone(name)
-            return name
-        except Exception:
-            pass
-    try:
-        target = os.path.realpath("/etc/localtime")
-        if "zoneinfo/" in target:
-            guess = target.split("zoneinfo/", 1)[1]
-            _zone(guess)
-            return guess
-    except Exception:
-        pass
-    return "UTC"
+    return system_zone() or "UTC"
 
 
 class LocalParts(NamedTuple):

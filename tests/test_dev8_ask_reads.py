@@ -121,10 +121,19 @@ def test_sent_mail_merges_gmail_and_mail_and_shows_each_email_once(monkeypatch):
 
 def test_sent_mail_says_when_mail_couldn_t_be_read_but_gmail_could(monkeypatch):
     now = time.time()
-    _setup(monkeypatch, problem="no_mail_index",
+    _setup(monkeypatch, problem="no_mail_access",
            gmail=[{"ts": now - 60, "to": "c@example.com", "subject": "Hi", "account": "me@gmail.com"}])
     out = asyncio.run(email_tools.sent_emails_view())
     assert "c@example.com" in out and "Apple Mail's Sent mailbox wasn't read" in out and "Full Disk Access" in out
+
+
+def test_no_mail_index_is_named_as_no_account_not_full_disk_access(monkeypatch):
+    # Mail's folder opened (Full Disk Access works) but holds no index: no Mail account.
+    now = time.time()
+    _setup(monkeypatch, problem="no_mail_index",
+           gmail=[{"ts": now - 60, "to": "c@example.com", "subject": "Hi", "account": "me@gmail.com"}])
+    out = asyncio.run(email_tools.sent_emails_view())
+    assert "no account set up" in out and "Full Disk Access" not in out
 
 
 def test_a_mail_account_with_no_recognised_sent_folder_is_a_failed_read(monkeypatch):

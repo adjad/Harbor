@@ -7,8 +7,10 @@ a change. Typed text lives in drafts, which a refresh never touches until the pe
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any
 
+from harbor_shell.logic import study
 from harbor_shell.pages.settings import spec
 
 TABS = (("about", "About you"), ("facts", "Facts"), ("review", "To review"), ("habits", "Habits"))
@@ -40,7 +42,8 @@ FORGET_HABITS = "Forgot what Harbor learned."
 
 
 def when(ts: float) -> str:
-    return time.strftime("%b %-d, %Y", time.localtime(ts))
+    moment = datetime.fromtimestamp(ts)
+    return study.day_text(moment, moment, False) + f", {moment.year}"
 
 
 def strength(confidence: float) -> str:
@@ -748,7 +751,7 @@ class LearnedModel(spec.Model):
                                      "Routines appear here as Harbor sees them."))
         if self.today:
             blocks.append(spec.Group("Coming up today", (spec.Card(tuple(
-                spec.Row(headline(p), (time.strftime("%-I:%M %p", time.localtime(p["ts"]))
+                spec.Row(headline(p), (study.clock(datetime.fromtimestamp(p["ts"]), study.uses_24h())
                                        + (f" · {p['because']}" if p.get("because") else "")),
                          key=f"today-{i}") for i, p in enumerate(self.today))),)))
         known = {kind for _, _, kinds in SECTIONS for kind in kinds}

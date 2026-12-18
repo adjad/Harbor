@@ -7,24 +7,45 @@ import SwiftUI
 // the screen around the notch follows light and dark (the notch itself is
 // black in both, as the hardware is).
 
+/// The Daybreak mark's colours (the app icon, linux/packaging/harbor-icon.svg): a
+/// night-sea green, mint water and a gold sun. The window is always dark, so each
+/// is the one shade that reads on its green.
 enum OnboardingPalette {
-    static let violet = Color(red: 0.43, green: 0.42, blue: 0.94)
-    static let lilac = Color(red: 0.73, green: 0.74, blue: 0.96)
+    static func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
+        Color(red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255,
+              blue: Double(value & 0xff) / 255, opacity: alpha)
+    }
+    /// The icon's sky, top to bottom.
+    static let deepGreen = hex(0x14332c)
+    static let sea = hex(0x0f2a27)
+    static let night = hex(0x061210)
+    /// Its water: accents, icons, the primary button.
+    static let mint = hex(0x86dfbd)
+    static let mintLight = hex(0xd2f8ea)
+    /// The breakwater: a darker mint for light backgrounds.
+    static let teal = hex(0x2f8f8a)
+    /// Its sun: the step you are on, and the warm glow at the top.
+    static let gold = hex(0xffdd84)
+    /// Text on a mint button.
+    static let onMint = hex(0x0c2521)
     /// The faint fill under an onboarding card and the "Try asking" prompts.
-    static let cardFill = Color.white.opacity(0.04)
+    static let cardFill = Color.white.opacity(0.05)
+    /// A card's icon tile.
+    static let tileFill = hex(0x86dfbd, 0.12)
     /// Done and connected: the notch's ok ink, for this always-dark window.
     static let ok = Color(nsColor: HarborInk.rgb(HarborInk.ok.dark))
 }
 
-/// Dark and frosted: the window's own material, with a faint violet glow at
-/// the top, the way the notch's aurora reads.
+/// The night sea of the Daybreak icon, frosted, with the sun's warm glow at the
+/// top: dark enough for white text, never flat black.
 struct OnboardingBackdrop: View {
     var body: some View {
         ZStack {
-            Color(white: 0.07)
-            VisualEffectBlur().opacity(0.55)
-            RadialGradient(colors: [OnboardingPalette.violet.opacity(0.16), .clear],
-                           center: .top, startRadius: 0, endRadius: 420)
+            LinearGradient(colors: [OnboardingPalette.deepGreen, OnboardingPalette.sea, OnboardingPalette.night],
+                           startPoint: .top, endPoint: .bottom)
+            VisualEffectBlur().opacity(0.18)
+            RadialGradient(colors: [OnboardingPalette.gold.opacity(0.13), .clear],
+                           center: .top, startRadius: 0, endRadius: 460)
         }
         .ignoresSafeArea()
     }
@@ -47,24 +68,28 @@ struct OnboardingHeading: View {
     let subtitle: String
     /// A chip beside the title ("Optional"), when the step can be skipped outright.
     var badge: String? = nil
+    /// A smaller heading, for a column beside the step's own.
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).font(.system(size: 20, weight: .semibold))
+        VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title).font(.system(size: compact ? 17 : 26, weight: .bold, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
                 if let badge {
-                    Text(badge).font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
-                        .overlay(Capsule().stroke(Theme.hairline))
+                    Text(badge).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(OnboardingPalette.mint)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(Capsule().fill(OnboardingPalette.tileFill))
                 }
             }
-            Text(subtitle).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.system(size: compact ? 13 : 15)).foregroundStyle(Theme.textSecondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(.bottom, 18)
+        .padding(.bottom, compact ? 12 : 20)
     }
 }
 
@@ -72,10 +97,10 @@ struct OnboardingHeading: View {
 struct OnboardingKeycap: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 13, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.10)))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.22)))
+        Text(text).font(.system(size: 14, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.24)))
             .accessibilityLabel("Shortcut \(text)")
     }
 }
@@ -84,39 +109,41 @@ struct OnboardingCard<Trailing: View>: View {
     let icon: String
     let title: String
     let detail: String
+    /// In a grid row, stretch to the tallest card so the row lines up.
+    var fillsHeight = false
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 15))
-                .foregroundStyle(OnboardingPalette.lilac)
-                .frame(width: 30, height: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.chipFill))
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 18, weight: .medium))
+                .foregroundStyle(OnboardingPalette.mint)
+                .frame(width: 40, height: 40)
+                .background(RoundedRectangle(cornerRadius: 11).fill(OnboardingPalette.tileFill))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium))
-                Text(detail).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(detail).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             // A long detail wraps instead of squeezing a trailing button onto two lines.
             .layoutPriority(1)
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
             trailing().fixedSize()
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
-        .background(RoundedRectangle(cornerRadius: 10).fill(OnboardingPalette.cardFill))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline))
-        .padding(.bottom, 9)
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .frame(maxHeight: fillsHeight ? .infinity : nil)
+        .background(RoundedRectangle(cornerRadius: 14).fill(OnboardingPalette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline))
+        .padding(.bottom, 10)
     }
 }
 
 struct OnboardingPill: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .background(Capsule().fill(Theme.chipFill))
-            .overlay(Capsule().stroke(Theme.chipStroke))
+        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(OnboardingPalette.mint)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(Capsule().fill(OnboardingPalette.tileFill))
     }
 }
 
@@ -134,8 +161,15 @@ struct OnboardingGoogleStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Connect Google",
-                              subtitle: OnboardingGoogleCopy.optionalLine + " " + OnboardingGoogleCopy.subtitle,
+                              subtitle: OnboardingGoogleCopy.optionalLine,
                               badge: OnboardingGoogleCopy.optionalBadge)
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(OnboardingGoogleCopy.gives, id: \.title) { item in
+                    OnboardingTile(icon: item.icon, title: item.title, detail: item.line) { EmptyView() }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 14)
             ForEach(model.status.accounts) { account in accountCard(account) }
             if model.authorizing {
                 OnboardingCard(icon: "globe", title: "Waiting for Google…",
@@ -264,12 +298,17 @@ enum OnboardingGoogleCopy {
     /// Mail & Notes, MailDBReader through Full Disk Access), and both need that access, which
     /// setup's last page offers.
     static let optionalBadge = "Optional"
-    static let optionalLine = "Optional. Skip this and Harbor uses the Mail app on this Mac instead "
-        + "(needs Mail access, offered on the last page)."
+    /// 2026-12-17: said in everyday terms, and aimed at the person it is for: someone who
+    /// reads Gmail in a web browser, whose mail the Apple Mail app never sees.
+    static let optionalLine = "Read Gmail in a web browser? Connect it here so Harbor can see it. "
+        + "If you use the Apple Mail app, you can skip this (Harbor reads Mail once you allow it in Your apps)."
 
-    static let subtitle = "With it, Brief reads your Gmail and Google Calendar, and Ask can read Drive files, "
-        + "Docs, Sheets, Slides, Google Chat and Contacts. Harbor can also add, complete, edit and delete "
-        + "your Google Tasks, the same way it changes your reminders."
+    /// What connecting gives, one tile each (2026-12-17: was one long paragraph).
+    static let gives: [(icon: String, title: String, line: String)] = [
+        ("sun.horizon", "In your Brief", "Your Gmail and Google Calendar, in what needs you today."),
+        ("doc.text.magnifyingglass", "In Ask", "Your Drive files, Docs, Sheets, Slides, Google Chat and Contacts."),
+        ("checklist", "Google Tasks", "Harbor can add, tick off, change and delete them, just as it does your reminders."),
+    ]
 
     /// Harbor's built-in Google sign-in is still in Google's testing stage (README,
     /// Connect Google): only accounts on its tester list get in, and a sign-in lasts
@@ -308,15 +347,18 @@ struct NotchLocationIllustration: View {
 
     private var dark: Bool { scheme == .dark }
     private var wallpaper: [Color] {
-        dark ? [Color(red: 0.16, green: 0.15, blue: 0.30), Color(red: 0.08, green: 0.09, blue: 0.16)]
-             : [Color(red: 0.78, green: 0.82, blue: 0.97), Color(red: 0.93, green: 0.90, blue: 0.98)]
+        // A daybreak sky, as on Harbor's icon.
+        dark ? [Color(red: 0.12, green: 0.27, blue: 0.24), Color(red: 0.05, green: 0.12, blue: 0.11)]
+             : [Color(red: 0.80, green: 0.94, blue: 0.89), Color(red: 0.99, green: 0.95, blue: 0.84)]
     }
     private var menuBar: Color { dark ? Color.black.opacity(0.35) : Color.white.opacity(0.55) }
     private var ink: Color { dark ? Color.white.opacity(0.78) : Color.black.opacity(0.72) }
     private var faint: Color { dark ? Color.white.opacity(0.32) : Color.black.opacity(0.28) }
-    private var mark: Color { dark ? OnboardingPalette.lilac : OnboardingPalette.violet }
+    private var mark: Color { dark ? OnboardingPalette.mint : OnboardingPalette.teal }
 
     private let barHeight: CGFloat = 22
+    /// Shorter on How to use, where it shares the step with the how-to list.
+    var height: CGFloat = 118
 
     var body: some View {
         GeometryReader { _ in
@@ -334,7 +376,7 @@ struct NotchLocationIllustration: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 118)
+        .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(dark ? Theme.hairline : Color.black.opacity(0.12)))
         .accessibilityElement(children: .ignore)
@@ -355,7 +397,8 @@ struct NotchLocationIllustration: View {
             RoundedRectangle(cornerRadius: 2.5).fill(ink).frame(width: 9, height: 10)
                 .accessibilityHidden(true)
             Text("Finder").font(.system(size: 11, weight: .bold)).foregroundStyle(ink)
-            ForEach(["File", "Edit", "View"], id: \.self) { Text($0).font(.system(size: 11)).foregroundStyle(ink) }
+            // Two menus, so none peeks out half-hidden beside the notch in a wide picture.
+            ForEach(["File", "Edit"], id: \.self) { Text($0).font(.system(size: 11)).foregroundStyle(ink) }
             Spacer()
             // Harbor's own icon: the orb, ringed.
             Circle().fill(RadialGradient(colors: [ink, ink.opacity(0.4)], center: .center, startRadius: 0, endRadius: 5))

@@ -34,6 +34,37 @@ def _osa(script: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=_TIMEOUT)
 
 
+_TRASH_NAMES_FILE = ("/System/Library/PrivateFrameworks/NotesShared.framework/Versions/A/Resources/"
+                     "Localizable.loctable")
+_trash_names: tuple[str, ...] | None = None
+
+
+def trash_names() -> tuple[str, ...]:
+    """Every name Notes gives its Recently Deleted folder, one per language, read from Notes'
+    own translations: AppleScript shows the folder under the Mac's language ("Zuletzt
+    gelöscht") and has no other way to tell it. English alone when they can't be read."""
+    global _trash_names
+    if _trash_names is None:
+        names = {"Recently Deleted"}
+        try:
+            import plistlib
+            with open(_TRASH_NAMES_FILE, "rb") as handle:
+                table = plistlib.load(handle)
+            for strings in table.values():
+                name = strings.get("Recently Deleted") if isinstance(strings, dict) else None
+                if isinstance(name, str) and 0 < len(name) <= 80 and "\n" not in name:
+                    names.add(name)
+        except Exception:  # noqa: BLE001 — another macOS layout: the English name still works
+            pass
+        _trash_names = tuple(sorted(names))
+    return _trash_names
+
+
+def _trash_list() -> str:
+    """The names as an AppleScript list, for `{…} does not contain (name of f)`."""
+    return "{" + ", ".join(f'"{_esc(name)}"' for name in trash_names()) + "}"
+
+
 def _esc(s: str) -> str:
     """Escape for embedding in an AppleScript string literal."""
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -272,7 +303,7 @@ def append_note(title: str, text: str, bullet: bool = False) -> str:
         f'  set found to (every note whose name contains "{_esc(title)}")\n'
         f'  set hits to {{}}\n'
         f'  repeat with n in found\n'
-        f'    if (name of container of n) is not "Recently Deleted" then set end of hits to contents of n\n'
+        f'    if {_trash_list()} does not contain (name of container of n) then set end of hits to contents of n\n'
         f'  end repeat\n'
         f'  if (count of hits) is 0 then return "NONE"\n'
         # One note titled exactly this wins over longer titles that contain
@@ -364,7 +395,7 @@ def _find_notes(title: str, folder: str):
                   f'  set out to ""\n'
                   f'  repeat with i from 1 to (count of fs)\n'
                   f'  set f to item i of fs\n'
-                  f'  if (name of f) is not "Recently Deleted" then\n'
+                  f'  if {_trash_list()} does not contain (name of f) then\n'
                   f'  repeat with n in (every note of f whose name is "{_esc(title)}")\n'
                   f'{row}'
                   f'  end repeat\n'
@@ -377,7 +408,7 @@ def _find_notes(title: str, folder: str):
                   f'  set out to ""\n'
                   f'  repeat with n in (every note whose name is "{_esc(title)}")\n'
                   f'    set f to container of n\n'
-                  f'    if (name of f) is not "Recently Deleted" then\n'
+                  f'    if {_trash_list()} does not contain (name of f) then\n'
                   f'  {row}'
                   f'    end if\n'
                   f'  end repeat\n'

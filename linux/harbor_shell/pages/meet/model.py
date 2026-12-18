@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from harbor_shell.logic import saving
+from harbor_shell.logic import saving, study
 from harbor_shell.pages.settings import spec
 
 POLL_RECORDING = 1.0
@@ -48,14 +48,17 @@ def clock(seconds: float) -> str:
 
 def day(epoch: Any) -> str:
     try:
-        return datetime.fromtimestamp(float(epoch)).strftime("%a %b %-d, %-I:%M %p")
+        moment = datetime.fromtimestamp(float(epoch))
+        return f"{study.day_text(moment, moment, True).replace(',', '', 1)}, {study.clock(moment, study.uses_24h())}"
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
 
 
 def short_date(iso: str) -> str:
     try:
-        return date.fromisoformat(iso).strftime("%a %b %-d")
+        day_ = date.fromisoformat(iso)
+        moment = datetime(day_.year, day_.month, day_.day)
+        return study.day_text(moment, moment, True).replace(",", "", 1)
     except ValueError:
         return iso
 

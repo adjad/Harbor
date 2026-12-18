@@ -869,7 +869,7 @@ struct FirstRunSetupChecks {
                   && !line.lowercased().contains("ready"), "A failed test never reads as ready: \(line)")
         }
         check(failedCopy[0] == "Gemma 4 E4B is set up, but the test failed"
-              && failedCopy[1].contains("You can still open Harbor") && failedCopy[1].contains("Model step"),
+              && failedCopy[1].contains("You can still open Harbor") && failedCopy[1].contains("Welcome step"),
               "A failed test names itself, and says Harbor can still be opened")
         check(FirstRunBrain.readyTitle(label: "Gemma 4 E4B", testFailed: false) == "Gemma 4 E4B is ready"
               && FirstRunBrain.readyTourDetail(testFailed: false) == "Harbor can answer now. Choose Done to open it."
@@ -1214,8 +1214,11 @@ struct FirstRunSetupChecks {
         }
 
         // The window fits a small display; its footer is never off screen.
-        check(FirstRunSetup.windowHeight(room: 1000) == 600, "Room to spare: 600 pt")
-        check(FirstRunSetup.windowHeight(room: 600) == 540, "A 13-inch at Larger Text: what fits")
+        // 2026-12-17: 800 pt where it fits, so each step shows whole on a 13- or 14-inch MacBook.
+        check(FirstRunSetup.windowHeight(room: 1000) == 800, "Room to spare: 800 pt")
+        check(FirstRunSetup.windowHeight(room: 600) == 560, "A 13-inch at Larger Text: what fits")
+        check(FirstRunSetup.windowHeight(room: 840) == 800, "14-inch default with the Dock: the full 800 pt")
+        check(FirstRunSetup.width == 800, "800 pt wide")
         // 0.2.2 permissions audit: every row opens its own page by the current anchors, and
         // Notifications opens Harbor's own entry, not the list of every app.
         let panes: [FirstRunPermissions.Item: String] = [
@@ -1241,8 +1244,8 @@ struct FirstRunSetupChecks {
               && !MeetingModel.microphoneLine(.denied).contains("Press the mic")
               && MeetingModel.microphoneLine(.restricted) == MeetingModel.microphoneLine(.denied),
               "Meet: undecided says press the mic; denied says where the switch is")
-        // 13-inch Air: More Space leaves ~1040 pt (600), Larger Text ~560-610 with the Dock.
-        check(FirstRunSetup.windowHeight(room: 1040) == 600, "13-inch at More Space: 600 pt")
+        // 13-inch Air: More Space leaves ~1040 pt (800), Larger Text ~560-610 with the Dock.
+        check(FirstRunSetup.windowHeight(room: 1040) == 800, "13-inch at More Space: 800 pt")
         check(FirstRunSetup.windowHeight(room: 450) == FirstRunSetup.minimumHeight, "A short screen: the minimum, which fits")
         for room in stride(from: CGFloat(180), through: 1200, by: 10) {
             check(FirstRunSetup.windowHeight(room: room) <= room - 16, "Never taller than the room (\(room))")
@@ -1737,11 +1740,11 @@ struct FirstRunSetupChecks {
               && !OnboardingTour.askAnswer.contains("|") && !OnboardingTour.askAnswer.contains("\n"),
               "The Ask tour answers in a plain sentence, never a table")
         check(OnboardingTour.cardMark == "EXAMPLE", "Every mockup says Example")
-        // The last page: Get more from Harbor.
+        // The last page: Finish (2026-12-17, was Get more from Harbor).
         check(OnboardingStep.allCases.last == .access && OnboardingStep.tour.next == .access
-              && OnboardingStep.access.next == nil && OnboardingStep.access.title == "Get more",
+              && OnboardingStep.access.next == nil && OnboardingStep.access.title == "Finish",
               "The access page comes after How to use and is last")
-        check(OnboardingAccessPage.title == "Get more from Harbor"
+        check(OnboardingAccessPage.title == "Almost done"
               && OnboardingAccessPage.order == [.fullDiskAccess, .messagesAutomation, .mailNotesAutomation]
               && Set(OnboardingAccessPage.order) == Set(OnboardingAccessPage.Row.allCases),
               "Full Disk Access first, then Messages, then Mail and Notes automation")
@@ -1751,9 +1754,22 @@ struct FirstRunSetupChecks {
               && OnboardingAccessPage.openSettingsTitle == "Open System Settings",
               "Full Disk Access is the one prominent row and says it reads closed apps")
         check(OnboardingAccessPage.canFinishWithNothingGranted && OnboardingAccessPage.doneTitle.hasPrefix("Done")
-              && OnboardingAccessPage.footnote.contains("Screen Recording") && OnboardingAccessPage.footnote.contains("microphone")
               && !OnboardingAccessPage.order.map(\.title).joined().contains("Screen"),
-              "Nothing is required, and Screen Recording and the microphone are left for first use")
+              "Nothing is required, and Screen Recording is left for first use")
+        // The privacy promises on Welcome, word for word: a change here is a change of promise.
+        let promises = FirstRunSetupView.welcomePromises(remoteOnly: false)
+        check(promises.map(\.title) == ["Stays on your Mac", "The web, only when you ask", "You stay in charge"],
+              "Welcome makes three promises")
+        check(promises.map(\.line) == [
+            "Your mail, calendar and messages stay here. Harbor's AI runs on this Mac.",
+            "Only what a question needs, like search words or a town for the weather, "
+                + "goes to a site such as DuckDuckGo, Wikipedia or Open-Meteo.",
+            "Harbor asks before it sends a message or an email for you."], "Welcome's promises, word for word")
+        let remote = FirstRunSetupView.welcomePromises(remoteOnly: true)
+        check(remote.first?.title == "Answers from your model"
+              && remote.first?.line == "The model you set up isn't on this Mac, so what Harbor reads to answer goes to its provider."
+              && !remote.contains { $0.line.contains("stay here") },
+              "With a model elsewhere, Welcome never says everything stays on this Mac")
         // 0.2.2 (the owner: "looks a bit weird"): each picture holds about 3 s and crossfades
         // in 0.35-0.5 s, wraps round, pauses on hover and under Reduce Motion, and the tour is
         // one height whichever picture shows, at every width the setup window gives it.

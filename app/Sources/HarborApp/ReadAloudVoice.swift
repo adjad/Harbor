@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Which voice reads answers aloud (AnswerSpeaker), and how fast. Pure: the
 /// installed voices come in as Candidates, so the checks never need a speech
@@ -65,8 +66,15 @@ enum ReadAloudVoice {
     /// The automatic voice: the best male English voice, premium before
     /// enhanced before default, en-US before other English. A voice that
     /// reports no gender counts only by a known male name. Nil when there is
-    /// none, which means the system voice.
-    static func automatic(_ voices: [Candidate]) -> Candidate? {
+    /// none, which means the system voice. Text in another language gets that
+    /// language's best voice: an English voice reading Spanish is unintelligible.
+    static func automatic(_ voices: [Candidate], language: String = "en") -> Candidate? {
+        let spoken = languageCode(language)
+        if spoken != "en" {
+            return voices.filter { languageCode($0.language) == spoken && !$0.isNovelty }.min { a, b in
+                a.quality != b.quality ? a.quality > b.quality : a.id < b.id
+            }
+        }
         let english = voices.filter { languageCode($0.language) == "en" && !$0.isNovelty }
         func best(_ pool: [Candidate]) -> Candidate? {
             pool.min { a, b in
@@ -82,11 +90,20 @@ enum ReadAloudVoice {
 
     /// What to speak with: the saved voice while it is still installed,
     /// otherwise the automatic one, otherwise the system voice.
-    static func resolve(saved: String?, among voices: [Candidate]) -> Resolution {
+    static func resolve(saved: String?, among voices: [Candidate], language: String = "en") -> Resolution {
         if saved == systemChoice { return .system }
         if let saved, !saved.isEmpty, voices.contains(where: { $0.id == saved }) { return .voice(saved) }
-        if let auto = automatic(voices) { return .voice(auto.id) }
+        if let auto = automatic(voices, language: language) { return .voice(auto.id) }
         return .system
+    }
+
+    /// The language `text` is written in; English when it is too short or mixed to say.
+    static func language(of text: String) -> String {
+        guard text.count >= 12 else { return "en" }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value >= 0.8 else { return "en" }
+        return best.key.rawValue
     }
 
     /// System Settings › Accessibility › Spoken Content, where Manage Voices is.

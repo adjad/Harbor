@@ -9,14 +9,16 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+from service.school_hosts import is_school_domain
 from service.search.lexical import stem, tokenize
 
 _ACADEMIC_DOMAINS = {"arxiv.org", "ncbi.nlm.nih.gov", "pubmed.ncbi.nlm.nih.gov",
                      "scholar.google.com", "jstor.org", "nature.com", "science.org",
                      "acm.org", "ieee.org", "springer.com", "sciencedirect.com",
                      "plos.org", "biorxiv.org", "ssrn.com", "openalex.org"}
-_ACADEMIC_TLDS = (".edu", ".ac.uk", ".ac.jp", ".ac.nz", ".ac.in")
-_OFFICIAL_TLDS = (".gov", ".mil")
+_OFFICIAL_TLDS = (".gov", ".mil", ".gc.ca", ".gouv.fr", ".bund.de", ".admin.ch", ".europa.eu", ".int")
+# A country's own government part of its domain: gov.uk, gob.mx, go.jp, govt.nz, gouv.qc.ca.
+_OFFICIAL_SECOND = frozenset({"gov", "gob", "go", "govt", "gouv", "mil", "gv"})
 _OFFICIAL_SUFFIXES = ("docs.", "developer.", "developers.", "support.", "help.",
                      "status.", "blog.", "engineering.")
 _COMMUNITY_DOMAINS = {"reddit.com", "quora.com", "medium.com", "substack.com",
@@ -47,9 +49,10 @@ def classify_source(*, url: str, domain: str, title: str, text: str = "") -> tup
     host_parts = domain.split(".")
     root = ".".join(host_parts[-2:]) if len(host_parts) >= 2 else domain
 
-    if domain in _ACADEMIC_DOMAINS or root in _ACADEMIC_DOMAINS or domain.endswith(_ACADEMIC_TLDS):
+    if domain in _ACADEMIC_DOMAINS or root in _ACADEMIC_DOMAINS or is_school_domain(domain):
         return "academic", f"{domain} is a recognized academic/research publisher or .edu-class domain"
-    if domain.endswith(_OFFICIAL_TLDS):
+    if domain.endswith(_OFFICIAL_TLDS) or (len(host_parts) >= 3 and len(host_parts[-1]) == 2
+                                           and host_parts[-2] in _OFFICIAL_SECOND):
         return "official", f"{domain} is a government/military domain"
     if any(domain.startswith(prefix) for prefix in _OFFICIAL_SUFFIXES):
         return "official", f"{domain} looks like an official documentation or engineering subdomain"

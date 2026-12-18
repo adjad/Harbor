@@ -23,6 +23,7 @@ SOURCE_ALLOWLIST = (
     "service/inference/omlx_client.py", "service/inference/attributed_transport.py",
     "service/inference/local_peer.py", "service/inference/inference_errors.py",
     "service/inference/engine_epoch.py", "service/safety/cloud_mask.py", "service/inference/use_log.py",
+    "service/region.py", "service/school_hosts.py", "service/public_mail.py",
     "app/Sources/HarborApp/BackendCredentials.swift",
 )
 SUPPORT_FILES = ("backend.py", "harness.py", "manifest.json", "native_main.swift")

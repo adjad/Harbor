@@ -57,6 +57,7 @@ from datetime import datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from functools import wraps
 
+from service.school_hosts import is_school_domain
 from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 from service.tools import cache_store
 from service.tools.registry import register
@@ -3488,7 +3489,7 @@ def digest_category(row: dict) -> str:
     header_marketing = bool(_MARKETING_SUBJECT.search(subject) or _NEWSLETTER_RE.search(identity))
     marketing = header_marketing or row.get("_current_list_footer") is True
     course = bool(_COURSE_RE.search(domain) or _COURSE_RE.search(sender))
-    school = domain.endswith(".edu") or course
+    school = is_school_domain(domain) or course
     urgent = bool(_URGENT_SUBJECT.search(subject)) or bool(_TIME_CHANGE_RE.search(subject))
     human = (not machine and not social and not marketing
              and (_looks_like_person(sender, address) or _small_business_sender(sender, address)))
@@ -4921,7 +4922,8 @@ _SENT_SHOWN = 15
 _NATIVE_SENT_PROBLEM = {
     "app_not_connected": "the Harbor app isn't connected right now",
     "sent_timeout": "the Harbor app didn't answer in time",
-    "no_mail_index": "Mail's index wasn't found (Mail has no account set up, or Harbor needs Full Disk Access)",
+    "no_mail_index": "Mail's index wasn't found (Mail has no account set up on this Mac)",
+    "no_mail_access": "Harbor isn't allowed to read Mail yet (it needs Full Disk Access, and a reopen if that was just turned on)",
     "unreadable": "Mail's index couldn't be opened (Harbor needs Full Disk Access, or Mail was busy)",
     "unsupported_schema": "this version of Mail keeps its index in a form Harbor can't read",
 }

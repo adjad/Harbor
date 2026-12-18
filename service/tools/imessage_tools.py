@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timedelta
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating
+from service.region import phone_key
 from service.config import role_to_model, user_facing_summary_kwargs
 from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 from service.inference.omlx_client import OMLXClient
@@ -63,25 +64,17 @@ _lines = cache_store.load("messages")
 
 # handle (phone/email, digits-normalized) -> contact display name, pushed by
 # ContactsReader.swift. chat.db only stores handles, so without this map the
-# model sees "+19255576442" and has no way to know who that is — it guessed,
+# model sees "+15550100142" and has no way to know who that is — it guessed,
 # which is how the profile ended up mismatching relationships.
 _contacts: dict[str, str] = {}
 
 
 def _norm_handle(h: str) -> str:
-    """Normalize a phone/email handle for matching. Phone numbers appear in
-    several shapes across chat.db and Contacts (+1 925…, (925) …, 925-…), so
-    phones reduce to their digits WITH the country code. A bare ten-digit
-    number is read as a North American one (country code 1), so "(925) 555-0100"
-    and "+1 925 555 0100" are one key, while +44 20 7946 0958 and a US number
-    that merely shares its last ten digits are not. Emails just lowercase."""
-    h = (h or "").strip()
-    if "@" in h:
-        return h.lower()
-    digits = re.sub(r"\D", "", h)
-    if h.startswith("00"):          # international call prefix: 0044… -> 44…
-        digits = digits[2:]
-    return "1" + digits if len(digits) == 10 else digits
+    """The key a phone/email handle is matched by. Phone numbers appear in several shapes
+    across chat.db and Contacts ("+1 555 010 0142", "(555) 010-0142"), so a phone reduces to
+    its digits WITH the country code; one saved without a code is in the person's own
+    country (service/region.py phone_key)."""
+    return phone_key(h)
 
 
 def _contact_for_key(key: str) -> str:
@@ -97,10 +90,9 @@ def _contact_for_key(key: str) -> str:
 
 # name (lowercased) -> the contact's handles in their ORIGINAL form.
 #
-# _contacts above is keyed by NORMALIZED handle (last 10 digits) because its
-# job is recognizing an incoming handle. That normalization is lossy — it drops
-# the country code — so it can't be used to SEND to someone: reversing it would
-# hand Messages a bare 10-digit number and break every non-US contact. This map
+# _contacts above is keyed by NORMALIZED handle (digits with a country code) because its
+# job is recognizing an incoming handle. That normalization is lossy —
+# it can guess a country code the card never had — so it isn't used to SEND. This map
 # keeps what Contacts actually reported, which is what `send_message` needs.
 _name_handles: dict[str, list[str]] = {}
 
@@ -837,6 +829,7 @@ _OTP_MESSAGE = re.compile(
     r"\b(?:otp|one[ -]?time|verification|confirm(?:ation)?|security|login|"
     r"authentication|auth)\b.{0,40}\b(?:code|passcode|pin)\b|"
     r"\b\d{4,8}\s+is your\b|"
+    r"(?:best[aä]tigungscode|verifizierungscode|sicherheitscode|einmalcode|zugangscode|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso|confirmaci[oó]n|verifica[cç][aã]o|seguran[cç]a|acesso)|code de (?:v[eé]rification|s[eé]curit[eé]|confirmation|validation)|codice di (?:verifica|sicurezza|conferma|accesso)|verificatiecode|beveiligingscode|bevestigingscode|kod weryfikacyjny|do[gğ]rulama kodu|код подтверждения|код проверки|проверочный код|код доступа|验证码|驗證碼|校验码|动态码|認証コード|確認コード|인증번호|인증 코드|رمز التحقق|सत्यापन कोड|ओटीपी)|"
     r"\byour\s+code\s+is\s*:?\s*(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,10}\b|"
     r"\b(?:scam|fraud)\b.{0,100}\b(?:code|passcode|pin)\b|"
     r"\b(?:code|passcode|pin)\b.{0,100}\b(?:scam|fraud)\b", re.IGNORECASE)
@@ -1569,6 +1562,10 @@ _CODE_AFTER = re.compile(
     r"(?P<key>\b(?:code|passcode|pin|otp)\b[^\n\d]{0,24}?)(?<![\d])(?P<value>\d{4,8}|[A-Z0-9]{2,5}-[A-Z0-9]{2,5})(?![\d])",
     re.I)
 _CODE_BEFORE = re.compile(r"(?<![\d.,:/])\d{4,8}(?![\d.,:/])(?=[^\n]{0,30}?\b(?:code|passcode|pin|otp)\b)", re.I)
+# The same in the other languages banks and sign-in texts most often use here.
+_CODE_WORDS = (r"best[aä]tigungscode|verifizierungscode|sicherheitscode|einmalcode|zugangscode|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso|confirmaci[oó]n|verifica[cç][aã]o|seguran[cç]a|acesso)|code de (?:v[eé]rification|s[eé]curit[eé]|confirmation|validation)|codice di (?:verifica|sicurezza|conferma|accesso)|verificatiecode|beveiligingscode|bevestigingscode|kod weryfikacyjny|do[gğ]rulama kodu|код подтверждения|код проверки|проверочный код|код доступа|验证码|驗證碼|校验码|动态码|認証コード|確認コード|인증번호|인증 코드|رمز التحقق|सत्यापन कोड|ओटीपी")
+_CODE_AFTER_OTHER = re.compile(rf"(?P<key>(?:{_CODE_WORDS})[^\n\d]{{0,24}}?)(?<![\d])(?P<value>\d{{4,8}})(?![\d])", re.I)
+_CODE_BEFORE_OTHER = re.compile(rf"(?<![\d.,:/])\d{{4,8}}(?![\d.,:/])(?=[^\n\d]{{0,30}}?(?:{_CODE_WORDS}))", re.I)
 _BENIGN_CODE = re.compile(r"\b(?:dress|zip|postal|area|promo|discount|coupon|country|source|bar|qr|color|morse)\s+code\b|"
                           r"\bcode\s+(?:review|freeze|of conduct|base|camp)\b", re.I)
 # A link that carries a token: a query string, a fragment, or a long random path part.
@@ -1599,6 +1596,8 @@ def redact_secret_values(text: str) -> str:
         return m.group("key") + "[code omitted]"
     text = _CODE_AFTER.sub(code_after, text)
     text = _CODE_BEFORE.sub("[code omitted]", text)
+    text = _CODE_AFTER_OTHER.sub(lambda m: m.group("key") + "[code omitted]", text)
+    text = _CODE_BEFORE_OTHER.sub("[code omitted]", text)
 
     def link(m):
         rest = m.group("rest")

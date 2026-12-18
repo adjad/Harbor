@@ -74,7 +74,7 @@ async def air_quality_at(lat: float, lon: float, name: str) -> str:
     band = ("Good" if aqi <= 50 else "Moderate" if aqi <= 100 else
             "Unhealthy for sensitive groups" if aqi <= 150 else
             "Unhealthy" if aqi <= 200 else "Very unhealthy" if aqi <= 300 else "Hazardous")
-    return (f"AQI {aqi:.0f} ({band}). PM2.5 {cur.get('pm2_5', '?')}µg/m³, "
+    return (f"US AQI {aqi:.0f} ({band}). PM2.5 {cur.get('pm2_5', '?')}µg/m³, "
             f"PM10 {cur.get('pm10', '?')}µg/m³, ozone {cur.get('ozone', '?')}µg/m³. "
             f"{OPEN_METEO_ATTRIBUTION}.")
 

@@ -12,6 +12,7 @@ from datetime import date, datetime, time, timedelta
 from urllib.parse import parse_qsl, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+from service import user_hours
 from service.study import canvas_parse, match
 
 DONE = {"submitted", "graded"}
@@ -20,7 +21,7 @@ BLOCK_SECONDS = 45 * 60
 MAX_BLOCKS = 2
 UPCOMING_CAP = 8          # reference rows the Day and Brief tabs list
 UPCOMING_DAYS = 7         # through the end of the local day this many days out
-WINDOW = (8, 22)          # study blocks only between 08:00 and 22:00
+WINDOW = (8 * 60, 22 * 60)  # study blocks only outside quiet hours; this for someone with none
 LINE_LIMIT = 110
 _UNKNOWN_END = 60 * 60    # a busy block with no end time is treated as an hour
 REVIEW_MINUTES = 15
@@ -410,8 +411,10 @@ def study_blocks(assignments: list[dict], busy: list[tuple[float, float]], *, no
     today = _local_day(now, zone)
     if date.fromisoformat(day) != today:
         return []
-    window_start = datetime.combine(today, time(WINDOW[0]), zone).timestamp()
-    window_end = datetime.combine(today, time(WINDOW[1]), zone).timestamp()
+    opens, closes = user_hours.awake(WINDOW)
+    midnight = datetime.combine(today, time(0))
+    window_start = (midnight + timedelta(minutes=opens)).replace(tzinfo=zone).timestamp()
+    window_end = (midnight + timedelta(minutes=closes)).replace(tzinfo=zone).timestamp()
     rounded = math.ceil(now / 1800) * 1800  # the next :00 or :30
     earliest = max(rounded, window_start)
     taken = _busy(busy)

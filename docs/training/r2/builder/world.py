@@ -960,9 +960,9 @@ class World:
 
     # ------------------------------------------------------------- public / compute
     def t_get_weather(self, location, period="", include=None):
-        # Production's own location rules (web_tools.get_weather): a bare shared California
+        # The location rules production had when these datasets were built: a bare shared California
         # name ("San Jose", "Santa Clara") is refused, anything else is sent to the provider.
-        from service.tools.ca_locations import normalize_weather_location
+        from ca_locations import normalize_weather_location
         try:
             normalize_weather_location(location.strip())
         except ValueError as exc:

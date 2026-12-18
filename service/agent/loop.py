@@ -1342,6 +1342,10 @@ def _trace_model_step(msgs, schemas, final, started, first_event_at) -> None:
         pass
 
 
+# Longest stretch before a step's first token that heartbeats cover (see _run_step).
+PROMPT_READ_BEAT_CAP_S = 900.0
+
+
 async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     *, stream_content: bool,
                     temperature: float | None = None,
@@ -1377,62 +1381,86 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     # for — i.e. the user gets "opened Calculator", the true answer.
     content_chars = 0
     saw_real_content = False
+    beat_at = [last_hb]
+
+    async def _silent_beat(event: dict) -> None:
+        beat_at[0] = time.monotonic()
+        await emit(event)
+
     events = client.stream_events(
             model, msgs, tools=schemas, tool_choice=choice, max_tokens=max_tokens,
             temperature=temperature,
             **_template_kwargs(model, no_thinking=no_thinking, think_on=think_on,
                                think_off=think_off),
             **(extra or {}))
-    async for ev in events:
-        kind = ev["kind"]
-        if first_event_at is None:
-            first_event_at = time.monotonic()
-        if kind == "reasoning":
-            reasoning_parts.append(ev["text"])
-            now = time.monotonic()
-            if now - last_hb > 1.5:          # keep the UI alive while it thinks
-                await emit({"type": "heartbeat"})
-                last_hb = now
-            # Cheap periodic check (not on every token) — bail out of a
-            # degenerate repetition loop instead of burning the rest of the
-            # token budget on it. aclose() (not just `break`) so the
-            # underlying stream/idle-tracking cleans up immediately rather
-            # than waiting on GC.
-            if len(reasoning_parts) % 20 == 0 and _is_looping("".join(reasoning_parts)):
-                if stream_content:
-                    await emit({"type": "delta", "text": _STUCK_MESSAGE})
+
+    # Heartbeats before the first token, too: the model reads the whole prompt first,
+    # which took 10-15 s a turn on a tester's Mac (2026-12-17). The app counts each
+    # loop heartbeat as 1.5 s, so with none in that stretch "Thinking…" showed no time
+    # and the count it did show was a third of the real wait. A side timer, stopped at
+    # the first event: the stream itself stays in this task, so nothing it sets in the
+    # turn's context (a context-drift check reads it) is lost to another task.
+    # Capped: past PROMPT_READ_BEAT_CAP_S of silence the beats stop, so a client's own
+    # idle limit (the Linux shell's READ_TIMEOUT) still catches an engine that hung.
+    async def _beat_until_first_event() -> None:
+        deadline = time.monotonic() + PROMPT_READ_BEAT_CAP_S
+        while time.monotonic() < deadline:   # nothing else beats before the first event
+            await asyncio.sleep(1.5)
+            await _silent_beat({"type": "heartbeat"})
+
+    beater = asyncio.create_task(_beat_until_first_event())
+    try:
+        async for ev in events:
+            kind = ev["kind"]
+            if first_event_at is None:
+                first_event_at = time.monotonic()
+                beater.cancel()
+            if kind == "reasoning":
+                reasoning_parts.append(ev["text"])
+                if time.monotonic() - beat_at[0] > 1.5:     # keep the UI alive while it thinks
+                    await _silent_beat({"type": "heartbeat"})
+                # Cheap periodic check (not on every token) — bail out of a
+                # degenerate repetition loop instead of burning the rest of the
+                # token budget on it. aclose() (not just `break`) so the
+                # underlying stream/idle-tracking cleans up immediately rather
+                # than waiting on GC.
+                if len(reasoning_parts) % 20 == 0 and _is_looping("".join(reasoning_parts)):
+                    if stream_content:
+                        await emit({"type": "delta", "text": _STUCK_MESSAGE})
+                        content_streamed = True
+                    final = {"role": "assistant", "content": _STUCK_MESSAGE, "tool_calls": None}
+                    await events.aclose()
+                    break
+            elif kind == "content":
+                # Don't stream a reply we're about to reject on a forced-tool retry.
+                if stream_content and ev["text"]:
+                    await emit({"type": "delta", "text": ev["text"]})
                     content_streamed = True
-                final = {"role": "assistant", "content": _STUCK_MESSAGE, "tool_calls": None}
-                await events.aclose()
-                break
-        elif kind == "content":
-            # Don't stream a reply we're about to reject on a forced-tool retry.
-            if stream_content and ev["text"]:
-                await emit({"type": "delta", "text": ev["text"]})
-                content_streamed = True
-            elif not stream_content and time.monotonic() - last_hb > 1.5:
-                await emit({"type": "heartbeat"})
-                last_hb = time.monotonic()
-            content_chars += len(ev["text"])
-            saw_real_content = saw_real_content or bool(ev["text"].strip())
-            # Threshold, not first-token: a model legitimately opening with a
-            # newline or two before real prose must not be cut off. 60 chars of
-            # unbroken whitespace is never a real answer in progress, and the
-            # flood generates slowly (measured ~3.7 chars/s), so the threshold
-            # is also how long the user waits before the fallback kicks in.
-            #
-            # `_degenerate` tells run_agent this empty content is a DIAGNOSED
-            # runaway, not the unparseable-response case its retry exists for.
-            # Without it the retry fires, re-samples at +0.7 temperature, floods
-            # again, and doubles the stall — measured 54s on a task the tool had
-            # already completed in 0.1s.
-            if not saw_real_content and content_chars > 60:
-                final = {"role": "assistant", "content": "", "tool_calls": None,
-                         "_degenerate": True}
-                await events.aclose()
-                break
-        elif kind == "final":
-            final = ev["message"]
+                elif not stream_content and time.monotonic() - beat_at[0] > 1.5:
+                    await _silent_beat({"type": "heartbeat"})
+                content_chars += len(ev["text"])
+                saw_real_content = saw_real_content or bool(ev["text"].strip())
+                # Threshold, not first-token: a model legitimately opening with a
+                # newline or two before real prose must not be cut off. 60 chars of
+                # unbroken whitespace is never a real answer in progress, and the
+                # flood generates slowly (measured ~3.7 chars/s), so the threshold
+                # is also how long the user waits before the fallback kicks in.
+                #
+                # `_degenerate` tells run_agent this empty content is a DIAGNOSED
+                # runaway, not the unparseable-response case its retry exists for.
+                # Without it the retry fires, re-samples at +0.7 temperature, floods
+                # again, and doubles the stall — measured 54s on a task the tool had
+                # already completed in 0.1s.
+                if not saw_real_content and content_chars > 60:
+                    final = {"role": "assistant", "content": "", "tool_calls": None,
+                             "_degenerate": True}
+                    await events.aclose()
+                    break
+            elif kind == "final":
+                final = ev["message"]
+    finally:
+        beater.cancel()
+        await asyncio.gather(beater, return_exceptions=True)
     _trace_model_step(msgs, schemas, final, started, first_event_at)
     collected = _TURN_REASONING.get()
     if collected is not None:
@@ -3650,7 +3678,7 @@ async def run_agent(
             "\nREMINDER TASK: The user wants a reminder notification, not a new "
                 "calendar event or a saved memory. get_upcoming labels the source "
                 "of each item; a Calendar event is NOT proof of a reminder. "
-                "In 'remind me to ask Kristy', Kristy is part of the reminder "
+                "In 'remind me to ask Sam', Sam is part of the reminder "
                 "text, not a message recipient; 'my event/date' belongs to the user. "
                 "Only a successful add_reminder result proves creation. These are "
             "Harbor/Reminders notifications, not a Clock-app ringing alarm. "
@@ -4095,8 +4123,11 @@ async def run_agent(
                     request_text = " ".join(
                         str(m.get("content") or "") for m in messages
                         if m.get("role") == "user")
+                    named = re.search(r"\b(?:before|ahead of)\s+my\s+([a-z][a-z -]{2,30}?)\s*(?:date|day)?\b"
+                                      r"(?=\s+(?:to|so|and)\b|[,.?!]|$)", request_text, re.I)
                     relative_to = (
-                        "your move-in date" if re.search(r"\bmove[ -]?in\b", request_text, re.I)
+                        f"your {named.group(1).strip().lower()} date"
+                        if named and re.search(r"\bdate\b", named.group(0), re.I)
                         else "the event" if re.search(
                             r"\b(?:appointment|meeting|event|reservation|date)\b",
                             request_text, re.I) else "")
@@ -4147,6 +4178,26 @@ async def run_agent(
         if coverage and coverage[-1] and coverage[-1] not in text:
             text = text.rstrip() + '\n\n' + coverage[-1]
         return text
+
+    def _ask_mail_reads() -> list[str]:
+        """The mail reads this turn may run, in the order the host offers them:
+        only ones the turn already offers (its schemas or its catalog)."""
+        from service.model_only import ASK_MAIL_READS
+        return [name for name in ASK_MAIL_READS
+                if (name in turn_tool_names
+                    or (capability_catalog is not None and name in capability_catalog.tools))
+                and name not in forbidden_tools and not _skill_boundary(name)
+                and (tool := get_tool(name)) is not None and not tool.unavailable_reason]
+
+    def _ask_plan_needs_mail_read() -> bool:
+        """EMAILS_TO_ANSWER_HINT says read the mail itself, and no mail read ran yet."""
+        from service.model_only import (ASK_MAIL_READS, DAY_PLAN_TOOL, day_plan_needs_mail_read,
+                                        emails_to_answer_question)
+        if (DAY_PLAN_TOOL not in attempted_tools or attempted_tools & set(ASK_MAIL_READS)
+                or not emails_to_answer_question(memory_query)):
+            return False
+        plans = [result for name, result in clean_results if name == DAY_PLAN_TOOL]
+        return day_plan_needs_mail_read(plans[-1] if plans else None)
 
     def _ask_personal_source_ran() -> bool:
         from service.model_only import PERSONAL_SOURCE_CATEGORIES, PERSONAL_SOURCE_TOOLS
@@ -4806,6 +4857,13 @@ async def run_agent(
     ask_stall_nudged = False
     ask_claim_nudged = False
     ask_send_text_nudged = False
+    # After a tool ran, a final that ends "I'm also checking X now…" got its one
+    # extra step (see split_pending_work).
+    ask_pending_nudged = False
+    # "Which emails do I still owe a reply?" with a day plan that cannot answer it
+    # alone (model_only.day_plan_needs_mail_read): one step that must read the mail.
+    ask_mail_read_forced = False
+    ask_mail_read_step = False
     # A final that only announced a tool call got its one nudge (any path).
     announce_nudged = False
     # The sum the person asked the calculator for ("What is 48271 times 9173?
@@ -4970,7 +5028,16 @@ async def run_agent(
                 ask_promoted = frozenset(s['function']['name'] for s in promoted)
                 step_schemas = promoted + [s for s in step_schemas
                                            if s['function']['name'] not in ask_promoted]
-        choice = "required" if (forcing_first_step or expecting_tool) else "auto"
+        mail_read_required = False
+        if ask_mail_read_step and not forcing_first_step:
+            # Only the mail reads, one of them required, for this one step.
+            ask_mail_read_step = False
+            reads = _admit(tool_schemas([n for n in _ask_mail_reads()]))
+            if reads:
+                ask_promoted = frozenset(s['function']['name'] for s in reads)
+                step_schemas = reads
+                mail_read_required = True
+        choice = "required" if (forcing_first_step or expecting_tool or mail_read_required) else "auto"
         if evidence_narration_retried and _unmet_group() is None:
             choice = 'none'
             step_schemas = []
@@ -5157,6 +5224,8 @@ async def run_agent(
             # not the three-attempt nudge ladder: its answer is then accepted.
             attempts = 1
             ask_reprompt_step = False
+        if mail_read_required:
+            attempts = 1        # one required mail read; a text reply is then accepted
         for _attempt in range(attempts):
             # BUILD THE REQUEST INSIDE THE ATTEMPT LOOP, NOT ABOVE IT.
             #
@@ -5596,6 +5665,61 @@ async def run_agent(
                         "You said you would look, but nothing has run yet. Call the tool "
                         "now, or answer from what you already have.")})
                     continue
+                from service.model_only import split_pending_work, write_request
+                if (not ask_mail_read_forced and not test_mode and _step < max_steps - 1
+                        and choice != "none" and _ask_plan_needs_mail_read() and _ask_mail_reads()):
+                    # "Any emails I still need to reply to?": the day plan's waiting
+                    # list is missing, capped or cut off, so EMAILS_TO_ANSWER_HINT
+                    # says read the mail itself. Answering from the plan alone (or
+                    # promising to look) leaves owed replies out. One step with a
+                    # mail read required; its result is then answered as usual.
+                    ask_mail_read_forced = ask_mail_read_step = True
+                    audit("ask_mail_read_forced", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    msgs.append({"role": "assistant", "content": split_pending_work(text)[0]
+                                 or "(not finished yet)"})
+                    msgs.append({"role": "user", "content": (
+                        "Host note, not from the user: the day plan's list of people waiting on a "
+                        "reply is not complete. Read the mail itself now with summarize_emails or "
+                        "view_emails, then answer with everyone still waiting on a reply. Do not "
+                        "mention or reply to this note.")})
+                    continue
+                # Never on writing: in "What should I write back to Dana?" a closing
+                # "I'll check the deposit with the venue" is the user's own reply.
+                pending_ok = (not test_mode and not ask_direct and not pure_writing(memory_query)
+                              and not write_request(memory_query) and not _ask_action_ran())
+                if (attempted_tools and not ask_pending_nudged and pending_ok
+                        and step_schemas and choice != "none" and _step < max_steps - 1
+                        and split_pending_work(text)[1]):
+                    # "…I am also checking the recent inbox now to see if there are
+                    # any other open questions." after a tool ran (2026-12-18
+                    # export, Gemma 4 E4B): its reasoning had planned the second
+                    # call, but it wrote the answer instead, and the turn ends when
+                    # the reply does. One more step, tool choice left to the model.
+                    ask_pending_nudged = True
+                    audit("ask_pending_work_nudge", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    msgs.append({"role": "assistant", "content": text})
+                    msgs.append({"role": "user", "content": (
+                        "Host note, not from the user: your reply ends by saying you are still "
+                        "checking something, but nothing more runs after you reply. If that check "
+                        "is needed, call the tool for it now through the tool interface, then "
+                        "give the whole answer. Otherwise give the answer from what you have. "
+                        "Never say you are checking or will check something. Do not mention or "
+                        "reply to this note.")})
+                    continue
+                kept, pending = split_pending_work(text) if pending_ok else (text, "")
+                if pending and attempted_tools:
+                    # Extra step spent or none left: the answer never promises
+                    # work that will not happen. An answer left empty falls
+                    # through to the summary of the results below. With no tool
+                    # run, the stall guards above own the promise.
+                    audit("ask_pending_work_dropped", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    text = kept
                 if (not ask_claim_nudged and _ask_wanted_change and step_schemas
                         and choice != "none" and _step < max_steps - 1
                         and _ask_offers_change(step_schemas)

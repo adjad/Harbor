@@ -149,7 +149,7 @@ def who_label(sender: str) -> str:
         domain = sender.partition("@")[2]
         return f"Text from …@{domain}" if domain else "Text"
     digits = re.sub(r"\D", "", sender)
-    if re.search(r"[A-Za-z]", sender) and not re.search(r"\d{4}", re.sub(r"[\s().+-]", "", sender)):
+    if any(c.isalpha() for c in sender) and not re.search(r"\d{4}", re.sub(r"[\s().+-]", "", sender)):
         return sender
     return f"Text from …{digits[-4:]}" if len(digits) >= 4 else "Text"
 

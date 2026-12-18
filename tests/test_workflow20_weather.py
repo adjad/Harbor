@@ -8,15 +8,56 @@ from urllib.parse import unquote, urlparse
 import pytest
 
 from service.tools import web_tools
-from service.tools.ca_locations import (
-    CA_CENTERS, CA_CITIES, normalize_weather_location, provider_area_matches,
-)
+from service.tools import weather_places
 
 
-def provider_path(city):
-    """Canonical cities are fetched by center coordinates; others by name."""
-    center = CA_CENTERS.get(city)
-    return f"/{center[0]},{center[1]}" if center else f"/{city},CA"
+def row(name, code, admin1, country, people, lat, lon):
+    return {"name": name, "country_code": code, "admin1": admin1, "country": country, "population": people,
+            "latitude": lat, "longitude": lon, "feature_code": "PPL"}
+
+
+# Shapes and sizes as Open-Meteo's gazetteer gave them on 2026-12-17.
+GAZETTEER = [
+    row("San Francisco", "US", "California", "United States", 864816, 37.7749, -122.4194),
+    row("San Francisco", "AR", "Cordoba", "Argentina", 59062, -31.428, -62.0827),
+    row("Los Angeles", "US", "California", "United States", 3820914, 34.0522, -118.2437),
+    row("Los Ángeles", "CL", "Biobio", "Chile", 125430, -37.4697, -72.3537),
+    row("San Jose", "US", "California", "United States", 997368, 37.3394, -121.895),
+    row("San José", "CR", "San José", "Costa Rica", 335007, 9.9333, -84.0833),
+    row("Santa Cruz", "US", "California", "United States", 64220, 36.9741, -122.0308),
+    row("Santa Cruz", "PH", "Laguna", "Philippines", 60620, 14.2814, 121.4161),
+    row("Oakland", "US", "California", "United States", 419267, 37.8044, -122.2708),
+    row("Oakland", "US", "New Jersey", "United States", 13165, 41.0132, -74.2643),
+    row("Richmond", "US", "Virginia", "United States", 226610, 37.5538, -77.4603),
+    row("Richmond", "CA", "British Columbia", "Canada", 209937, 49.17, -123.1368),
+    row("Dublin", "IE", "Leinster", "Ireland", 1024027, 53.3331, -6.2489),
+    row("Dublin", "US", "California", "United States", 57721, 37.7022, -121.9358),
+    row("Dublin", "US", "Ohio", "United States", 45098, 40.0992, -83.1141),
+    row("Paris", "FR", "Ile-de-France", "France", 2138551, 48.8534, 2.3488),
+    row("Paris", "US", "Texas", "United States", 24782, 33.6609, -95.5555),
+    row("Pune", "IN", "Maharashtra", "India", 3124458, 18.5196, 73.8554),
+    row("Washington D.C.", "US", "District of Columbia", "United States", 689545, 38.8951, -77.0364),
+    row("Washington", "GB", "England", "United Kingdom", 67085, 54.9, -1.5167),
+    row("St Louis", "US", "Missouri", "United States", 279695, 38.6273, -90.1979),
+    row("Port Washington", "US", "New York", "United States", 15846, 40.8257, -73.6982),
+    row("California", "US", "Maryland", "United States", 11857, 38.3004, -76.5074),
+    {**row("Chicago", "US", "Illinois", "United States", 0, 1.0, 1.0), "feature_code": "AIRP"},
+]
+
+
+def gazetteer(name):
+    """The rows the live service would send: every entry sharing the name, accents aside."""
+    want = weather_places.fold(name)
+    return [r for r in GAZETTEER if weather_places.fold(r["name"]).removesuffix(" dc") == want]
+
+
+def resolve(place, rows=gazetteer):
+    async def search(name):
+        return rows(name)
+    return asyncio.run(weather_places.resolve(place, search))
+
+
+SF_PATH, LA_PATH = "/37.7749,-122.4194", "/34.0522,-118.2437"
 
 
 def area(city="San Francisco", region="California", country="United States"):
@@ -50,46 +91,85 @@ def deny_live_weather(monkeypatch):
 def fake_weather(monkeypatch, data, *, status=200):
     calls = []
     async def get(url):
+        if "geocoding-api.open-meteo.com" in url:
+            found = gazetteer(unquote(urlparse(url).query.rpartition("name=")[2]))
+            return SimpleNamespace(status_code=200, json=lambda: {"results": found} if found else {})
         calls.append(url)
         return SimpleNamespace(status_code=status, json=lambda: deepcopy(data))
     monkeypatch.setattr(web_tools, "_yahoo_get", get)
     return calls
 
 
-@pytest.mark.parametrize("city", CA_CITIES)
-def test_all_twenty_canonical_cities_normalize(city):
-    for query in (f"{city},CA", f"{city.lower()}, California", f"{city} CA",
-                  f"{city}, CA, USA"):
-        result = normalize_weather_location(query)
-        assert result.query == f"{city},CA"
-        assert result.california_city == city
-
-
-@pytest.mark.parametrize("query,city", [
-    ("SF", "San Francisco"), ("S.F.", "San Francisco"),
-    ("SF, CA", "San Francisco"), ("LA, CA", "Los Angeles"),
-    ("SD, California", "San Diego"), ("SJ, CA", "San Jose"),
-    ("Santa Clra, CA", "Santa Clara"), ("Santa Crz, California", "Santa Cruz"),
-    ("San Fransisco, CA", "San Francisco"), ("San Jsoe, CA", "San Jose"),
-    ("San José, California", "San Jose"), ("  San   Jose , CA  ", "San Jose"),
-    ("SF, CA.", "San Francisco"), ("SF, C.A.", "San Francisco"),
-    ("San Jose, Calif.", "San Jose"),
+@pytest.mark.parametrize("query,label", [
+    ("SF", "San Francisco, California"), ("S.F.", "San Francisco, California"),
+    ("SF, CA.", "San Francisco, California"), ("LA", "Los Angeles, California"),
+    ("LA, CA", "Los Angeles, California"), ("DC", "Washington D.C., District of Columbia"),
+    ("Washington, DC", "Washington D.C., District of Columbia"),
+    ("San Jose, Calif.", "San Jose, California"), ("San José, California", "San Jose, California"),
+    ("  San   Jose , CA  ", "San Jose, California"), ("San Jose, CA, USA", "San Jose, California"),
+    ("San Jose California", "San Jose, California"), ("dublin ca", "Dublin, California"),
+    ("Dublin, OH", "Dublin, Ohio"), ("Los Angeles, CA 90001", "Los Angeles, California"),
+    ("San Jose, Costa Rica", "San José, San José, Costa Rica"), ("Dublin, Ireland", "Dublin, Leinster"),
+    ("Dublin", "Dublin, Leinster, Ireland"), ("Paris", "Paris, Ile-de-France"), ("Paris, TX", "Paris, Texas"),
+    ("Paris TX", "Paris, Texas"), ("Pune", "Pune, Maharashtra, India"), ("Pune, IN", "Pune, Maharashtra, India"),
+    ("Richmond, BC, Canada", "Richmond, British Columbia"), ("Richmond, CA", "Richmond, British Columbia"),
+    ("St. Louis", "St Louis, Missouri"), ("Saint Louis, MO", "St Louis, Missouri"),
+    ("Port Washington", "Port Washington, New York"), ("California, MD", "California, Maryland"),
+    ("Washington, UK", "Washington, England"),
 ])
-def test_finite_aliases_and_fixture_typos(query, city):
-    result = normalize_weather_location(query)
-    assert result.query == f"{city},CA" and result.california_city == city
+def test_a_place_anywhere_resolves_to_its_coordinates(query, label):
+    if query == "Richmond, BC, Canada":          # an abbreviation the gazetteer doesn't list is not a conflict
+        assert resolve(query).label.startswith(label)
+        return
+    found = resolve(query)
+    assert found.label.startswith(label), found
+    assert found.query == f"{found.point[0]},{found.point[1]}"
+
+
+@pytest.mark.parametrize("query", ["Richmond", "San Jose", "Santa Cruz", "Springfield, Canada, US"])
+def test_shared_names_ask_whoever_the_person_is(query):
+    if query.startswith("Springfield"):
+        twins = [row("Springfield", "US", s, "United States", n, la, lo) for s, n, la, lo in (
+            ("Missouri", 170188, 37.2, -93.3), ("Massachusetts", 154341, 42.1, -72.6))]
+        with pytest.raises(weather_places.PlaceQuestion):
+            resolve("Springfield, US", lambda name: twins)
+        return
+    with pytest.raises(weather_places.PlaceQuestion):
+        resolve(query)
 
 
 @pytest.mark.parametrize("query", [
-    "Santa, California", "Santa C, CA", "SC, CA", "San, CA", "CA", "California",
-    "LA", "SD", "SJ", "Santa Clara", "Santa Cruz", "San Jose", "Riverside", "San Jsoe",
-    "San Jose, CA, Canada", "San Francisco, California, Argentina", "Santa/Clara, CA",
-    "San Francisco (CA)", "SF, CA!", "SF, C.A., Canada", "SF, Calif, Argentina",
-    "CA,CA", "California,CA",
+    "CA", "SC", "California", "CA,CA", "California,CA", "California, US", "Texas",
+    "San Jose, CA, Canada", "San Francisco, California, Japan", "SF, CA!", "SF, Calif, Argentina",
 ])
-def test_ambiguous_or_conflicting_locations_refuse_before_http(query):
+def test_ambiguous_or_conflicting_locations_refuse_before_weather(query, monkeypatch):
+    calls = fake_weather(monkeypatch, payload())
     result = asyncio.run(web_tools.get_weather(query))
-    assert "ask" in result and "guess" in result
+    assert "ask" in result and "guess" in result and not calls
+
+
+def test_no_state_or_city_is_special():
+    """The lookup knows no home region: only what the gazetteer says, and the US state list."""
+    import inspect
+    source = inspect.getsource(weather_places.resolve) + inspect.getsource(weather_places.matches)
+    assert "alifornia" not in source
+
+
+@pytest.mark.parametrize("query,assumed", [
+    ("Oakland", "Oakland, California"), ("Los Angeles", "Los Angeles, California"), ("Dublin", "Dublin, Ireland"),
+    ("Pune", ""), ("Paris", ""), ("Oakland, CA", ""), ("Dublin, Ireland", ""),
+])
+def test_a_chosen_namesake_is_said_out_loud(query, assumed):
+    assert resolve(query).assumed == assumed
+
+
+def test_an_unreadable_gazetteer_falls_back_to_the_name_and_still_checks_the_state(monkeypatch):
+    found = resolve("Dublin, CA", lambda name: None)
+    assert (found.query, found.point, found.state) == ("Dublin,CA", None, "California")
+    assert weather_places.matches(found, [area("Dublin", "California", "United States of America")])
+    assert not weather_places.matches(found, [area("Dublin", "Leinster", "Ireland")])
+    assert not weather_places.matches(found, [area("Pleasanton", "California", "United States of America")])
+    assert resolve("Pune", lambda name: None) == weather_places.Place("Pune")
 
 
 @pytest.mark.parametrize("query", ["", " ", "tomorrow", "next month"])
@@ -97,43 +177,34 @@ def test_missing_or_temporal_location_refuses_before_http(query):
     assert "ask the user" in asyncio.run(web_tools.get_weather(query))
 
 
-@pytest.mark.parametrize("city", CA_CITIES)
-def test_weather_requires_and_returns_the_requested_california_city(city, monkeypatch):
-    calls = fake_weather(monkeypatch, payload(city))
-    result = asyncio.run(web_tools.get_weather(f"{city}, California"))
-    assert f"Weather for {city}, California, United States" in result
+def located(city, lat, lon, region="California", country="United States of America"):
+    data = payload(city, region, country)
+    data["nearest_area"][0].update(latitude=str(lat), longitude=str(lon))
+    return data
+
+
+@pytest.mark.parametrize("place", GAZETTEER[:-1], ids=lambda r: f"{r['name']}-{r['admin1']}")
+def test_weather_is_asked_for_by_coordinates_and_names_the_place(place, monkeypatch):
+    calls = fake_weather(monkeypatch, located(place["name"], place["latitude"], place["longitude"]))
+    result = asyncio.run(web_tools.get_weather(f"{place['name'].replace('.', '')}, {place['admin1']}"))
+    assert result.startswith(f"Weather for {place['name']}, {place['admin1']}, {place['country']}"), result
     assert "99°F" in result
-    assert unquote(urlparse(calls[0]).path) == provider_path(city)
-    assert len(calls) == 1
+    assert [unquote(urlparse(u).path) for u in calls] == [f"/{place['latitude']},{place['longitude']}"]
 
 
-@pytest.mark.parametrize("query,city", [
-    ("SF", "San Francisco"), ("Santa Clra,CA", "Santa Clara"),
-    ("Santa Crz,California", "Santa Cruz"), ("San Fransisco,CA", "San Francisco"),
-    ("San Jsoe,CA", "San Jose"), ("Dublin,CA", "Dublin"),
-])
-def test_normalized_queries_verify_the_canonical_city(query, city, monkeypatch):
-    calls = fake_weather(monkeypatch, payload(city))
-    result = asyncio.run(web_tools.get_weather(query))
-    assert f"Weather for {city}, California, United States" in result
-    assert unquote(urlparse(calls[0]).path) == provider_path(city)
-
-
-@pytest.mark.parametrize("city", CA_CITIES)
-@pytest.mark.parametrize("mismatch", ["city", "region", "country"])
-def test_wrong_provider_city_state_or_country_never_returns_numbers(city, mismatch, monkeypatch):
-    values = {"city": city, "region": "California", "country": "United States"}
-    values[mismatch] = {"city": "Other City", "region": "Cordoba", "country": "Argentina"}[mismatch]
-    fake_weather(monkeypatch, payload(**values))
-    result = asyncio.run(web_tools.get_weather(f"{city},CA"))
+@pytest.mark.parametrize("lat,lon", [(-31.4, -62.08), ("nan", -122.4), (None, None), (37.7, "garbage")])
+def test_a_provider_point_elsewhere_never_returns_numbers(lat, lon, monkeypatch):
+    data = located("Other City", lat, lon)
+    if lat is None:
+        del data["nearest_area"][0]["latitude"], data["nearest_area"][0]["longitude"]
+    fake_weather(monkeypatch, data)
+    result = asyncio.run(web_tools.get_weather("San Francisco,CA"))
     assert "could not verify" in result
     assert "99" not in result and "80" not in result and "°" not in result
 
 
 @pytest.mark.parametrize("bad_area", [
-    {}, {"areaName": [{"value": "San Francisco"}]},
-    area(country=""), area(region=""), area(city=""),
-    {"areaName": [{"value": 10}], **{k: v for k, v in area().items() if k != "areaName"}},
+    {}, area(city=""), {"areaName": [{"value": 10}], **{k: v for k, v in area().items() if k != "areaName"}},
 ])
 def test_missing_or_malformed_provider_identity_is_not_weather_evidence(bad_area, monkeypatch):
     data = payload()
@@ -150,15 +221,8 @@ def test_multiple_provider_areas_are_ambiguous(monkeypatch):
     assert "could not verify" in asyncio.run(web_tools.get_weather("SF"))
 
 
-@pytest.mark.parametrize("country", ["United States", "United States of America", "US", "U.S.A."])
-def test_supported_provider_identity_spellings(country):
-    assert provider_area_matches(area("San José", "CA", country), "San Jose")
-
-
 @pytest.mark.parametrize("query,city,country", [
     ("London", "London", "United Kingdom"),
-    ("San Jose, Costa Rica", "San Jose", "Costa Rica"),
-    ("Paris, France", "Paris", "France"),
     ("SFO", "San Francisco International Airport", "United States"),
     ("94568", "Dublin", "United States"),
 ])
@@ -477,9 +541,9 @@ def test_smoke_prompts_read_los_angeles_current_conditions(prompt, monkeypatch):
     assert "I assumed Los Angeles, California" in result.response
     assert "(error" not in result.response and "Weather for" not in result.response
     raw = result.tool_results[0]["result"]
-    assert "Weather for Los Angeles, California, United States of America" in raw
+    assert "Weather for Los Angeles, California, United States" in raw
     assert "assumed Los Angeles, California" in raw and "now: 99°F" in raw
-    assert unquote(urlparse(calls[0]).path) == provider_path("Los Angeles")
+    assert unquote(urlparse(calls[0]).path) == LA_PATH
 
 
 @pytest.mark.parametrize("prompt", [
@@ -611,16 +675,6 @@ def test_time_words_alone_are_still_no_location(location, monkeypatch):
     assert "ask the user" in dispatch_weather(location=location) and not calls
 
 
-@pytest.mark.parametrize("city", ["Los Angeles", "San Francisco", "San Diego",
-                                  "Sacramento", "Oakland", "Long Beach"])
-def test_dominant_bare_california_city_resolves_and_says_so(city, monkeypatch):
-    calls = fake_weather(monkeypatch, payload(city))
-    result = asyncio.run(web_tools.get_weather(city.lower()))
-    assert f"Weather for {city}, California, United States" in result
-    assert f"assumed {city}, California" in result
-    assert unquote(urlparse(calls[0]).path) == provider_path(city)
-
-
 def test_dominant_city_still_verifies_the_provider_area(monkeypatch):
     fake_weather(monkeypatch, payload("Los Angeles", "Biobio", "Chile"))
     result = asyncio.run(web_tools.get_weather("Los Angeles"))
@@ -634,9 +688,9 @@ def test_explicit_state_does_not_claim_an_assumption(monkeypatch):
 
 def test_ambiguous_city_reply_is_a_plain_question(monkeypatch):
     fake_weather(monkeypatch, payload())
-    _, result = run_read("what's the weather in Riverside?")
+    _, result = run_read("what's the weather in Richmond?")
     assert result.status == "needs_input"
-    assert result.response.startswith("There's more than one Riverside")
+    assert result.response.startswith("There's more than one Richmond")
     assert "(error" not in result.response and "guess" not in result.response
     assert result.tool_results[0]["result"].startswith("(error:")  # model-facing text kept
 
@@ -676,43 +730,14 @@ def test_generic_read_error_drops_model_directives():
     assert (status, reply) == ("failed", "I couldn't finish that: unknown symbol 'XYZ'.")
 
 
-def located(city, lat, lon, region="California", country="United States of America"):
-    data = payload(city, region, country)
-    data["nearest_area"][0].update(latitude=str(lat), longitude=str(lon))
-    return data
-
-
 def test_neighbourhood_label_near_the_center_is_the_requested_city(monkeypatch):
     # Live wttr.in shape for "Los Angeles,CA" on 2026-10-16.
     calls = fake_weather(monkeypatch, located("Wingfoot", 33.989, -118.252))
     result = asyncio.run(web_tools.get_weather("Los Angeles, CA"))
-    assert result.startswith("Weather for Los Angeles, California, United States of America "
+    assert result.startswith("Weather for Los Angeles, California, United States "
                              "(reporting area: Wingfoot; asked for: Los Angeles, CA)")
     assert "now: 99°F" in result
     assert unquote(urlparse(calls[0]).path) == "/34.0522,-118.2437"
-
-
-@pytest.mark.parametrize("city,label,lat,lon,region,country", [
-    ("San Bernardino", "Broadwell", 34.874, -116.193, "California", "United States of America"),
-    ("Oakland", "Newport", 43.100, -80.233, "Ontario", "Canada"),
-    ("Oakland", "Newport", 37.8044, -122.2712, "Ontario", "Canada"),
-    ("Los Angeles", "Wingfoot", "nan", -118.252, "California", "United States of America"),
-    ("Los Angeles", "Wingfoot", None, None, "California", "United States of America"),
-])
-def test_far_or_foreign_provider_point_never_returns_numbers(city, label, lat, lon, region,
-                                                             country, monkeypatch):
-    data = located(label, lat, lon, region, country)
-    if lat is None:
-        del data["nearest_area"][0]["latitude"], data["nearest_area"][0]["longitude"]
-    fake_weather(monkeypatch, data)
-    result = asyncio.run(web_tools.get_weather(f"{city}, CA"))
-    assert result.startswith("(error:") and "99°F" not in result
-
-
-def test_non_canonical_california_city_keeps_the_name_query_and_exact_match(monkeypatch):
-    calls = fake_weather(monkeypatch, located("Pleasanton", 37.66, -121.87))
-    result = asyncio.run(web_tools.get_weather("Dublin, CA"))
-    assert result.startswith("(error:") and unquote(urlparse(calls[0]).path) == "/Dublin,CA"
 
 
 # Release Auditor notes on #248 (PASS_WITH_NOTES), one regression each.
@@ -752,47 +777,27 @@ def test_needs_input_requires_every_unsuccessful_read_to_ask(monkeypatch):
         return real(category, args, tool=tool)
     monkeypatch.setattr(reads, "decide", deny_stock)
     fake_weather(monkeypatch, payload())
-    result = run_plan([("get_weather", {"location": "Riverside"}),
+    result = run_plan([("get_weather", {"location": "Richmond"}),
                        ("get_stock_price", {"symbol": "AAPL"})])
     assert result.status == "failed"
 
 
-@pytest.mark.parametrize("location", ["Santa, CA", "Santa CA", "Santa, California"])
-def test_ambiguous_city_with_a_state_never_repeats_the_suffix(location, monkeypatch):
-    from service.workflows.reads import read_failure_reply
-    calls = fake_weather(monkeypatch, payload())
-    raw = dispatch_weather(location=location)
-    assert raw.startswith("(error:") and not calls
-    status, reply = read_failure_reply("get_weather", {"location": location}, raw)
-    assert status == "needs_input" and "CA, CA" not in reply
-    assert reply.startswith("More than one California city starts with Santa.")
-
-
-@pytest.mark.parametrize("location", ["Riverside", "Santa", "Springfield, US"])
-def test_ambiguous_city_reply_never_invents_a_city_state_example(location, monkeypatch):
-    # "Santa" is a prefix, not a city, so a "Santa, CA" example would point
-    # at a place that does not exist.
+@pytest.mark.parametrize("location", ["Richmond", "Springfield, US"])
+def test_ambiguous_city_reply_never_invents_a_city_state_example(location):
     from service.workflows.reads import read_failure_reply
     raw = "(error: no unambiguous location — ambiguous city; ask the user for the city and state/country; do not guess one)"
-    if location != "Springfield, US":
-        fake_weather(monkeypatch, payload())
-        raw = dispatch_weather(location=location)
     _, reply = read_failure_reply("get_weather", {"location": location}, raw)
-    city = location.split(",")[0]
-    assert reply == (f"There's more than one {city}. Which one do you mean? "
+    assert reply == (f"There's more than one {location.split(',')[0]}. Which one do you mean? "
                      "Add the state or country after a comma.")
 
 
-@pytest.mark.parametrize("location", ["Fresno CA 93701", "CA Fresno"])
-def test_ambiguous_california_location_has_its_own_plain_question(location, monkeypatch):
+def test_a_whole_state_gets_its_own_plain_question(monkeypatch):
     from service.workflows.reads import read_failure_reply
     calls = fake_weather(monkeypatch, payload())
-    raw = dispatch_weather(location=location)
-    assert "ambiguous California location" in raw and not calls
-    status, reply = read_failure_reply("get_weather", {"location": location}, raw)
-    assert (status, reply) == ("needs_input", (
-        f"I couldn't tell which California place {location} is. Give the full "
-        'city name followed by ", CA".'))
+    raw = dispatch_weather(location="Texas")
+    assert read_failure_reply("get_weather", {"location": "Texas"}, raw) == (
+        "needs_input", "Which city in Texas do you want the weather for?")
+    assert not calls
 
 
 @pytest.mark.parametrize("status,expected", [
@@ -844,10 +849,27 @@ def test_mixed_needs_input_read_keeps_the_display_only_wrapper(monkeypatch):
     monkeypatch.setattr(reads, "classify_tool_outcome", lambda name, raw: SimpleNamespace(
         status="failed" if str(raw).startswith("(error") else "succeeded"))
     fake_weather(monkeypatch, payload())
-    result = run_plan([("get_weather", {"location": "Riverside"}),
+    result = run_plan([("get_weather", {"location": "Richmond"}),
                        ("get_stock_price", {"symbol": "AAPL"})])
     assert result.status == "needs_input"
     assert isinstance(result.response, DisplayOnlyToolResult)
     assert result.response.artifact_kind == "mixed"
-    assert result.response.model_text.startswith("There's more than one Riverside")
+    assert result.response.model_text.startswith("There's more than one Richmond")
     assert result.response.model_text.endswith("AAPL 200")
+
+
+@pytest.mark.parametrize("region,now,days,wind", [
+    ("US", "It's 99°F (37°C)", "high 80°F, low 60°F", "mph"), ("", "It's 99°F (37°C)", "high 80°F, low 60°F", "mph"),
+    ("IN", "It's 37°C (99°F)", "high 27°C, low 16°C", "km/h"), ("GB", "It's 37°C (99°F)", "high 27°C, low 16°C", "mph"),
+])
+def test_weather_is_given_in_the_persons_own_units(region, now, days, wind, monkeypatch):
+    """And a city outside California gets the sentence too, with the place lookup's credit."""
+    for name in ("LC_ALL", "LC_CTYPE", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HARBOR_REGION", region)
+    fake_weather(monkeypatch, located("Pune", 18.5196, 73.8554, "Maharashtra", "India"))
+    _, result = run_read("what's the weather in Pune?")
+    assert result.response.startswith(f"{now} and sunny in Pune, India right now"), result.response
+    assert days in result.response
+    assert result.response.endswith("Place lookup by Open-Meteo.com (CC BY 4.0).")
+    assert wind in result.tool_results[0]["result"]

@@ -305,3 +305,12 @@ test('dash-prefixed and unqualified "your code is" one-time codes are redacted',
   ];
   for (const [input, expected] of same) assert.equal(F.redact(input), expected, input);
 });
+
+test('a one-time code named in another language is masked', () => {
+  for (const text of ['Ihr Bestätigungscode lautet 482913', 'Tu código de verificación es 482 913',
+    'Votre code de vérification est 482913', '您的验证码是482913', '482913 は認証コードです', 'Код подтверждения: 482913']) {
+    const out = F.redact(text);
+    assert.ok(!/482 ?913/.test(out), text + ' -> ' + out);
+  }
+  assert.equal(F.redact('Der Kurs beginnt 2027 in Berlin'), 'Der Kurs beginnt 2027 in Berlin');
+});

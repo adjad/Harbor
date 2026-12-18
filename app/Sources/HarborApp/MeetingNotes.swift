@@ -761,7 +761,7 @@ struct NotchMeetingView: View {
 
     private static let day: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "EEE MMM d, h:mm a"
+        formatter.setLocalizedDateFormatFromTemplate("EEEMMMdjmm")   // the Mac's own order and clock
         return formatter
     }()
 

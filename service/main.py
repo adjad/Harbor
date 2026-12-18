@@ -4021,7 +4021,7 @@ async def agent(body: dict[str, Any]):
                         if bound := resume_binding(draft_awaiting, prompt):
                             bindings = {**bindings, draft_awaiting["tool"]: bound}
                             draft_bound = True
-                # "send this to Trishy" / "just Trishy": the text is Harbor's own
+                # "send this to Marnie" / "just Marnie": the text is Harbor's own
                 # earlier answer, never a line the model makes up about the
                 # request (service/memory/send_referent.py). Bindings the turn
                 # already has for a send win over it. With a picture, "this" is

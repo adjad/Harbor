@@ -82,13 +82,8 @@ def account_name() -> str:
 
 def zone_name() -> str:
     """This computer's time zone, "" when it can't be told."""
-    found = os.environ.get("TZ", "").lstrip(":")
-    if "/" not in found or found.startswith("/"):
-        found = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
-    try:
-        return ZoneInfo(found).key if found else ""
-    except (ValueError, OSError, KeyError):
-        return ""
+    from harbor_shell.logic.zone import system_zone
+    return system_zone()
 
 
 def uses_24_hours() -> bool:

@@ -948,6 +948,15 @@ def note_exists(ref: NoteRef) -> bool:
 _SUGGEST_BASES = ("", "Documents", "Notes", "Obsidian", "Nextcloud")
 
 
+def _documents_name(home: str) -> str:
+    """Documents as this computer calls it ("Dokumente"), where it sits inside the home folder."""
+    try:
+        from service.linux import dirs
+        return os.path.relpath(str(dirs.user_dir("documents")), home).lstrip("./") or "Documents"
+    except Exception:  # noqa: BLE001 — the English name is still tried
+        return "Documents"
+
+
 def _children(path: str) -> list[str]:
     try:
         with os.scandir(path) as it:
@@ -980,6 +989,8 @@ def suggestions() -> list[dict]:
     seen: set[str] = set()
     out: list[dict] = []
     for base in _SUGGEST_BASES:
+        if base == "Documents":
+            base = _documents_name(home)
         top = os.path.join(home, base) if base else home
         try:
             if stat.S_ISLNK(os.lstat(top).st_mode):

@@ -459,14 +459,7 @@ def compile_read(prompt: str, *, last_user: str = "", last_tools: str = "",
 _WEATHER_FAILURES = (
     # (marker in the tool's error, status, reply template)
     ("no location given", "needs_input", "Which city do you want the weather for?"),
-    ("ambiguous california city", "needs_input",
-     "More than one California city starts with {city}. Which one do you mean? "
-     "Give its full name."),
-    ("ambiguous california location", "needs_input",
-     "I couldn't tell which California place {place} is. Give the full city "
-     "name followed by \", CA\"."),
-    # Only California names reach this one ("Riverside", "Santa"), and a
-    # prefix like "Santa" is not itself a city, so no "{city}, CA" example.
+    ("a whole state", "needs_input", "Which city in {city} do you want the weather for?"),
     ("no unambiguous location", "needs_input",
      "There's more than one {city}. Which one do you mean? Add the state or "
      "country after a comma."),
@@ -491,9 +484,8 @@ _WEATHER_FAILURES = (
 # ("e-mail use limit hit at api.check.io").
 _MODEL_DIRECTIVE = re.compile(
     r"(?:\s*;\s*|\s+—\s+)(?:ask|do not|don't|never|check|use)\b[^;]*", re.I)
-# "Santa, CA" / "Riverside California": the question names the city alone,
-# not "Santa, CA" again.
-_PLACE_SUFFIX = re.compile(r"\s*,.*$|\s+(?:ca|calif\.?|california)$", re.I)
+# "Springfield, US": the question names the city alone.
+_PLACE_SUFFIX = re.compile(r"\s*,.*$")
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
 

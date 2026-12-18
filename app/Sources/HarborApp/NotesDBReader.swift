@@ -83,7 +83,8 @@ final class NotesDBReader {
                 trash += "\n  AND (p.ZFOLDERTYPE IS NULL OR p.ZFOLDERTYPE != 1)"
             }
         } else {
-            trash = "\n  AND (f.ZTITLE2 IS NULL OR f.ZTITLE2 != 'Recently Deleted')"
+            let names = NotesTrashNames.all.map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }
+            trash = "\n  AND (f.ZTITLE2 IS NULL OR f.ZTITLE2 NOT IN (\(names.joined(separator: ", "))))"
         }
         // A locked note keeps its title in clear and its body encrypted: neither is read.
         if columns.contains("ZISPASSWORDPROTECTED") {
@@ -481,8 +482,8 @@ enum NotesScriptRead {
     }
 
     /// The second script: reads the given notes in order and stops after
-    /// `limit`. Recently Deleted is matched by its English name, as the write
-    /// tools do: AppleScript doesn't expose the folder's type.
+    /// `limit`. Recently Deleted is matched by name, in every language Notes has one for
+    /// (NotesTrashNames), as the write tools do: AppleScript doesn't expose the folder's type.
     /// AppleScript dates carry no time zone, so `(date - refDate) + 978307200`
     /// counts local wall-clock seconds; subtracting `time to GMT` makes it Unix
     /// time, as the on-disk read posts. That is today's offset: a note last
@@ -491,8 +492,11 @@ enum NotesScriptRead {
     static func readScript(ids: [String]) -> String {
         let list = ids.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"") + "\"" }.joined(separator: ", ")
+        let trash = NotesTrashNames.all.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\"" }.joined(separator: ", ")
         return """
         set gmtOffset to time to GMT
+        set trashNames to {\(trash)}
         tell application "Notes"
             set refDate to current date
             set year of refDate to 2001
@@ -518,7 +522,7 @@ enum NotesScriptRead {
                     try
                         set isLocked to (password protected of nt)
                     end try
-                    if folderName is not "Recently Deleted" and not isLocked then
+                    if trashNames does not contain folderName and not isLocked then
                         set epochSecs to ((modification date of nt) - refDate) + 978307200 - gmtOffset
                         set output to output & epochSecs & FS & (name of nt) & FS & folderName & FS & (plaintext of nt) & RS
                         set kept to kept + 1
@@ -528,5 +532,26 @@ enum NotesScriptRead {
             return output
         end tell
         """
+    }
+}
+
+/// Every name Notes gives its Recently Deleted folder, one per language, read from Notes' own
+/// translations: the folder shows under the Mac's language ("Zuletzt gelöscht"), and a script
+/// has only the name to tell it by. English alone when the translations can't be read.
+/// service/tools/notes_write.py reads the same file.
+enum NotesTrashNames {
+    static let file = "/System/Library/PrivateFrameworks/NotesShared.framework/Versions/A/Resources/Localizable.loctable"
+
+    static let all: [String] = names(from: NSDictionary(contentsOfFile: file) as? [String: Any])
+
+    static func names(from table: [String: Any]?) -> [String] {
+        var found: Set<String> = ["Recently Deleted"]
+        for strings in (table ?? [:]).values {
+            if let name = (strings as? [String: Any])?["Recently Deleted"] as? String,
+               !name.isEmpty, name.count <= 80, !name.contains("\n") {
+                found.insert(name)
+            }
+        }
+        return found.sorted()
     }
 }

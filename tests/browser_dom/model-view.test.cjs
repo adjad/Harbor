@@ -306,3 +306,18 @@ test('a dropped in-scope non-link control is counted and makes the view partial'
   assert.ok(view.gaps.not_navigable_removed >= 1);
   assert.equal(view.coverage, 'partial');
 });
+
+test('sign-out, delete and pay links in other languages, and other course sites, are excluded', () => {
+  const yes = ['/konto/abmelden', '/cerrar-sesion', '/compte/deconnexion', '/uitloggen', '/artikel/loeschen/5',
+    '/carrito/pagar', '/panier/paiement', '/warenkorb/zur-kasse',
+    '/mod/quiz/startattempt.php?cmid=5', '/mod/quiz/attempt.php?attempt=9',
+    '/mod/assign/view.php?id=4&action=editsubmission', '/webapps/assessment/take/launchAssessment.jsp?course_id=1',
+    '/d2l/lms/quizzing/user/attempt/quiz_start_frame_auto.d2l?ou=1'];
+  for (const p of yes) {
+    assert.ok(M.consequentialReasons('https://x.invalid' + p, '', 'generic').length > 0, p);
+  }
+  for (const p of ['/mod/quiz/view.php?id=5', '/mod/assign/view.php?id=4', '/kurse/mathematik', '/cours/histoire',
+    '/d2l/le/content/1/Home']) {
+    assert.deepEqual(M.consequentialReasons('https://x.invalid' + p, '', 'generic'), [], p);
+  }
+});

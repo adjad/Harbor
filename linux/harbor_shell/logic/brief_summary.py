@@ -752,7 +752,11 @@ class BriefMail:
     # Tags that change what the email means, so they win when repeats collapse.
     CHANGE_TAGS: frozenset[str] = frozenset({"Canceled", "Declined", "Updated"})
     PREFIXES: list[tuple[str, str]] = [
-        ("re", "Re"), ("fwd", "Fwd"), ("fw", "Fwd"), ("canceled", "Canceled"), ("cancelled", "Canceled"),
+        ("re", "Re"), ("fwd", "Fwd"), ("fw", "Fwd"),
+        # What mail programs in other languages write for Re and Fwd.
+        ("aw", "Re"), ("sv", "Re"), ("vs", "Re"), ("antw", "Re"), ("res", "Re"), ("rif", "Re"), ("odp", "Re"),
+        ("wg", "Fwd"), ("tr", "Fwd"), ("rv", "Fwd"), ("enc", "Fwd"), ("vl", "Fwd"), ("doorst", "Fwd"),
+        ("canceled", "Canceled"), ("cancelled", "Canceled"),
         ("canceled event", "Canceled"), ("updated invitation", "Updated"), ("invitation", "Invite"),
         ("accepted", "Accepted"), ("declined", "Declined"), ("tentatively accepted", "Tentative"),
     ]
