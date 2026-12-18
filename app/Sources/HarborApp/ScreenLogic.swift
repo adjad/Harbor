@@ -331,6 +331,53 @@ enum ScreenLogic {
         ["ok": false, "error": code, "detail": detail]
     }
 
+    // MARK: - Typing (when an app ignores a value write)
+
+    /// UTF-16 units per synthesized key event at most.
+    static let typingChunkUnits = 20
+
+    /// Why `text` can't be typed key by key, or nil. A line break would arrive
+    /// as Return (which can submit a form) and a tab as Tab (which moves to
+    /// another field), so text with either, or with any other control
+    /// character, is never typed: only written as the field's value.
+    static func typingRefusal(_ text: String) -> String? {
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\n", "\r", "\u{2028}", "\u{2029}", "\u{0085}", "\u{000B}", "\u{000C}":
+                return "The app didn't take the text as a value, and Harbor doesn't type a line break, which could press Return."
+            default:
+                if scalar.properties.generalCategory == .control {
+                    return "The app didn't take the text as a value, and Harbor doesn't type tabs or control characters."
+                }
+            }
+        }
+        return nil
+    }
+
+    /// `text` cut into pieces of at most `maxUnits` UTF-16 units for typing,
+    /// never inside a grapheme cluster (so never inside a surrogate pair).
+    /// Joined, the pieces are exactly `text`. Nil when one grapheme cluster is
+    /// itself longer than `maxUnits`.
+    static func typingChunks(_ text: String, maxUnits: Int = typingChunkUnits) -> [String]? {
+        guard maxUnits > 0 else { return nil }
+        var chunks: [String] = []
+        var current = ""
+        var units = 0
+        for character in text {
+            let size = String(character).utf16.count
+            if size > maxUnits { return nil }
+            if units + size > maxUnits {
+                chunks.append(current)
+                current = ""
+                units = 0
+            }
+            current.append(character)
+            units += size
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
     // MARK: - Key combinations
 
     struct KeyCombo: Equatable {

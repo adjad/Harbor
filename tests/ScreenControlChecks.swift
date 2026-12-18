@@ -160,6 +160,31 @@ struct ScreenControlChecks {
               && L.parseCombo("cmd+s+t") == nil && L.parseCombo("f13") == nil && L.parseCombo("cmd+é") == nil,
               "malformed combinations refused")
 
+        // Typing when a value write is ignored: whole grapheme clusters, at most
+        // 20 UTF-16 units a piece, never a line break, tab or control character.
+        check(L.typingChunks("") == [] && L.typingChunks("hello") == ["hello"], "short text is one piece")
+        let longText = String(repeating: "abcdefghij", count: 5)
+        let pieces = L.typingChunks(longText) ?? []
+        check(pieces.count == 3 && pieces.joined() == longText && pieces.allSatisfy { $0.utf16.count <= 20 }, "cut at 20 units")
+        let emoji = String(repeating: "\u{1F600}", count: 15)          // 2 units each
+        let emojiPieces = L.typingChunks(emoji) ?? []
+        check(emojiPieces.joined() == emoji && emojiPieces.allSatisfy { $0.utf16.count <= 20 && $0.utf16.count % 2 == 0 },
+              "surrogate pairs never split")
+        let family = "a" + String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", count: 3)  // 8 units each
+        let familyPieces = L.typingChunks(family) ?? []
+        check(familyPieces.joined() == family && familyPieces.allSatisfy { $0.utf16.count <= 20 }
+              && familyPieces.dropFirst().allSatisfy { $0.count >= 1 && $0.unicodeScalars.first != "\u{200D}" },
+              "grapheme clusters never split")
+        check(L.typingChunks("e\u{301}" + String(repeating: "x", count: 19)) == ["e\u{301}" + String(repeating: "x", count: 18), "x"],
+              "a combining mark stays with its letter")
+        check(L.typingChunks("a" + String(repeating: "\u{301}", count: 25)) == nil, "an over-long cluster can't be typed")
+        check(L.typingChunks("abc", maxUnits: 0) == nil, "no zero-size pieces")
+        for broken in ["one\ntwo", "one\rtwo", "a\r\nb", "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "tab\there", "bell\u{7}"] {
+            check(L.typingRefusal(broken) != nil, "never typed: \(broken.unicodeScalars.map { $0.value })")
+        }
+        check(L.typingRefusal("one\ntwo")?.contains("line break") == true, "the detail names the line break")
+        check(L.typingRefusal("Meeting moved to 3 pm, café ✓ \u{1F600}") == nil, "ordinary text is typed")
+
         // Menu titles.
         check(L.menuForm("  Export   as PDF... ") == "export as pdf…", "trimmed, spaces collapsed, ... is …, lower case")
         check(L.menuMatch("Export", in: ["Open…", "Export…"]) == 1, "a request without … finds the item that has it")
@@ -243,6 +268,20 @@ struct ScreenControlChecks {
             check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by bundle id")
             check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
         }
+        let tools: [(String, String)] = [
+            ("com.raycast.macos", "Raycast"), ("com.runningwithcrayons.Alfred", "Alfred 5"),
+            ("at.obdev.LaunchBar", "LaunchBar"), ("com.apple.ActivityMonitor", "Activity Monitor"),
+            ("com.apple.DiskUtility", "Disk Utility"), ("com.apple.MigrateAssistant", "Migration Assistant"),
+            ("com.apple.bootcampassistant", "Boot Camp Assistant"), ("com.apple.DirectoryUtility", "Directory Utility"),
+            ("com.apple.Console", "Console"), ("com.apple.keychainaccess", "Keychain Access"),
+        ]
+        for (bundle, name) in tools {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by bundle id")
+            check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
+        }
+        check(L.floorReason(bundleID: "", appName: "Keeper") != nil, "Keeper by its bare name")
+        check(L.floorReason(bundleID: "com.apple.Preview", appName: "Preview") == nil
+              && L.floorReason(bundleID: "com.apple.calculator", appName: "Calculator") == nil, "other Apple apps allowed")
         for bundle in ["com.apple.dt.Instruments", "com.exafunction.anything", "com.nordsec.nordvpn",
                        "com.example.HarborPreview", "dev.harbor.helper"] {
             check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by prefix or word")

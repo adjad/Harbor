@@ -282,31 +282,76 @@ enum ScreenActor {
         Thread.sleep(forTimeInterval: 0.06)
         if holds(el, text) { return .done(settler.wait()) }
 
-        // The app ignored the value: focus the field, select all, and paste
-        // (the exact text, never typed key by key). Only when the field itself
-        // has the keyboard and no password field does.
+        // The app ignored the value. Typing key by key is the fallback, and
+        // the person's clipboard is never involved: an app that handles the
+        // keys late can only ever get the text Harbor was told to type.
+        if let refusal = ScreenLogic.typingRefusal(text) {
+            return .failed(ScreenFailure(ScreenLogic.errFailed, refusal), settler.wait())
+        }
+        guard let chunks = ScreenLogic.typingChunks(text) else {
+            return .failed(ScreenFailure(ScreenLogic.errFailed, "That text has a character Harbor can't type."), settler.wait())
+        }
+        // Focus the field; then select all and type, only while the field itself
+        // has the keyboard in the app in front and no password field does.
         AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.08)
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == record.pid,
-              holdsFocus(el, pid: record.pid) else {
-            return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text, and Harbor couldn't put the cursor in that field."),
-                           settler.wait())
-        }
-        if IsSecureEventInputEnabled() {
-            return .failed(ScreenFailure(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there."),
-                           settler.wait())
+        if let problem = typingProblem(el, pid: record.pid) {
+            return .failed(problem, settler.wait())
         }
         post(keyCode: keyCode(for: "a", fallback: 0x00), flags: .maskCommand, pid: record.pid)
         Thread.sleep(forTimeInterval: 0.05)
-        if text.isEmpty {
+        if chunks.isEmpty {
             post(keyCode: 0x33, flags: [], pid: record.pid)
-        } else if !paste(text, into: el, pid: record.pid) {
-            return .failed(ScreenFailure(ScreenLogic.errFailed, "The field lost the cursor before Harbor could paste."),
-                           settler.wait())
+        }
+        for chunk in chunks {
+            // Checked before every piece: if the field lost the keyboard, the
+            // rest is not typed anywhere.
+            if let problem = typingProblem(el, pid: record.pid) {
+                return .failed(problem, settler.wait())
+            }
+            typeChunk(chunk, pid: record.pid)
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        while !holds(el, text), ProcessInfo.processInfo.systemUptime - started < 1.5 {
+            Thread.sleep(forTimeInterval: 0.05)
         }
         let settled = settler.wait()
         if holds(el, text) { return .done(settled) }
         return .failed(ScreenFailure(ScreenLogic.errFailed, "The app didn't take the text."), settled)
+    }
+
+    /// Why Harbor must not type into `el` now, or nil: the app is no longer in
+    /// front, the field (or something inside it) no longer has the keyboard,
+    /// or a password field has it.
+    private static func typingProblem(_ el: AXUIElement, pid: pid_t) -> ScreenFailure? {
+        if IsSecureEventInputEnabled() {
+            return ScreenFailure(ScreenLogic.errBlocked, "A password field has the keyboard; Harbor doesn't type there.")
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            return ScreenFailure(ScreenLogic.errStale, "A different app came to the front; Harbor stopped typing.")
+        }
+        guard holdsFocus(el, pid: pid) else {
+            return ScreenFailure(ScreenLogic.errStale, "That field doesn't have the keyboard; Harbor stopped typing.")
+        }
+        return nil
+    }
+
+    /// Types `chunk` (at most ScreenLogic.typingChunkUnits UTF-16 units, whole
+    /// grapheme clusters) into `pid` as one Unicode key press, down and up,
+    /// marked as Harbor's own input.
+    private static func typeChunk(_ chunk: String, pid: pid_t) {
+        let units = Array(chunk.utf16)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+            event.flags = []
+            units.withUnsafeBufferPointer { buffer in
+                event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+            event.postToPid(pid)
+            lastPostedAt = ProcessInfo.processInfo.systemUptime
+        }
+        Thread.sleep(forTimeInterval: 0.015)
+        lastPostedAt = ProcessInfo.processInfo.systemUptime
     }
 
     /// Whether the app's focused element is `el` or inside it (a web field
@@ -332,57 +377,6 @@ enum ScreenActor {
         let now = ScreenAX.text(ScreenAX.attr(el, kAXValueAttribute as String)) ?? ""
         let norm = { (s: String) in s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n") }
         return norm(now) == norm(text)
-    }
-
-    /// Pastes exactly `text` into the field `el` of `pid` with ⌘V, then gives
-    /// the person's clipboard back.
-    ///
-    /// The text is written for this Mac only (no Universal Clipboard) and
-    /// marked transient and concealed, so clipboard managers skip it. Right
-    /// before ⌘V the field (or something inside it) must still hold the
-    /// keyboard in the app in front; otherwise the clipboard is given back at
-    /// once and this answers false. The person's clipboard is put back only
-    /// once the field holds the text or after 1.5 s, and only if nothing else
-    /// wrote to the pasteboard meanwhile.
-    private static func paste(_ text: String, into el: AXUIElement, pid: pid_t) -> Bool {
-        let (saved, ours): ([[(String, Data)]], Int) = DispatchQueue.main.sync {
-            let board = NSPasteboard.general
-            let items = (board.pasteboardItems ?? []).map { item in
-                item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
-            }
-            _ = board.prepareForNewContents(with: .currentHostOnly)
-            _ = board.setString(text, forType: .string)
-            _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-            _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-            return (items, board.changeCount)
-        }
-        func giveBack() {
-            DispatchQueue.main.sync {
-                let board = NSPasteboard.general
-                guard board.changeCount == ours else { return }
-                board.clearContents()
-                guard !saved.isEmpty else { return }
-                let items: [NSPasteboardItem] = saved.map { pairs in
-                    let item = NSPasteboardItem()
-                    for (type, data) in pairs { _ = item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
-                    return item
-                }
-                _ = board.writeObjects(items)
-            }
-        }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, holdsFocus(el, pid: pid),
-              !IsSecureEventInputEnabled() else {
-            giveBack()
-            return false
-        }
-        post(keyCode: keyCode(for: "v", fallback: 0x09), flags: .maskCommand, pid: pid)
-        let started = ProcessInfo.processInfo.systemUptime
-        repeat {
-            Thread.sleep(forTimeInterval: 0.05)
-            if holds(el, text) { break }
-        } while ProcessInfo.processInfo.systemUptime - started < 1.5
-        giveBack()
-        return true
     }
 
     // MARK: key

@@ -24,7 +24,7 @@ enum ScreenFloor {
 
     /// Checked in this order; the first match gives the reason.
     static let groups: [Listing] = [passwords, systemAgents, systemSettings, terminals, scripting, codeEditors,
-                                    remoteControl, virtualMachines]
+                                    remoteControl, virtualMachines, launchersAndSystemTools]
 
     // MARK: Password managers
 
@@ -46,7 +46,7 @@ enum ScreenFloor {
             "com.keepersecurity.", "com.apple.passwords", "com.apple.keychainaccess",
         ],
         // "passwords" only whole: the word is too common to match as a prefix.
-        names: ["passwords"],
+        names: ["passwords", "keeper"],
         namePrefixes: [
             "1password", "bitwarden", "dashlane", "lastpass", "keepassxc", "enpass", "nordpass",
             "proton pass", "keychain access", "macpass", "strongbox", "keeper password",
@@ -172,6 +172,23 @@ enum ScreenFloor {
         bundlePrefixes: ["com.docker.", "com.utmapp.", "com.parallels.", "com.vmware.", "org.virtualbox."],
         names: ["docker", "docker desktop", "utm", "virtualbox", "vmware fusion"],
         namePrefixes: ["parallels desktop", "vmware fusion"])
+
+    // MARK: Launchers and system tools (run commands, end processes, erase disks, move accounts)
+    // Keychain Access is already refused as a password manager (above).
+
+    static let launchersAndSystemTools = Listing(
+        reason: "Harbor never uses launchers or system tools.",
+        bundleIDs: [
+            "com.raycast.macos", "at.obdev.launchbar", "com.apple.activitymonitor", "com.apple.diskutility",
+            "com.apple.migrateassistant", "com.apple.bootcampassistant", "com.apple.directoryutility",
+            "com.apple.console",
+        ],
+        bundlePrefixes: ["com.raycast.", "com.runningwithcrayons.", "at.obdev.launchbar"],
+        names: [
+            "raycast", "launchbar", "activity monitor", "disk utility", "migration assistant",
+            "boot camp assistant", "directory utility", "console",
+        ],
+        namePrefixes: ["alfred"])
 
     // MARK: Harbor itself
 
