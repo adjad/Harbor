@@ -381,7 +381,10 @@ SAFE_WORDS = frozenset({
     "options",
 })
 # A label led by one of these only changes what is shown ("Show prices", "Sort by date").
-VIEW_VERBS = frozenset({"show", "hide", "view", "expand", "collapse", "sort", "filter", "zoom"})
+VIEW_VERBS = frozenset({"show", "hide", "view", "sort", "filter"})
+# Safe in a native app, but on a web page "Next" can be the step that commits and
+# "Cancel" can cancel an order.
+BROWSER_UNSAFE_WORDS = frozenset({"next", "cancel"})
 # Safe outside web browsers only: in a native app they close a local edit or sheet.
 NATIVE_SAFE_WORDS = frozenset({"done", "ok", "save"})
 # A request word covers a label word of the same group ("add a reminder" covers "New").
@@ -693,6 +696,7 @@ def _stem(word: str) -> str:
 _SAFE_STEMS = frozenset(_stem(w) for w in SAFE_WORDS)
 _VIEW_VERB_STEMS = frozenset(_stem(w) for w in VIEW_VERBS)
 _NATIVE_SAFE_STEMS = frozenset(_stem(w) for w in NATIVE_SAFE_WORDS)
+_BROWSER_UNSAFE_STEMS = frozenset(_stem(w) for w in BROWSER_UNSAFE_WORDS)
 _GROUP_STEMS = tuple(frozenset(_stem(w) for w in g) for g in SYNONYM_GROUPS)
 _ONE_WAY_STEMS = {_stem(k): frozenset(_stem(w) for w in v) for k, v in COVERED_ONE_WAY.items()}
 
@@ -727,18 +731,31 @@ def _stems(text: str) -> frozenset[str]:
     return frozenset(out)
 
 
+# Joins two things in one label: "View and continue" is not only a view.
+_JOINED = re.compile(r"(?i)\b(?:and|then|plus)\b|[&+,;/|:>]")
+VIEW_LABEL_WORDS = 4
+
+
+def _view_only(label: str, words: list[str]) -> bool:
+    """A native app's "Show Path Bar", "Sort By Name", "Hide Toolbar": led by a view
+    verb, short, and one thing only. Never in a browser, where a page writes the label."""
+    return (_stem(words[0]) in _VIEW_VERB_STEMS and len(words) <= VIEW_LABEL_WORDS
+            and not _JOINED.search(label))
+
+
 def covered(label: str, request: str, *, native: bool = True, safe: bool = True) -> bool:
     """True when every meaningful word of `label` is digits, a SAFE_WORDS word (and,
     outside browsers, NATIVE_SAFE_WORDS), or said in the request: in the task and,
     inside a use_app call, in the person's own message too (turn.person_said).
-    A label led by a VIEW_VERBS word ("Show prices", "Sort by name") only changes the
-    view, so its other words need not be said. `safe=False` (money words) takes
+    Outside browsers, a short label led by a VIEW_VERBS word that names one thing
+    ("Show Path Bar", "Sort By Name") only changes the view, so its other words need
+    not be said. `safe=False` (money words) takes
     neither shortcut: the words must be said."""
     words = _meaningful(label)
     if not words:
         text = canonical(label).replace(" ", "")
         return bool(text) and all(c.isdigit() or c in SAFE_GLYPHS for c in text)
-    if safe and _stem(words[0]) in _VIEW_VERB_STEMS:
+    if safe and native and _view_only(label, words):
         return True
     task = _stems(request)
     person = person_words()
@@ -747,7 +764,8 @@ def covered(label: str, request: str, *, native: bool = True, safe: bool = True)
         if w.isdigit():
             continue
         st = _stem(w)
-        if safe and (st in _SAFE_STEMS or (native and st in _NATIVE_SAFE_STEMS)):
+        if safe and (st in _SAFE_STEMS or (native and st in _NATIVE_SAFE_STEMS)) \
+                and (native or st not in _BROWSER_UNSAFE_STEMS):
             continue
         if not _said(st, task) or (mine is not None and not _said(st, mine)):
             return False

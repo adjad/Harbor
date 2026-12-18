@@ -1067,7 +1067,7 @@ POINTED = [
     ("Zoom In", "button", PAGE, "Maps", "com.apple.Maps"),
     ("Bold", "button", "make it bold", "Pages", "com.apple.iWork.Pages"),
     ("Close", "button", PAGE, "Notes", "com.apple.Notes"),
-    ("Cancel", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Cancel", "button", PAGE, "Notes", "com.apple.Notes"),
     ("Inbox", "button", "check my mail", "Mail", "com.apple.mail"),
     ("Today", "button", "show my day", "Calendar", "com.apple.iCal"),
     ("Week", "tab", "show the week", "Calendar", "com.apple.iCal"),
@@ -1081,7 +1081,7 @@ POINTED = [
     ("Open", "button", "show me the file", "Finder", "com.apple.finder"),
     ("Mark as Read", "button", "mark it as read", "Mail", "com.apple.mail"),
     ("Search", "button", PAGE, "Safari", "com.apple.Safari"),
-    ("Next Page", "link", PAGE, "Safari", "com.apple.Safari"),
+    ("Next Page", "link", "go to the next page", "Safari", "com.apple.Safari"),
     ("Get Info", "button", "get info on this file", "Finder", "com.apple.finder"),
     ("Rename", "button", "rename the file", "Finder", "com.apple.finder"),
     ("Duplicate", "button", "duplicate this note", "Notes", "com.apple.Notes"),
@@ -1089,13 +1089,13 @@ POINTED = [
     ("Add to Favorites", "button", "add this to favorites", "Safari", "com.apple.Safari"),
     ("Play", "button", PAGE, "Music", "com.apple.Music"),
     ("Shuffle", "button", PAGE, "Music", "com.apple.Music"),
-    ("Show Prices", "button", PAGE, "Safari", "com.apple.Safari"),
+    ("Show Prices", "button", PAGE, "Numbers", "com.apple.iWork.Numbers"),
     ("›", "button", PAGE, "Safari", "com.apple.Safari"),
     ("2", "link", PAGE, "Safari", "com.apple.Safari"),
     ("Reminders", "row", PAGE, "Reminders", "com.apple.reminders"),
     ("Skipping intro", "button", "skip the intro", "TV", "com.apple.TV"),
     ("Order history", "button", "show my order history", "Safari", "com.apple.Safari"),
-    ("Show all comments", "checkbox", PAGE, "Safari", "com.apple.Safari"),
+    ("Show all comments", "checkbox", PAGE, "Pages", "com.apple.iWork.Pages"),
     ("Dark mode", "switch", "turn on dark mode", "Notes", "com.apple.Notes"),
 ]
 
@@ -1108,6 +1108,28 @@ def test_b1_round4_pointed_at_or_view_controls_run(label, role, asked, app, bund
         assert v.risk == "confirm"           # "Order" first on a button keeps its card (note 9: left asking)
         return
     assert v.risk == "allow", (label, asked, v.reason)
+
+
+@pytest.mark.parametrize("label, asked", [
+    ("View and continue", "show my bill"), ("Show me the money", "show my bill"), ("Sort it out", "sort by date"),
+    ("Show bill and settle", "show my bill"), ("Zoom Pro", "zoom in"), ("Expand coverage", "expand this"),
+    ("Hide my email", "hide this"), ("Next", "show my bill"), ("Next: review and place", "show my bill"),
+    ("Cancel", "show my bill"), ("Show Prices", "summarize this page"), ("Show all comments", "summarize this page"),
+    ("Dismiss and enroll", "dismiss this"), ("Back up now", "go back"), ("Copy to all devices", "copy this"),
+    ("Mute everyone", "mute"), ("Skip trial and start plan", "skip this"), ("Select all and remove", "select all"),
+])
+@pytest.mark.parametrize("role", ["button", "link"])
+def test_b1_round4_in_a_browser_a_view_word_does_not_carry_the_rest_of_a_label(label, asked, role):
+    """A page writes its own labels: a view verb in front, or "Next", proves nothing there."""
+    snap = make_snapshot("Safari", [make_node(1, role, label, can_press=True)], bundle_id="com.apple.Safari")
+    assert untrusted(P(1), snap, request=asked).risk == "confirm", label
+
+
+@pytest.mark.parametrize("label", ["View and continue", "Show bill and settle", "Show, then send", "Sort & submit",
+                                   "View the whole of my long account statement"])
+def test_b1_round4_a_native_view_label_must_be_short_and_one_thing(label):
+    snap = make_snapshot("Ledger", [make_node(1, "button", label, can_press=True)], bundle_id="com.example.ledger")
+    assert untrusted(P(1), snap, request="summarize this page").risk == "confirm", label
 
 
 @pytest.mark.parametrize("path, asked", [(("View", "Show Sidebar"), PAGE), (("File", "Export as PDF…"), "export as PDF"),
