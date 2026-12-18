@@ -4895,8 +4895,12 @@ async def agent(body: dict[str, Any]):
     async def runner():
         from service.inference.power_tier import CHAT, power_tier
         from service.safety.cloud_mask import conversation as cloud_mask_conversation
+        from service.screen.turn import started_here as app_control_started_here
         # A cloud model's identifier placeholders are numbered per conversation.
-        with diagnostics.use(trace), power_tier(CHAT), cloud_mask_conversation(sid):
+        # App control runs only for a turn asked on this Mac: the phone gateway
+        # marks every turn it forwards (service/phone_gateway/app.py).
+        with diagnostics.use(trace), power_tier(CHAT), cloud_mask_conversation(sid), \
+                app_control_started_here(body.get("origin") != "phone"):
             if not test_mode:
                 from service.inference.use_log import note_user_message
                 note_user_message(sid, prompt)     # links to this conversation's last exchange

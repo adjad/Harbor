@@ -121,11 +121,12 @@ class HostDriver:
 class FirstUseDriver:
     """Lets nothing from an app through until the person allowed Harbor to use it.
 
-    A window from an app not yet allowed is held back and one card asks: "Always
-    allow" remembers the app (a use_app grant scoped to its bundle id), "Allow once"
-    covers this task only. A "no", a block the person set, or no one to ask, and the
-    loop gets ScreenError(ERR_BLOCKED) instead of the window (for an action, a
-    refusal with no snapshot)."""
+    A window from an app on the never list (service/screen/risk.py) is refused at
+    once, with no card and nothing remembered. A window from an app not yet allowed
+    is held back and one card asks: "Always allow" remembers the app (a use_app grant
+    scoped to its bundle id), "Allow once" covers this task only. A "no", a block the
+    person set, or no one to ask, and the loop gets ScreenError(ERR_BLOCKED) instead
+    of the window (for an action, a refusal with no snapshot)."""
 
     def __init__(self, inner, *, ask: Callable[[Snapshot], Awaitable[bool]]) -> None:
         self._inner = inner
@@ -134,7 +135,11 @@ class FirstUseDriver:
         self._refused: set[str] = set()
 
     async def _refusal(self, snap: Snapshot) -> str | None:
-        from service.screen import settings
+        from service.screen import risk, settings
+        # A never-list app is refused before anything else: no card is raised for it
+        # and no grant is ever stored, whatever the person might answer.
+        if (never := risk.blocked(snap)) is not None:
+            return never
         key = snap.bundle_id or snap.app_name
         name = _one_line(snap.app_name or snap.bundle_id or "this app", 60)
         said = f"You didn't allow Harbor to use {name}."
@@ -186,9 +191,12 @@ class TurnGate:
     resolve like every other card, and a review run or a picture turn is handled
     there too. With no turn bound nothing can be answered: confirm is False."""
 
-    def __init__(self, turn: Turn | None, *, request: str) -> None:
+    def __init__(self, turn: Turn | None, *, request: str, switch_on=None) -> None:
         self._turn = turn
+        # `request` is the use_app task, which the main model wrote: the cards call it
+        # "the task", never "you asked".
         self._request = _one_line(request, 300)
+        self._switch_on = switch_on
 
     async def _confirm(self, action: dict) -> bool:
         approver = getattr(self._turn, "approver", None)
@@ -203,7 +211,7 @@ class TurnGate:
         """One risky step. Never grantable: no standing answer covers the next one."""
         title = _one_line(card.title, 160) or "Do this in the app in front"
         why = _one_line(card.reason, 300)
-        preview = "\n".join(line for line in (why, f"You asked: “{self._request}”") if line)
+        preview = "\n".join(line for line in (why, f"The task: “{self._request}”") if line)
         return await self._confirm({
             "id": _card_id(), "tool": TOOL,
             "args": {"app": _one_line(card.app_name, 60), "bundle_id": card.bundle_id},
@@ -217,7 +225,7 @@ class TurnGate:
             "args": {"app": name, "bundle_id": snap.bundle_id},
             "reason": f"Let Harbor use {name}?",
             "preview": (f"Harbor will read {name}'s window and press, type and choose menu items there.\n"
-                        f"You asked: “{self._request}”")})
+                        f"The task: “{self._request}”")})
 
     async def status(self, text: str) -> None:
         emit = getattr(self._turn, "emit", None)
@@ -230,9 +238,16 @@ class TurnGate:
             pass
 
     def stopped(self) -> bool:
-        # Stopping an Ask turn cancels its task; the cancellation reaches the loop
-        # wherever it is waiting, and the loop ends the task on its way out.
-        return False
+        """True once app control's switch is no longer on (checked before every
+        action: one small file read). Stopping an Ask turn cancels its task instead;
+        the cancellation reaches the loop wherever it is waiting."""
+        if self._switch_on is not None:
+            return self._switch_on() is not True
+        from service.screen import settings
+        try:
+            return settings.enabled() is not True
+        except Exception:  # noqa: BLE001 - an unreadable switch is an off switch
+            return True
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +310,11 @@ def _grammar_refused(exc: BaseException) -> bool:
 
 class LocalCompleter:
     """The contract's Completer: one non-streaming call, thinking off, temperature 0,
-    the step's grammar as the engine's structured-output option."""
+    the step's grammar as the engine's structured-output option.
+
+    The messages hold the numbered reading of another app's window, field values
+    included, so the call is never written to "Learn from my use"
+    (`record_use=False`, service/inference/omlx_client.py)."""
 
     def __init__(self, client, model: str, *, clock: Callable[[], float] = time.monotonic) -> None:
         self.client = client
@@ -304,7 +323,7 @@ class LocalCompleter:
 
     async def __call__(self, messages: list[dict[str, str]], *, grammar: str,
                        max_tokens: int) -> Completion:
-        extra: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
+        extra: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}, "record_use": False}
         if grammar and not _GRAMMAR_REFUSED[0]:
             extra["structured_outputs"] = {"grammar": grammar}
         started = self._clock()

@@ -1418,10 +1418,13 @@ class OMLXClient:
 
     async def chat(self, model: str, messages: list[dict[str, Any]], **kwargs) -> dict[str, Any]:
         """Non-streaming chat completion; see `_chat`. A cloud request leaves with
-        emails, phones and card numbers masked, and the reply comes back unmasked."""
+        emails, phones and card numbers masked, and the reply comes back unmasked.
+        `record_use=False` keeps this one call out of "Learn from my use" (app
+        control's own calls, which carry another app's window text)."""
+        record_use = kwargs.pop("record_use", True) is not False
         masker = self._cloud_masker()
         if masker is None:
-            pending = _start_use_log(self, model, messages, kwargs)
+            pending = _start_use_log(self, model, messages, kwargs) if record_use else None
             data = await self._chat(model, messages, **kwargs)
             if pending is not None:
                 try:

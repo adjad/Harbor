@@ -362,16 +362,19 @@ def test_hello_with_backend_down_is_still_200(env):
 def test_agent_body_is_filtered_and_debug_forced_off(env):
     r = env.client.post("/phone/v1/agent", headers=env.auth, json={
         "prompt": "hello", "session_id": "abc_123-X", "debug": True, "test_mode": True,
-        "model": "evil", "extra": {"a": 1}})
+        "model": "evil", "extra": {"a": 1}, "origin": "mac"})
     assert r.status_code == 200
-    assert env.upstream.body() == {"prompt": "hello", "session_id": "abc_123-X", "debug": False}
+    # "origin" is the gateway's own marker (app control refuses phone turns); a
+    # phone's attempt to set it is dropped like any other field.
+    assert env.upstream.body() == {"prompt": "hello", "session_id": "abc_123-X", "debug": False,
+                                   "origin": "phone"}
     assert env.upstream.requests[-1].url.path == "/agent"
     assert "authorization" not in env.upstream.requests[-1].headers
 
 
 def test_agent_without_session_id_sends_none(env):
     env.client.post("/phone/v1/agent", headers=env.auth, json={"prompt": "hi", "session_id": None})
-    assert env.upstream.body() == {"prompt": "hi", "debug": False}
+    assert env.upstream.body() == {"prompt": "hi", "debug": False, "origin": "phone"}
 
 
 def test_agent_sse_passes_through_in_order(env):

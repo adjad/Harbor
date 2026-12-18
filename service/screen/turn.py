@@ -7,13 +7,23 @@ binds them for exactly one turn, in a ContextVar reset however the turn returns 
 raises. A tool runs in the turn's own task, or in a task created from it, so it
 sees the binding; anything outside a turn (a scheduled run, a test, a workflow
 step) sees None, and then no card can be answered yes.
+
+Where the turn started is kept apart from that (`started_here`). Only an /agent
+request that did not come through the phone gateway (service/main.py's runner,
+from the marker the gateway itself adds to the body it forwards) is "on this
+Mac". Anything else, a phone turn and anything outside an /agent request,
+reads as not on this Mac, and app control refuses it (REMOTE_REFUSAL): nobody
+may be at the Mac to see what it does.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any
+from typing import Any, Iterator
+
+REMOTE_REFUSAL = "App control only runs when you ask on this Mac."
 
 
 @dataclass(frozen=True)
@@ -30,8 +40,26 @@ _TURN: ContextVar[Turn | None] = ContextVar("harbor_screen_turn", default=None)
 _POSITIONAL = ("client", "model", "messages", "emit", "approver")
 
 
+_ON_THIS_MAC: ContextVar[bool] = ContextVar("harbor_screen_on_this_mac", default=False)
+
+
 def current() -> Turn | None:
     return _TURN.get()
+
+
+def on_this_mac() -> bool:
+    """True only inside an /agent turn that was asked on this Mac (not the phone)."""
+    return _ON_THIS_MAC.get() is True
+
+
+@contextmanager
+def started_here(on_mac: bool) -> Iterator[None]:
+    """Mark the turn run inside this block as asked on this Mac (True) or not."""
+    token = _ON_THIS_MAC.set(on_mac is True)
+    try:
+        yield
+    finally:
+        _ON_THIS_MAC.reset(token)
 
 
 def bind(turn: Turn | None):
