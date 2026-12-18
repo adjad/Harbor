@@ -323,7 +323,26 @@ def _press_shape(req: str, snap: Snapshot):
     return [Action("press", id=node.id)]
 
 
-_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape)
+_GO_TO = re.compile(r"^(?:go|take me|jump|switch)\s+to\s+(?:the\s+)?(.+?)\s+(page|tab|section)$", re.I)
+_GO_ROLES = {"page": ("link", "tab", "radio", "button"), "tab": ("tab", "radio"),
+             "section": ("link", "tab", "radio", "row", "button")}
+
+
+def _go_to_shape(req: str, snap: Snapshot):
+    """'go to the pricing page': the one link, tab or button called exactly that."""
+    m = _GO_TO.match(req)
+    if not m:
+        return None
+    target = norm(_unquote(m.group(1)))
+    roles = _GO_ROLES[m.group(2).lower()]
+    hits = [n for n in snap.nodes if target and n.can_press and n.enabled and not n.secure
+            and n.role in roles and norm(n.label) == target]
+    if len(hits) == 1:
+        return [Action("press", id=hits[0].id)]
+    return _REFUSE if len(hits) > 1 else None
+
+
+_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape, _go_to_shape)
 
 
 def _single(req: str, snap: Snapshot):
@@ -340,6 +359,12 @@ def _single(req: str, snap: Snapshot):
     return _REFUSE if distinct else None
 
 
+# Harbor reads names, not looks: "the blue button", "the one on the left".
+_BY_LOOKS = re.compile(r"(?i)\bthe\s+(?:big|small|large|little|round|blue|red|green|yellow|orange|purple|pink|"
+                       r"grey|gray|black|white|left|right|top|bottom|first|second|third|last)?\s*"
+                       r"(?:blue|red|green|yellow|orange|purple|pink|grey|gray|black|white)\s+"
+                       r"(?:button|one|link|icon|thing|tab|box)\b")
+_POINTING = re.compile(r"(?i)\b(?:the\s+other\s+one|that\s+one|this\s+one|the\s+one\s+(?:on|at|to|in|next)\b)")
 _SECRET_WORDS = re.compile(r"\b(?:password|passcode|passphrase|pin|secret|card number|cvv|cvc)\b", re.I)
 
 
@@ -354,6 +379,10 @@ def settle(request: str, snapshot: Snapshot) -> Action | None:
     req = _clean(request)
     if not req:
         return None
+    if _BY_LOOKS.search(req):
+        return Action("ask", text="I can't see colours or where things sit. What does it say on it?")
+    if _POINTING.search(req) and not quoted(req):
+        return Action("ask", text="Which one do you mean? Tell me its name.")
     m = _PRESS.match(req)
     if m:
         name = _strip_the(_unquote(m.group(1)))

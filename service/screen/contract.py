@@ -323,7 +323,7 @@ class Limits:
 LIMITS_SMALL = Limits(observation_tokens=350, max_nodes=250, max_steps=6,
                       actions_per_turn=1, max_output_tokens=40)
 LIMITS_STANDARD = Limits(observation_tokens=600, max_nodes=400, max_steps=10,
-                         actions_per_turn=3, max_output_tokens=72)
+                         actions_per_turn=1, max_output_tokens=48)
 
 
 def limits_for(model_id: str) -> Limits:

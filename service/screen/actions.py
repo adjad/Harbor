@@ -196,6 +196,9 @@ def _cut_target(rest: str) -> str | None:
     return rest[:last.start()]
 
 
+_SEVERAL = re.compile(r"(?i)\b(?:and|then|as|with|called|named|saying)\b|[,;:]")
+
+
 def slots_from(request: str) -> tuple[str, dict[str, str]]:
     """(request_for_model, slots). Slots are '$1', '$2', … -> literal text.
 
@@ -225,7 +228,9 @@ def slots_from(request: str) -> tuple[str, dict[str, str]]:
                     rest = m.group(1)
                     cut = _cut_target(rest)
                     text = typed_text(cut if cut is not None else rest)
-        if text:
+        # A tail that holds more than one thing ("Jordan Lee as the name and … as the
+        # email") is not one text to type: no slot, the model picks the words.
+        if text and not _SEVERAL.search(text):
             found.append(text)
     slots: dict[str, str] = {}
     for text in found:
@@ -392,6 +397,11 @@ MAX_SPANS = 600
 _SPAN_EDGE = ".,!?;:()[]"
 
 
+SEARCH_ROLES = frozenset({"searchfield", "search"})
+_SEARCHES = re.compile(r"(?i)\b(?:search|find|look\s+(?:for|up)|filter|where)\b")
+_OPENS = re.compile(r"(?i)\b(?:open|launch|start|switch\s+to|bring\s+up)\b")
+
+
 def request_spans(request: str) -> list[str]:
     """Every run of neighbouring words in the request, longest first, with and without
     punctuation at its ends: the only text a reply may type or name as an app when the
@@ -411,7 +421,8 @@ def request_spans(request: str) -> list[str]:
 
 def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | None = None,
             shown_ids: Iterable[int] | None = None, request: str | None = None,
-            done_with_action: bool = True) -> str:
+            done_with_action: bool = True, skip_press: Iterable[int] = (),
+            slots_only: bool = False) -> str:
     """A GBNF grammar for one reply on this window.
 
     `source` is a Snapshot or an observe.Reading (which carries its snapshot and
@@ -421,7 +432,11 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
 
     With `request`, typed text and the app in `open` can only be words of the request
     as they stand there (`request_spans`) or a slot: the model cannot invent text or
-    name an app the person did not. With `done_with_action` False a reply is either
+    name an app the person did not. With `slots_only` (the person put the text in
+    quotes) only a slot can be typed. `open` is offered only when the request asks to
+    open, launch, start or switch to something, and a search field is a `set` target
+    only when the request talks of searching or finding. `skip_press` leaves ids out of `press`: the
+    control just pressed, so the next reply cannot press it again. With `done_with_action` False a reply is either
     actions or an ending, so `done` can only follow a look at what the actions did.
     """
     snap: Snapshot | None = source if isinstance(source, Snapshot) else getattr(source, "snapshot", None)
@@ -431,7 +446,8 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         shown_ids = getattr(source, "shown", None)
     shown = set(shown_ids) if shown_ids is not None else None
     nodes = [n for n in snap.nodes if shown is None or n.id in shown]
-    press_ids = [str(n.id) for n in nodes if n.enabled and n.can_press and not n.secure]
+    skipped = set(skip_press)
+    press_ids = [str(n.id) for n in nodes if n.enabled and n.can_press and not n.secure and n.id not in skipped]
     set_ids = [str(n.id) for n in nodes if n.enabled and n.can_set and not n.secure]
     scroll_ids = [str(n.id) for n in nodes if n.can_scroll]
     slot_names = list((slots or {}).keys())
@@ -444,17 +460,23 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
     spans = request_spans(request) if request is not None else None
     if spans:
         rules.append("span ::= " + _alts(spans))
-    if set_ids and (spans is None or spans or slot_names):
+    if request is not None and not _SEARCHES.search(request):
+        searches = {str(n.id) for n in nodes if n.role in SEARCH_ROLES}
+        set_ids = [i for i in set_ids if i not in searches]
+    only_slots = bool(slots_only and slot_names)
+    typed = spans is None or bool(spans)
+    if set_ids and (typed or slot_names):
         acts.append('"set " sid " " text')
         rules.append(f"sid ::= {_alts(set_ids)}")
-        kinds = (["str"] if spans is None or spans else []) + (["slot"] if slot_names else [])
+        kinds = (["str"] if typed and not only_slots else []) + (["slot"] if slot_names else [])
         rules.append("text ::= " + " | ".join(kinds))
         if slot_names:
             rules.append(f"slot ::= {_alts(slot_names)}")
-        if spans is None:
-            rules.append(f'str ::= "\\"" [^"\\n]{{1,{MAX_SET_CHARS}}} "\\""')
-        elif spans:
-            rules.append('str ::= "\\"" span "\\""')
+        if "str" in kinds:
+            if spans is None:
+                rules.append(f'str ::= "\\"" [^"\\n]{{1,{MAX_SET_CHARS}}} "\\""')
+            else:
+                rules.append('str ::= "\\"" span "\\""')
     acts.append('"key " combo')
     acts.append('"menu \\"" item (" > " item){1,%d} "\\""' % (MAX_MENU_DEPTH - 1))
     if scroll_ids:
@@ -464,7 +486,7 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         acts.append('"scroll " dir')
     if spans is None:
         acts.append(f'"open \\"" [^"\\n]{{1,{MAX_APP_CHARS}}} "\\""')
-    elif spans:
+    elif spans and _OPENS.search(request or ""):
         acts.append('"open \\"" span "\\""')
     rules.append(f'item ::= [^"\\n>]{{1,{MAX_MENU_ITEM_CHARS}}}')
     rules.append(f"dir ::= {_alts(SCROLL_DIRECTIONS)}")

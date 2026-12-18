@@ -208,8 +208,7 @@ def diff(before: Snapshot, after: Snapshot, *, shown: Iterable[int], budget_toke
          keep_words: Iterable[str] = ()) -> Reading:
     """What changed from `before` (as the model last saw it) to `after`.
 
-    A fresh reading (fresh=True) comes back when the app, window title or dialog
-    state changed, or when the diff would cost more than FRESH_SHARE of a fresh
+    A fresh reading (fresh=True) comes back when the app or dialog state changed, or when the diff would cost more than FRESH_SHARE of a fresh
     reading or more than the budget. A node the model never saw counts as added
     when it appears or changes; one never shown that did not change stays unshown.
     Focus moves are one `focus N` line, not two changed lines.
@@ -219,13 +218,16 @@ def diff(before: Snapshot, after: Snapshot, *, shown: Iterable[int], budget_toke
     def fresh() -> Reading:
         return render(after, budget_tokens=budget_tokens, keep_words=keep_words)
 
-    if (before.bundle_id, before.app_name, before.window_title, before.modal) != \
-            (after.bundle_id, after.app_name, after.window_title, after.modal):
+    if (before.bundle_id, before.app_name, before.modal) != (after.bundle_id, after.app_name, after.modal):
         return fresh()
 
     old = {n.id: n for n in before.nodes}
     new_ids = {n.id for n in after.nodes}
     lines: list[str] = []
+    if before.window_title != after.window_title:
+        # One line says the window is another one now; the elements follow as usual,
+        # and a window that really is all new still comes back as a fresh reading.
+        lines.append(f'window is now "{_clip(after.window_title, 60)}"')
     added: set[int] = set()
     for n in after.nodes:
         prev = old.get(n.id)
