@@ -47,6 +47,7 @@ import service.tools.behavior_tools  # noqa: F401    (learned routines: describe
 import service.tools.proactive_tools  # noqa: F401   (get_my_day_plan: the Brief's plan for today)
 import service.study.ask_tools  # noqa: F401,E402  (study_slides, study_make: lecture slides in Ask)
 import service.tools.chat_tools  # noqa: F401,E402  (view_chats: WhatsApp, Slack, Discord)
+import service.screen.tools  # noqa: F401,E402  (use_app: press, type and pick menus in the app in front)
 from service.tools import retrieval_pins as _retrieval_pins  # noqa: E402
 _retrieval_pins.apply(REGISTRY)
 

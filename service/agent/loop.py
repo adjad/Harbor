@@ -2315,6 +2315,8 @@ def _access_notes_scoped(function):
     return wrapped
 
 
+from service.screen.turn import scoped as _screen_turn_scoped  # noqa: E402
+
 # Reads whose result is model-facing evidence, never a user-facing answer.
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
@@ -2337,6 +2339,7 @@ def _lock_request_scoped(function):
 @_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
+@_screen_turn_scoped     # binds this turn's approver and emit for app control's cards
 async def run_agent(
     client: OMLXClient,
     model: str,
@@ -3484,6 +3487,9 @@ async def run_agent(
             # order is relevance order; measured menus stay well under it).
             admitted = [s for s in admitted if remote_tool_allowed(s["function"]["name"])]
             admitted = admitted[:remote_only_profile().tools]
+        if not _meeting_local_client(client):
+            # App control reads the screen: only the engine on this Mac is offered it.
+            admitted = [s for s in admitted if s["function"]["name"] != "use_app"]
         return admitted
 
     if force_first_tool and _skill_boundary(force_first_tool):

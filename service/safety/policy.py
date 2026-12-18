@@ -5706,6 +5706,20 @@ def _contact_change(args: dict) -> str:
     return f"changes the contact matching “{name}”"
 
 
+def _screen_control_decision() -> Decision:
+    """use_app as a whole. The cards that matter are raised inside it, per step and
+    for each app's first use (service/screen/host.py): never covered by full access
+    or a standing grant. View-only, a review run and a picture turn never run it."""
+    from service.screen import settings
+    if read_only():
+        return Decision(Tier.DENY, "view-only mode: app control is disabled")
+    if review_only() or picture_turn():
+        return Decision(Tier.DENY, "Harbor doesn't use apps in a review run or a request with a picture")
+    if not settings.enabled():
+        return Decision(Tier.DENY, settings.OFF_REASON)
+    return Decision(Tier.ALLOW, "app control: each risky step asks on its own card")
+
+
 def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     """Return the policy decision for a tool action.
 
@@ -5750,6 +5764,10 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
         return never
     if (_KEEP_FLOOR or not full_access()) and (floor := _hard_deny(category, args, tool)) is not None:
         return floor
+    # App control (service/screen): before grants and full access, which never
+    # reach it. On, the call runs and each risky step inside it asks on its own card.
+    if category == "screen_control":
+        return _screen_control_decision()
     # A shell program holding another command's output as an argument (see
     # _nr_shell_program): unknown, not known to be dangerous, so a card in
     # every mode, before grants, so no Always allow and no access mode skips it.
@@ -6165,7 +6183,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
 UNTRUSTED_CONTENT_CATEGORIES = frozenset({
     "fs_read", "web_read", "email_read", "messages_read", "notes_read", "assistant_read",
     "browser_history_read", "screen", "mcp_read", "mcp_action", "skill_tool",
-    "chats_read", "browser_read",
+    "chats_read", "browser_read", "screen_control",
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})
@@ -6222,6 +6240,10 @@ def after_untrusted_read_decision(tool: str, category: str, args: dict,
     has already read untrusted content. Standing grants don't lift it either."""
     if decision.tier is not Tier.ALLOW:
         return decision
+    if category == "screen_control":
+        # Text read earlier in the turn may have chosen what to do in the app.
+        return Decision(Tier.CONFIRM, "this turn read mail, a message, a page, a file or a window Harbor "
+                        f"did not write, so using the app in front is confirmed: “{_card_text(args.get('task'))}”")
     if category not in UNTRUSTED_GATED_CATEGORIES and tool not in UNTRUSTED_GATED_TOOLS:
         return decision
     what = "changes your mail" if category in UNTRUSTED_GATED_CATEGORIES else "changes your reminders"

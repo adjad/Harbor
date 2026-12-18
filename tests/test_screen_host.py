@@ -1,0 +1,668 @@
+"""App control's binding to Harbor (service/screen/host.py, tools.py, turn.py).
+
+The real driver over a fake app bridge, the first-use wrapper, the turn's cards and
+progress lines, the local completer over a fake engine client, the use_app tool end to
+end over a fake task loop, and the turn seam around run_agent. No app, model, socket or
+real settings; every value is invented."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+import service.tools  # noqa: F401 - registers use_app
+from service.safety import grants
+from service.screen import host, settings, tools, turn
+from service.screen.contract import (
+    ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NOT_PERMITTED, ERR_TIMEOUT, EVENT_ACT, EVENT_END,
+    EVENT_SNAPSHOT, Action, ActResult, Card, Completion, LIMITS_SMALL, LIMITS_STANDARD, Node, Outcome,
+    ScreenError, Snapshot, Step)
+from service.tools.registry import classify_tool_outcome, not_done_receipt, REGISTRY
+
+PREVIEW = "com.example.preview"
+NOTES = "com.example.notes"
+
+
+def window(app="Preview", bundle=PREVIEW, **more):
+    return {"ok": True, "app": {"name": app, "bundle_id": bundle},
+            "window": {"title": "Invented.pdf", "modal": False, "default": 3},
+            "nodes": [{"id": 3, "role": "button", "label": "Export", "can_press": True, "fp": "fp-3"}],
+            **more}
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(grants, "GRANTS_PATH", tmp_path / "grants.json")
+    monkeypatch.setattr(grants, "_CACHE", {})
+    monkeypatch.setattr(host, "_GRAMMAR_REFUSED", [False])
+    monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", REGISTRY["use_app"].unavailable_reason)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Bridge:
+    """The app bridge: outbox.request and outbox.app_connected."""
+
+    def __init__(self, *replies, connected=True):
+        self.replies = list(replies)
+        self.connected = connected
+        self.sent: list[tuple[str, dict, float]] = []
+        self.graces: list = []
+
+    async def is_connected(self, grace=None):
+        self.graces.append(grace)
+        return self.connected
+
+    async def request(self, event, payload, timeout=45.0):
+        self.sent.append((event, payload, timeout))
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    def driver(self, **more):
+        return host.HostDriver(request=self.request, connected=self.is_connected, **more)
+
+
+# -- the driver ---------------------------------------------------------------------------------
+
+def test_snapshot_sends_the_exact_payload_and_reads_the_window():
+    bridge = Bridge(window())
+    snap = run(bridge.driver().snapshot("t1", max_nodes=250))
+    assert bridge.sent == [(EVENT_SNAPSHOT, {"task_id": "t1", "max_nodes": 250}, host.SNAPSHOT_TIMEOUT_S)]
+    assert (snap.app_name, snap.bundle_id, snap.default_id, snap.node(3).label) == ("Preview", PREVIEW, 3, "Export")
+    assert bridge.graces == [None]
+
+
+def test_act_sends_the_action_on_the_wire_with_its_fingerprint():
+    after = window()
+    bridge = Bridge({"ok": True, "settled_ms": 120, "snapshot": after})
+    node = Node(id=3, role="button", label="Export", can_press=True, fp="fp-3")
+    result = run(bridge.driver().act("t1", Action(kind="press", id=3), node, observe=True, max_nodes=250))
+    assert bridge.sent == [(EVENT_ACT, {"task_id": "t1", "kind": "press", "id": 3, "fp": "fp-3",
+                                        "observe": True, "max_nodes": 250}, host.ACT_TIMEOUT_S)]
+    assert result.ok and result.settled_ms == 120 and result.snapshot.bundle_id == PREVIEW
+    typed = Bridge({"ok": True})
+    run(typed.driver().act("t1", Action(kind="set", id=7, text="invented words"), None,
+                           observe=False, max_nodes=99))
+    assert typed.sent[0][1] == {"task_id": "t1", "kind": "set", "id": 7, "text": "invented words",
+                                "observe": False, "max_nodes": 99}
+    # Nothing the bridge reserves rides in a request.
+    assert not {"type", "action_id"} & set(bridge.sent[0][1]) and not {"type", "action_id"} & set(typed.sent[0][1])
+
+
+def test_not_connected_is_disconnected_and_nothing_is_sent():
+    bridge = Bridge(connected=False)
+    with pytest.raises(ScreenError) as raised:
+        run(bridge.driver().snapshot("t1", max_nodes=10))
+    assert raised.value.code == ERR_DISCONNECTED
+    result = run(bridge.driver().act("t1", Action(kind="key", combo="cmd+s"), None, observe=True, max_nodes=10))
+    assert (result.ok, result.error, result.snapshot) == (False, ERR_DISCONNECTED, None)
+    assert bridge.sent == []
+
+
+def test_the_bridge_giving_up_is_a_timeout():
+    said = {"ok": False, "error": "the Harbor app didn't respond — it may not be running, or this build "
+                                  "of the app doesn't support this action yet"}
+    with pytest.raises(ScreenError) as raised:
+        run(Bridge(said).driver().snapshot("t1", max_nodes=10))
+    assert raised.value.code == ERR_TIMEOUT
+    ticks = iter([0.0, host.ACT_TIMEOUT_S])
+    late = Bridge({"ok": False, "error": "invented"}).driver(clock=lambda: next(ticks))
+    result = run(late.act("t1", Action(kind="press", id=3), None, observe=False, max_nodes=10))
+    assert (result.ok, result.error) == (False, ERR_TIMEOUT)
+
+
+def test_the_apps_own_error_codes_pass_through_and_anything_else_is_failed():
+    with pytest.raises(ScreenError) as raised:
+        run(Bridge({"ok": False, "error": ERR_NOT_PERMITTED, "detail": "Accessibility is off"})
+            .driver().snapshot("t1", max_nodes=10))
+    assert (raised.value.code, raised.value.detail) == (ERR_NOT_PERMITTED, "Accessibility is off")
+    result = run(Bridge({"ok": False, "error": "stale", "detail": "gone"}).driver()
+                 .act("t1", Action(kind="press", id=3), None, observe=False, max_nodes=10))
+    assert (result.ok, result.error, result.detail) == (False, "stale", "gone")
+    odd = run(Bridge({"ok": False, "error": "invented code"}).driver()
+              .act("t1", Action(kind="press", id=3), None, observe=False, max_nodes=10))
+    assert (odd.ok, odd.error) == (False, ERR_FAILED)
+    with pytest.raises(ScreenError) as broken:
+        run(Bridge({"ok": True, "nodes": [{"id": "not a number"}]}).driver().snapshot("t1", max_nodes=10))
+    assert broken.value.code == ERR_FAILED
+    junk = run(Bridge("not a dict").driver().act("t1", Action(kind="press", id=3), None,
+                                                 observe=False, max_nodes=10))
+    assert (junk.ok, junk.error) == (False, ERR_FAILED)
+
+
+def test_end_sends_the_task_id_waits_briefly_and_never_raises():
+    bridge = Bridge({"ok": True})
+    run(bridge.driver().end("t1"))
+    assert bridge.sent == [(EVENT_END, {"task_id": "t1"}, host.END_TIMEOUT_S)]
+    assert bridge.graces == [0.0]
+    run(Bridge(RuntimeError("invented")).driver().end("t1"))
+    run(Bridge(connected=False).driver().end("t1"))
+
+
+# -- the first use of an app --------------------------------------------------------------------
+
+class Inner:
+    def __init__(self, *snaps, after=None):
+        self.snaps = list(snaps)
+        self.after = after
+        self.ended = []
+
+    async def snapshot(self, task_id, *, max_nodes):
+        return self.snaps.pop(0)
+
+    async def act(self, task_id, action, node, *, observe, max_nodes):
+        return ActResult(ok=True, snapshot=self.after, settled_ms=40)
+
+    async def end(self, task_id):
+        self.ended.append(task_id)
+
+
+def snap(app="Preview", bundle=PREVIEW):
+    return Snapshot.from_wire(window(app, bundle))
+
+
+def asker(*answers):
+    asked = []
+
+    async def ask(s):
+        asked.append(s.bundle_id)
+        return answers[len(asked) - 1]
+    return ask, asked
+
+
+def test_first_use_asks_once_per_app_per_task():
+    ask, asked = asker(True)
+    driver = host.FirstUseDriver(Inner(snap(), snap()), ask=ask)
+    run(driver.snapshot("t1", max_nodes=10))
+    run(driver.snapshot("t1", max_nodes=10))
+    assert asked == [PREVIEW]
+    # "Allow once" covers this task only: nothing is remembered.
+    assert settings.app_verdict(PREVIEW) is None and settings.apps() == []
+
+
+def test_a_declined_app_is_blocked_and_not_asked_again():
+    ask, asked = asker(False)
+    driver = host.FirstUseDriver(Inner(snap(), snap()), ask=ask)
+    for _ in range(2):
+        with pytest.raises(ScreenError) as raised:
+            run(driver.snapshot("t1", max_nodes=10))
+        assert (raised.value.code, raised.value.detail) == (ERR_BLOCKED, "You didn't allow Harbor to use Preview.")
+    assert asked == [PREVIEW]
+
+
+def test_a_remembered_app_is_not_asked_and_a_blocked_one_is_refused_unasked():
+    assert grants.grant("use_app", {"bundle_id": PREVIEW}, decision="allow")["ok"]
+    assert grants.grant("use_app", {"bundle_id": NOTES}, decision="deny")["ok"]
+    ask, asked = asker()
+    driver = host.FirstUseDriver(Inner(snap(), snap("Notes", NOTES)), ask=ask)
+    assert run(driver.snapshot("t1", max_nodes=10)).bundle_id == PREVIEW
+    with pytest.raises(ScreenError):
+        run(driver.snapshot("t1", max_nodes=10))
+    assert asked == []
+
+
+def test_an_action_that_brings_up_another_app_asks_and_a_no_hides_its_window():
+    ask, asked = asker(True, False)
+    driver = host.FirstUseDriver(Inner(snap(), after=snap("Notes", NOTES)), ask=ask)
+    run(driver.snapshot("t1", max_nodes=10))
+    result = run(driver.act("t1", Action(kind="open", app="Notes"), None, observe=True, max_nodes=10))
+    assert asked == [PREVIEW, NOTES]
+    assert (result.ok, result.error, result.snapshot, result.settled_ms) == (False, ERR_BLOCKED, None, 40)
+    assert result.detail == "You didn't allow Harbor to use Notes."
+
+
+def test_end_passes_through():
+    inner = Inner()
+    run(host.FirstUseDriver(inner, ask=asker()[0]).end("t9"))
+    assert inner.ended == ["t9"]
+
+
+# -- cards and progress lines -------------------------------------------------------------------
+
+class Approver:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.actions = []
+
+    async def confirm(self, action):
+        self.actions.append(action)
+        return self.answers.pop(0)
+
+
+CARD = Card(title='Press "Send" in Mail', reason="It sends something on your behalf.", app_name="Mail",
+            bundle_id="com.example.mail", action=Action(kind="press", id=12), request="send the reply")
+
+
+def test_a_risky_step_card_goes_through_the_turns_approver_and_is_never_grantable():
+    approver = Approver(True)
+    gate = host.TurnGate(turn.Turn(approver=approver), request="send the reply")
+    assert run(gate.confirm(CARD)) is True
+    action = approver.actions[0]
+    assert action["tool"] == "use_app" and action["grantable"] is False
+    assert action["id"].startswith("use_app-")
+    assert action["reason"] == 'Press "Send" in Mail'
+    assert action["preview"] == "It sends something on your behalf.\nYou asked: “send the reply”"
+    assert action["args"] == {"app": "Mail", "bundle_id": "com.example.mail"}
+    approver.answers.append(False)
+    assert run(gate.confirm(CARD)) is False
+    assert len({a["id"] for a in approver.actions}) == 2
+
+
+def test_with_no_turn_nothing_can_be_answered_yes():
+    gate = host.TurnGate(None, request="x")
+    assert run(gate.confirm(CARD)) is False
+    assert run(gate.first_use(snap())) is False
+    run(gate.status("Pressing Export"))         # nowhere to show it, and no error
+
+
+def test_a_broken_approver_is_a_no():
+    class Broken:
+        async def confirm(self, action):
+            raise RuntimeError("invented")
+    assert run(host.TurnGate(turn.Turn(approver=Broken()), request="x").confirm(CARD)) is False
+
+
+def test_status_is_the_event_ask_already_shows():
+    shown = []
+
+    async def emit(event):
+        shown.append(event)
+    gate = host.TurnGate(turn.Turn(emit=emit), request="x")
+    run(gate.status("  Pressing\nExport  "))
+    run(gate.status(""))
+    assert shown == [{"type": "status", "text": "Pressing Export"}]
+    assert gate.stopped() is False
+
+
+def test_the_first_use_card_through_the_real_approver_offers_always_allow_for_that_app_only():
+    from service.agent.approver import InteractiveApprover
+    events = []
+
+    async def scenario():
+        async def emit(event):
+            events.append(event)
+        approver = InteractiveApprover(emit)
+        approver.request_id = "r1"
+        gate = host.TurnGate(turn.Turn(approver=approver), request="click Export")
+        driver = host.FirstUseDriver(Inner(snap()), ask=gate.first_use)
+        reading = asyncio.create_task(driver.snapshot("t1", max_nodes=10))
+        while not events:
+            await asyncio.sleep(0)
+        assert approver.resolve(events[0]["id"], True, "always")
+        return await reading
+    assert run(scenario()).bundle_id == PREVIEW
+    card = events[0]
+    assert card["type"] == "confirm" and card["tool"] == "use_app" and card["request_id"] == "r1"
+    assert card["grantable"] is True and card["scope_hint"] == PREVIEW
+    assert card["reason"] == "Let Harbor use Preview?"
+    assert "press, type and choose menu items" in card["preview"]
+    # Remembered for that app alone, with its name for the settings card.
+    assert settings.app_verdict(PREVIEW) == "allow" and settings.app_verdict(NOTES) is None
+    assert settings.apps() == [{"bundle_id": PREVIEW, "name": "Preview"}]
+
+
+def test_a_risky_step_card_through_the_real_approver_ignores_always():
+    from service.agent.approver import InteractiveApprover
+    events = []
+
+    async def scenario():
+        async def emit(event):
+            events.append(event)
+        approver = InteractiveApprover(emit)
+        answer = asyncio.create_task(host.TurnGate(turn.Turn(approver=approver), request="x").confirm(CARD))
+        while not events:
+            await asyncio.sleep(0)
+        approver.resolve(events[0]["id"], True, "always")
+        return await answer
+    assert run(scenario()) is True
+    assert events[0]["grantable"] is False and grants.all_grants() == {}
+
+
+# -- the local model ----------------------------------------------------------------------------
+
+class Engine:
+    managed = True
+    base_url = "http://127.0.0.1:8000"
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    async def chat(self, model, messages, **kwargs):
+        self.calls.append((model, messages, kwargs))
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+
+def answer(text="press 3", prompt=410, cached=380, output=4):
+    return {"choices": [{"message": {"role": "assistant", "content": text}}],
+            "usage": {"prompt_tokens": prompt, "completion_tokens": output,
+                      "prompt_tokens_details": {"cached_tokens": cached}}}
+
+
+def refused(body: str, status: int = 400):
+    request = httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions")
+    response = httpx.Response(status, request=request, text=body)
+    return httpx.HTTPStatusError("refused", request=request, response=response)
+
+
+MESSAGES = [{"role": "system", "content": "invented"}, {"role": "user", "content": "click Export"}]
+
+
+def test_one_call_with_the_grammar_thinking_off_and_temperature_zero():
+    engine = Engine(answer())
+    ticks = iter([1.0, 1.25])
+    done = run(host.LocalCompleter(engine, "gemma-4-E2B-invented", clock=lambda: next(ticks))(
+        MESSAGES, grammar='root ::= "press 3"', max_tokens=40))
+    assert done == Completion(text="press 3", prompt_tokens=410, cached_tokens=380, output_tokens=4, ms=250)
+    model, messages, kwargs = engine.calls[0]
+    assert model == "gemma-4-E2B-invented" and messages == MESSAGES
+    assert kwargs == {"temperature": 0, "max_tokens": 40,
+                      "chat_template_kwargs": {"enable_thinking": False},
+                      "structured_outputs": {"grammar": 'root ::= "press 3"'}}
+
+
+def test_an_engine_that_refuses_the_grammar_is_asked_again_without_it_and_never_again():
+    engine = Engine(refused('{"detail": "unknown field structured_outputs"}'), answer(), answer())
+    complete = host.LocalCompleter(engine, "m")
+    assert run(complete(MESSAGES, grammar="g", max_tokens=40)).text == "press 3"
+    run(complete(MESSAGES, grammar="g", max_tokens=40))
+    assert ["structured_outputs" in call[2] for call in engine.calls] == [True, False, False]
+
+
+@pytest.mark.parametrize("error", [refused("prompt is too long", 400), refused("grammar", 500),
+                                   RuntimeError("invented")])
+def test_any_other_failure_is_raised_and_the_grammar_kept(error):
+    engine = Engine(error)
+    with pytest.raises(Exception):
+        run(host.LocalCompleter(engine, "m")(MESSAGES, grammar="g", max_tokens=40))
+    assert host._GRAMMAR_REFUSED == [False]
+
+
+def test_missing_or_odd_counters_read_as_zero():
+    engine = Engine({"choices": [{"message": {"content": None}}], "usage": {"prompt_tokens": True}})
+    done = run(host.LocalCompleter(engine, "m")(MESSAGES, grammar="", max_tokens=40))
+    assert (done.text, done.prompt_tokens, done.cached_tokens, done.output_tokens) == ("", 0, 0, 0)
+    assert "structured_outputs" not in engine.calls[0][2]
+
+
+class Endpoint:
+    def __init__(self, managed=True, name="local"):
+        self.managed, self.name = managed, name
+
+
+class Target:
+    def __init__(self, endpoint, model="gemma-4-E4B-invented"):
+        self.endpoint, self.model = endpoint, model
+
+
+@pytest.fixture
+def agent_role(monkeypatch):
+    from service import hostplatform
+    from service.config import endpoints
+    from service.inference import remote_policy
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    bound = {"target": Target(Endpoint())}
+    monkeypatch.setattr(endpoints, "role_target", lambda role: bound["target"])
+    return bound
+
+
+def test_the_turns_own_local_model_is_used(agent_role):
+    engine = Engine()
+    assert host.resolve_model(turn.Turn(client=engine, model="gemma-4-E2B-turn")) == (engine, "gemma-4-E2B-turn")
+
+
+def test_outside_a_turn_the_agent_roles_local_engine_is_used(agent_role, monkeypatch):
+    from service.tools import imessage_tools
+    engine = Engine()
+    monkeypatch.setattr(imessage_tools, "_c", lambda: engine)
+    assert host.resolve_model(None) == (engine, "gemma-4-E4B-invented")
+
+
+def test_a_cloud_or_remote_model_never_gets_app_control(agent_role, monkeypatch):
+    class Cloud:
+        managed = False
+        base_url = "https://inference.invalid"
+    assert host.resolve_model(turn.Turn(client=Cloud(), model="cloud")) == host.NEEDS_LOCAL
+    agent_role["target"] = Target(Endpoint(managed=False, name="openrouter"))
+    assert host.resolve_model(turn.Turn(client=Engine(), model="m")) == host.NEEDS_LOCAL
+    agent_role["target"] = Target(Endpoint(managed=True, name="local_provider"))
+    assert host.resolve_model(None) == host.NEEDS_LOCAL
+    from service.inference import remote_policy
+    agent_role["target"] = Target(Endpoint())
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: object())
+    assert host.resolve_model(None) == host.NEEDS_LOCAL
+
+
+def test_linux_has_no_app_control(agent_role, monkeypatch):
+    from service import hostplatform
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert host.resolve_model(None) == host.NEEDS_LOCAL
+
+
+# -- the tool, end to end -----------------------------------------------------------------------
+
+class Model:
+    model = "gemma-4-E4B-invented"
+
+    async def __call__(self, messages, *, grammar, max_tokens):
+        return Completion(text="done")
+
+
+def stepped(kind="press", outcome="ok", said="Pressing Export", **action):
+    return Step(action=Action(kind=kind, **action), line=f"{kind}", said=said, outcome=outcome)
+
+
+class Loop:
+    """Stands in for service.screen.loop.run_task; uses what it was given once."""
+
+    def __init__(self, outcome, *, touch=True):
+        self.outcome = outcome
+        self.touch = touch
+        self.given = None
+
+    async def __call__(self, request, *, driver, complete, gate, limits, task_id, allowed_app=None):
+        self.given = {"request": request, "driver": driver, "complete": complete, "gate": gate,
+                      "limits": limits, "task_id": task_id}
+        if self.touch:
+            await driver.snapshot(task_id, max_nodes=limits.max_nodes)
+            await gate.status("Pressing Export")
+            await driver.end(task_id)
+        return self.outcome
+
+
+@pytest.fixture
+def switched_on():
+    settings.save(enabled=True)
+    assert grants.grant("use_app", {"bundle_id": PREVIEW}, decision="allow")["ok"]
+
+
+@pytest.fixture
+def audited(monkeypatch):
+    import importlib
+    audit = importlib.import_module("service.safety.audit")
+    lines = []
+    monkeypatch.setattr(audit, "audit", lambda event, **fields: lines.append({"event": event, **fields}))
+    return lines
+
+
+def use(loop, *, task="click Export", bridge=None, bound=None):
+    bridge = bridge or Bridge(window(), {"ok": True})
+
+    async def go():
+        token = turn.bind(bound)
+        try:
+            return await tools.run(task, run_task=loop, driver=bridge.driver(), completer=Model())
+        finally:
+            turn.reset(token)
+    return run(go()), bridge
+
+
+OUTCOMES = [
+    (Outcome("done", "pressed Export", "Preview", steps=[stepped()]), "Done: pressed Export in Preview.",
+     "succeeded", False),
+    (Outcome("done", "", "Preview", steps=[stepped()]), "Done: Pressing Export in Preview.", "succeeded", False),
+    (Outcome("done", "Pressed Export in Preview.", "Preview", steps=[stepped()]),
+     "Done: Pressed Export in Preview.", "succeeded", False),
+    (Outcome("ask", "Which account?", "Mail"), "Needs an answer: Which account?", "needs_input", True),
+    (Outcome("ask", "Which account?", "Mail", steps=[stepped()]),
+     "Needs an answer: Which account? (1 step(s) already ran.)", "needs_input", False),
+    (Outcome("failed", "There is no Export button here", "Preview"),
+     "(could not finish in Preview: There is no Export button here.)", "failed", True),
+    (Outcome("failed", "The app refused", "Preview", steps=[stepped(outcome="failed")]),
+     "(could not finish in Preview: The app refused; 1 step(s) ran first.)", "failed", False),
+    (Outcome("stopped", "You said no to Press \"Send\" in Mail", "Mail", steps=[stepped(outcome="declined")]),
+     "(stopped in Mail: You said no to Press \"Send\" in Mail.)", "failed", True),
+    (Outcome("unavailable", "You didn't allow Harbor to use Notes", "", error=ERR_BLOCKED),
+     "(could not use the app: You didn't allow Harbor to use Notes.)", "failed", True),
+]
+
+
+@pytest.mark.parametrize("outcome,text,status,marked", OUTCOMES)
+def test_each_outcome_becomes_one_short_line(switched_on, audited, outcome, text, status, marked):
+    result, _ = use(Loop(outcome, touch=False))
+    assert str(result) == text
+    assert classify_tool_outcome("use_app", result).status == status
+    assert not_done_receipt(REGISTRY["use_app"], result) is marked
+
+
+def test_the_tool_wires_the_real_pieces_and_the_turn(switched_on, audited):
+    shown = []
+
+    async def emit(event):
+        shown.append(event)
+    loop = Loop(Outcome("done", "pressed Export", "Preview", steps=[stepped()]))
+    result, bridge = use(loop, task="  click   Export\n", bound=turn.Turn(emit=emit))
+    assert result == "Done: pressed Export in Preview."
+    assert loop.given["request"] == "click Export"
+    assert loop.given["limits"] == LIMITS_STANDARD                 # sized by the completer's model
+    assert isinstance(loop.given["driver"], host.FirstUseDriver)
+    assert isinstance(loop.given["gate"], host.TurnGate)
+    assert [sent[0] for sent in bridge.sent] == [EVENT_SNAPSHOT, EVENT_END]
+    assert bridge.sent[0][1]["task_id"] == loop.given["task_id"] == bridge.sent[1][1]["task_id"]
+    assert shown == [{"type": "status", "text": "Pressing Export"}]
+
+
+def test_every_step_is_audited_without_typed_text(switched_on, audited):
+    steps = [stepped("set", id=7, text="invented private words", said="Typing in Search"),
+             stepped("press", id=3), stepped("menu", path=("File", "Export…"), said="Choosing Export…"),
+             stepped("key", combo="cmd+s", outcome="declined", said="Pressing ⌘S")]
+    use(Loop(Outcome("done", "", "Preview", steps=steps, model_calls=2, output_tokens=9), touch=False))
+    (record,) = audited
+    assert record["event"] == "use_app_task" and record["tool"] == "use_app"
+    assert record["app"] == "Preview" and record["status"] == "done" and record["request_chars"] == 12
+    assert [s["line"] for s in record["steps"]] == ["set 7 (22 characters)", "press 3", "menu File > Export…",
+                                                    "key cmd+s"]
+    assert [s["outcome"] for s in record["steps"]] == ["ok", "ok", "ok", "declined"]
+    assert "invented private words" not in json.dumps(record, ensure_ascii=False)
+
+
+def test_off_it_refuses_and_nothing_runs(audited):
+    loop = Loop(Outcome("done", "x"))
+    result, bridge = use(loop)
+    assert result == f"({settings.OFF_REASON})" and not_done_receipt(REGISTRY["use_app"], result)
+    assert loop.given is None and bridge.sent == [] and audited == []
+
+
+def test_view_only_refuses_even_when_on(switched_on, monkeypatch):
+    from service.safety import policy
+    monkeypatch.setattr(policy, "_READ_ONLY", True)
+    loop = Loop(Outcome("done", "x"))
+    assert "View-only" in use(loop)[0] and loop.given is None
+
+
+def test_an_empty_task_asks_what_to_do(switched_on):
+    result, _ = use(Loop(Outcome("done", "x")), task="   ")
+    assert classify_tool_outcome("use_app", result).status == "failed"
+    assert result.question == "What should Harbor do in the app in front?"
+
+
+def test_no_local_model_means_no_app_control(switched_on, monkeypatch):
+    monkeypatch.setattr(host, "resolve_model", lambda bound: host.NEEDS_LOCAL)
+    loop = Loop(Outcome("done", "x"))
+
+    async def go():
+        return await tools.run("click Export", run_task=loop, driver=Bridge().driver())
+    result = run(go())
+    assert result == f"({host.NEEDS_LOCAL})" and loop.given is None
+
+
+def test_a_loop_that_breaks_still_ends_the_task_and_says_so(switched_on, audited):
+    class Broken:
+        async def __call__(self, request, **given):
+            raise RuntimeError("invented")
+    result, bridge = use(Broken())
+    assert result.startswith("(could not finish: ") and classify_tool_outcome("use_app", result).status == "failed"
+    assert not not_done_receipt(REGISTRY["use_app"], result)        # it may have done something
+    assert [sent[0] for sent in bridge.sent] == [EVENT_END]
+    assert audited[0]["status"] == "failed" and audited[0]["error"] == "RuntimeError"
+
+
+def test_an_unknown_model_gets_the_small_limits(switched_on):
+    loop = Loop(Outcome("done", "x", "Preview"), touch=False)
+
+    async def go():
+        return await tools.run("click Export", run_task=loop, driver=Bridge().driver(),
+                               completer=host.LocalCompleter(Engine(), "invented-model"))
+    run(go())
+    assert loop.given["limits"] == LIMITS_SMALL
+
+
+def test_the_registered_function_is_the_tool():
+    import inspect
+    assert list(inspect.signature(REGISTRY["use_app"].func).parameters) == ["task"]
+
+
+# -- the turn seam ------------------------------------------------------------------------------
+
+def test_the_seam_binds_for_one_call_and_resets_however_it_ends():
+    seen = []
+
+    @turn.scoped
+    async def agent(client, model, messages, emit, approver, *, fail=False):
+        seen.append(turn.current())
+        if fail:
+            raise RuntimeError("invented")
+        return "answer"
+    assert turn.current() is None
+    assert run(agent("c", "m", [], "e", "a")) == "answer"
+    assert seen[-1] == turn.Turn(approver="a", emit="e", client="c", model="m")
+    assert turn.current() is None
+    with pytest.raises(RuntimeError):
+        run(agent(client="c2", model="m2", messages=[], emit="e2", approver="a2", fail=True))
+    assert seen[-1] == turn.Turn(approver="a2", emit="e2", client="c2", model="m2")
+    assert turn.current() is None
+
+
+def test_run_agent_binds_the_turn_and_resets_it_when_it_raises(monkeypatch):
+    from service import model_only
+    from service.agent import loop
+    seen = []
+
+    def first_thing_it_does():
+        seen.append(turn.current())
+        raise RuntimeError("invented stop")
+    monkeypatch.setattr(model_only, "model_only_enabled", first_thing_it_does)
+
+    async def emit(event):
+        pass
+    approver = Approver()
+
+    async def go():
+        before = turn.current()
+        with pytest.raises(Exception):
+            await loop.run_agent(Engine(), "invented-model", [{"role": "user", "content": "x"}], emit, approver)
+        return before, turn.current()
+    before, after = run(go())
+    assert before is None and after is None
+    assert seen and seen[0].approver is approver and seen[0].emit is emit and seen[0].model == "invented-model"
