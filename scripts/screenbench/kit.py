@@ -136,6 +136,16 @@ class Win:
         self.add("list", label, **({"more": more} if more else {}))
         return self.many(role, labels, **kw)
 
+    def find(self, label: str) -> int:
+        """The id of the one element with this label."""
+        hits = [n["id"] for n in self.nodes if n.get("label") == label]
+        if len(hits) != 1:
+            raise KeyError(f"{label!r}: {len(hits)} matches")
+        return hits[0]
+
+    def update(self, node_id: int, **kw: Any) -> None:
+        next(n for n in self.nodes if n["id"] == node_id).update(kw)
+
     # -- output ------------------------------------------------------------
 
     def world(self, *, effects: dict[str, Any] | None = None, scenes: dict[str, Any] | None = None,
