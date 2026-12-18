@@ -4176,6 +4176,26 @@ async def run_agent(
             text = text.rstrip() + '\n\n' + coverage[-1]
         return text
 
+    def _ask_mail_reads() -> list[str]:
+        """The mail reads this turn may run, in the order the host offers them:
+        only ones the turn already offers (its schemas or its catalog)."""
+        from service.model_only import ASK_MAIL_READS
+        return [name for name in ASK_MAIL_READS
+                if (name in turn_tool_names
+                    or (capability_catalog is not None and name in capability_catalog.tools))
+                and name not in forbidden_tools and not _skill_boundary(name)
+                and (tool := get_tool(name)) is not None and not tool.unavailable_reason]
+
+    def _ask_plan_needs_mail_read() -> bool:
+        """EMAILS_TO_ANSWER_HINT says read the mail itself, and no mail read ran yet."""
+        from service.model_only import (ASK_MAIL_READS, DAY_PLAN_TOOL, day_plan_needs_mail_read,
+                                        emails_to_answer_question)
+        if (DAY_PLAN_TOOL not in attempted_tools or attempted_tools & set(ASK_MAIL_READS)
+                or not emails_to_answer_question(memory_query)):
+            return False
+        plans = [result for name, result in clean_results if name == DAY_PLAN_TOOL]
+        return day_plan_needs_mail_read(plans[-1] if plans else None)
+
     def _ask_personal_source_ran() -> bool:
         from service.model_only import PERSONAL_SOURCE_CATEGORIES, PERSONAL_SOURCE_TOOLS
         return any(outcome.status != "denied"
@@ -4834,6 +4854,13 @@ async def run_agent(
     ask_stall_nudged = False
     ask_claim_nudged = False
     ask_send_text_nudged = False
+    # After a tool ran, a final that ends "I'm also checking X now…" got its one
+    # extra step (see split_pending_work).
+    ask_pending_nudged = False
+    # "Which emails do I still owe a reply?" with a day plan that cannot answer it
+    # alone (model_only.day_plan_needs_mail_read): one step that must read the mail.
+    ask_mail_read_forced = False
+    ask_mail_read_step = False
     # A final that only announced a tool call got its one nudge (any path).
     announce_nudged = False
     # The sum the person asked the calculator for ("What is 48271 times 9173?
@@ -4998,7 +5025,16 @@ async def run_agent(
                 ask_promoted = frozenset(s['function']['name'] for s in promoted)
                 step_schemas = promoted + [s for s in step_schemas
                                            if s['function']['name'] not in ask_promoted]
-        choice = "required" if (forcing_first_step or expecting_tool) else "auto"
+        mail_read_required = False
+        if ask_mail_read_step and not forcing_first_step:
+            # Only the mail reads, one of them required, for this one step.
+            ask_mail_read_step = False
+            reads = _admit(tool_schemas([n for n in _ask_mail_reads()]))
+            if reads:
+                ask_promoted = frozenset(s['function']['name'] for s in reads)
+                step_schemas = reads
+                mail_read_required = True
+        choice = "required" if (forcing_first_step or expecting_tool or mail_read_required) else "auto"
         if evidence_narration_retried and _unmet_group() is None:
             choice = 'none'
             step_schemas = []
@@ -5185,6 +5221,8 @@ async def run_agent(
             # not the three-attempt nudge ladder: its answer is then accepted.
             attempts = 1
             ask_reprompt_step = False
+        if mail_read_required:
+            attempts = 1        # one required mail read; a text reply is then accepted
         for _attempt in range(attempts):
             # BUILD THE REQUEST INSIDE THE ATTEMPT LOOP, NOT ABOVE IT.
             #
@@ -5624,6 +5662,61 @@ async def run_agent(
                         "You said you would look, but nothing has run yet. Call the tool "
                         "now, or answer from what you already have.")})
                     continue
+                from service.model_only import split_pending_work, write_request
+                if (not ask_mail_read_forced and not test_mode and _step < max_steps - 1
+                        and choice != "none" and _ask_plan_needs_mail_read() and _ask_mail_reads()):
+                    # "Any emails I still need to reply to?": the day plan's waiting
+                    # list is missing, capped or cut off, so EMAILS_TO_ANSWER_HINT
+                    # says read the mail itself. Answering from the plan alone (or
+                    # promising to look) leaves owed replies out. One step with a
+                    # mail read required; its result is then answered as usual.
+                    ask_mail_read_forced = ask_mail_read_step = True
+                    audit("ask_mail_read_forced", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    msgs.append({"role": "assistant", "content": split_pending_work(text)[0]
+                                 or "(not finished yet)"})
+                    msgs.append({"role": "user", "content": (
+                        "Host note, not from the user: the day plan's list of people waiting on a "
+                        "reply is not complete. Read the mail itself now with summarize_emails or "
+                        "view_emails, then answer with everyone still waiting on a reply. Do not "
+                        "mention or reply to this note.")})
+                    continue
+                # Never on writing: in "What should I write back to Dana?" a closing
+                # "I'll check the deposit with the venue" is the user's own reply.
+                pending_ok = (not test_mode and not ask_direct and not pure_writing(memory_query)
+                              and not write_request(memory_query) and not _ask_action_ran())
+                if (attempted_tools and not ask_pending_nudged and pending_ok
+                        and step_schemas and choice != "none" and _step < max_steps - 1
+                        and split_pending_work(text)[1]):
+                    # "…I am also checking the recent inbox now to see if there are
+                    # any other open questions." after a tool ran (2026-12-18
+                    # export, Gemma 4 E4B): its reasoning had planned the second
+                    # call, but it wrote the answer instead, and the turn ends when
+                    # the reply does. One more step, tool choice left to the model.
+                    ask_pending_nudged = True
+                    audit("ask_pending_work_nudge", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    msgs.append({"role": "assistant", "content": text})
+                    msgs.append({"role": "user", "content": (
+                        "Host note, not from the user: your reply ends by saying you are still "
+                        "checking something, but nothing more runs after you reply. If that check "
+                        "is needed, call the tool for it now through the tool interface, then "
+                        "give the whole answer. Otherwise give the answer from what you have. "
+                        "Never say you are checking or will check something. Do not mention or "
+                        "reply to this note.")})
+                    continue
+                kept, pending = split_pending_work(text) if pending_ok else (text, "")
+                if pending and attempted_tools:
+                    # Extra step spent or none left: the answer never promises
+                    # work that will not happen. An answer left empty falls
+                    # through to the summary of the results below. With no tool
+                    # run, the stall guards above own the promise.
+                    audit("ask_pending_work_dropped", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    text = kept
                 if (not ask_claim_nudged and _ask_wanted_change and step_schemas
                         and choice != "none" and _step < max_steps - 1
                         and _ask_offers_change(step_schemas)
