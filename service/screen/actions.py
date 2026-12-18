@@ -66,6 +66,7 @@ _MULTIWORD_KEYS = {
 # Longest strings the grammar lets the model write.
 MAX_SET_CHARS = 160
 MAX_SAY_CHARS = 120      # ask / fail
+MAX_ASK_CHARS = 90       # what the grammar lets a question run to
 MAX_MENU_ITEM_CHARS = 40
 MAX_MENU_DEPTH = 4
 MAX_APP_CHARS = 40
@@ -157,6 +158,12 @@ def quoted(text: str) -> list[str]:
     return [a or b for a, b in _QUOTED.findall(s) if (a or b).strip()]
 
 
+def referent(raw: str) -> bool:
+    """Whether a 'type X' phrase names something ("my address", "it") instead of giving it."""
+    s = (raw or "").translate(_SMART).strip().rstrip(" .")
+    return bool(s) and bool(_REFERENT_START.match(s) or _REFERENT_WHOLE.match(s))
+
+
 def typed_text(raw: str) -> str | None:
     """The literal text in a 'type X' phrase, or None when unsure.
 
@@ -236,7 +243,7 @@ def slot_lines(slots: Mapping[str, str]) -> str:
 # Parsing
 # ---------------------------------------------------------------------------
 
-_LINE_PREFIX = re.compile(r"^(?:[-*•]\s+|\d{1,2}[.)]\s+|>\s*)")
+_LINE_PREFIX = re.compile(r"^(?:[-*•]\s+|\d{1,2}[.)]\s+|>\s*|(?i:you|reply)\s*:\s*)")
 
 
 def _string_arg(rest: str, *, verb: str, bare_ok: bool) -> str:
@@ -380,14 +387,42 @@ def _alts(values: Iterable[str]) -> str:
     return " | ".join(f'"{v}"' for v in values)
 
 
+MAX_SPAN_WORDS = 12
+MAX_SPANS = 600
+_SPAN_EDGE = ".,!?;:()[]"
+
+
+def request_spans(request: str) -> list[str]:
+    """Every run of neighbouring words in the request, longest first, with and without
+    punctuation at its ends: the only text a reply may type or name as an app when the
+    grammar is built from the request. Runs holding a quote or a backslash are left out."""
+    words = (request or "").translate(_SMART).split()
+    seen: dict[str, None] = {}
+    for size in range(min(len(words), MAX_SPAN_WORDS), 0, -1):
+        for start in range(0, len(words) - size + 1):
+            span = " ".join(words[start:start + size])
+            for form in (span, span.strip(_SPAN_EDGE)):
+                if form and '"' not in form and "\\" not in form and len(form) <= MAX_SET_CHARS:
+                    seen.setdefault(form, None)
+            if len(seen) >= MAX_SPANS:
+                return list(seen)
+    return list(seen)
+
+
 def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | None = None,
-            shown_ids: Iterable[int] | None = None) -> str:
+            shown_ids: Iterable[int] | None = None, request: str | None = None,
+            done_with_action: bool = True) -> str:
     """A GBNF grammar for one reply on this window.
 
     `source` is a Snapshot or an observe.Reading (which carries its snapshot and
     the ids it showed). `press` accepts only shown, enabled, pressable, non-secure
     ids; `set` only shown, enabled, settable, non-secure ids; `scroll N` only
     shown scrollable ids. A verb with no valid target is left out.
+
+    With `request`, typed text and the app in `open` can only be words of the request
+    as they stand there (`request_spans`) or a slot: the model cannot invent text or
+    name an app the person did not. With `done_with_action` False a reply is either
+    actions or an ending, so `done` can only follow a look at what the actions did.
     """
     snap: Snapshot | None = source if isinstance(source, Snapshot) else getattr(source, "snapshot", None)
     if snap is None:
@@ -406,15 +441,20 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
     if press_ids:
         acts.append('"press " pid')
         rules.append(f"pid ::= {_alts(press_ids)}")
-    if set_ids:
+    spans = request_spans(request) if request is not None else None
+    if spans:
+        rules.append("span ::= " + _alts(spans))
+    if set_ids and (spans is None or spans or slot_names):
         acts.append('"set " sid " " text')
         rules.append(f"sid ::= {_alts(set_ids)}")
+        kinds = (["str"] if spans is None or spans else []) + (["slot"] if slot_names else [])
+        rules.append("text ::= " + " | ".join(kinds))
         if slot_names:
-            rules.append(f"text ::= str | slot")
             rules.append(f"slot ::= {_alts(slot_names)}")
-        else:
-            rules.append("text ::= str")
-        rules.append(f'str ::= "\\"" [^"\\n]{{1,{MAX_SET_CHARS}}} "\\""')
+        if spans is None:
+            rules.append(f'str ::= "\\"" [^"\\n]{{1,{MAX_SET_CHARS}}} "\\""')
+        elif spans:
+            rules.append('str ::= "\\"" span "\\""')
     acts.append('"key " combo')
     acts.append('"menu \\"" item (" > " item){1,%d} "\\""' % (MAX_MENU_DEPTH - 1))
     if scroll_ids:
@@ -422,21 +462,26 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         rules.append(f"scid ::= {_alts(scroll_ids)}")
     else:
         acts.append('"scroll " dir')
-    acts.append(f'"open \\"" [^"\\n]{{1,{MAX_APP_CHARS}}} "\\""')
+    if spans is None:
+        acts.append(f'"open \\"" [^"\\n]{{1,{MAX_APP_CHARS}}} "\\""')
+    elif spans:
+        acts.append('"open \\"" span "\\""')
     rules.append(f'item ::= [^"\\n>]{{1,{MAX_MENU_ITEM_CHARS}}}')
     rules.append(f"dir ::= {_alts(SCROLL_DIRECTIONS)}")
     rules.append('combo ::= (mod "+")* keyname')
     rules.append(f"mod ::= {_alts(MODIFIERS)}")
     rules.append(f"keyname ::= {_alts(KEY_NAMES)} | [a-z0-9]")
-    rules.append(f'say ::= "\\"" [^"\\n]{{1,{MAX_SAY_CHARS}}} "\\""')
+    # A question is letters, digits, spaces and , ' ? - only: no address or markup fits.
+    rules.append(f'say ::= "\\"" [A-Za-z0-9 ,\'?-]{{1,{MAX_ASK_CHARS}}} "\\""')
 
     n = max(1, int(actions_per_turn))
     chain = "act"
     for _ in range(n - 1):
         chain = f'act ("\\n" {chain})?'
+    tail = ' ("\\n" "done")?' if done_with_action else ""
     head = [
-        f'root ::= {chain} ("\\n" "done")? | end',
-        'end ::= "done" | "ask " say | "fail " say',
+        f'root ::= {chain}{tail} | end',
+        'end ::= "done" | "ask " say | "fail"',
         "act ::= " + " | ".join(acts),
     ]
     return "\n".join(head + rules) + "\n"

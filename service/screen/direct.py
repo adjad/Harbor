@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 
-from .actions import KEY_NAMES, combo_parts, normalise_combo, quoted, typed_text
+from .actions import KEY_NAMES, combo_parts, normalise_combo, quoted, referent, typed_text
 from .contract import Action, Node, Snapshot
 
 MENU_TITLES = frozenset({"file", "edit", "view", "format", "window", "help", "insert", "go",
@@ -338,6 +338,50 @@ def _single(req: str, snap: Snapshot):
     if len(distinct) == 1:
         return results[0]
     return _REFUSE if distinct else None
+
+
+_SECRET_WORDS = re.compile(r"\b(?:password|passcode|passphrase|pin|secret|card number|cvv|cvc)\b", re.I)
+
+
+def settle(request: str, snapshot: Snapshot) -> Action | None:
+    """What code alone can answer when `match` found nothing to do: an `ask` or a
+    `fail`, or None for the model. The text is built from the person's own words.
+
+    - the request names a control and two or more enabled ones carry that name: ask;
+    - the request names a control that is there but turned off: fail;
+    - the request asks to type something it does not give ("my address"): ask, or
+      fail when it is a password or the like."""
+    req = _clean(request)
+    if not req:
+        return None
+    m = _PRESS.match(req)
+    if m:
+        name = _strip_the(_unquote(m.group(1)))
+        target = norm(name)
+        named = [n for n in snapshot.nodes if target and n.can_press and not n.secure and norm(n.label) == target]
+        live = [n for n in named if n.enabled]
+        if len(live) > 1:
+            return Action("ask", text=f"There are {len(live)} things called {name} here. Which one do you mean?")
+        if named and not live:
+            return Action("fail", text=f"{name} is turned off right now")
+        words = target.split()
+        if not named and words:
+            # No control is called exactly that. Two or more whose names hold every
+            # word of it ("the report": "Report Q3", "Report Q4") is a question.
+            holding = [n for n in snapshot.nodes if n.can_press and n.enabled and not n.secure
+                       and all(w in norm(n.label).split() for w in words)]
+            if len(holding) > 1:
+                return Action("ask", text=f"There are {len(holding)} things here that could be {name}. Which one do you mean?")
+    m = _TYPE_IN.match(req)
+    if m and not quoted(req):
+        rest = m.group(1)
+        parts = _IN_SPLIT.split(rest, maxsplit=1)
+        raw = parts[0].strip()
+        if raw and typed_text(raw) is None and referent(raw):
+            if _SECRET_WORDS.search(req):
+                return Action("fail", text="Harbor never types passwords or other secrets")
+            return Action("ask", text=f"What should I type for {raw}?")
+    return None
 
 
 _JOIN = re.compile(r"\s*(?:,\s*)?\b(?:and\s+then|and|then)\b\s*", re.I)

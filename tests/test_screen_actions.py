@@ -224,7 +224,7 @@ def test_grammar_leaves_out_verbs_with_no_target():
     assert "press" not in g and "pid" not in g
     assert '"set ' not in g and "sid" not in g
     assert "scid" not in g and '"scroll " dir' in g
-    for verb in ('"key "', '"menu ', '"open ', '"ask "', '"fail "', '"done"'):
+    for verb in ('"key "', '"menu ', '"open ', '"ask "', '"fail"', '"done"'):
         assert verb in g
 
 
