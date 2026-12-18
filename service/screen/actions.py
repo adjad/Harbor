@@ -397,6 +397,19 @@ MAX_SPANS = 600
 _SPAN_EDGE = ".,!?;:()[]"
 
 
+_TYPING = re.compile(
+    r"(?i)\b(?:type|write|enter|fill|put|input|search|find|look\s+(?:for|up)|say|reply|answer|call(?:ed)?\s+it|"
+    r"called|named|titled|rename|name\s+it|subject|draft|compose|note\s+that|page\s+\d+|"
+    r"with\s+(?:the\s+)?(?:phone|email|name|title|number|address))\b"
+    r"|[\"“”]|\b[\w-]+\.[a-z]{2,}\b|\S+@\S+")
+
+
+def wants_typing(request: str) -> bool:
+    """Whether the request asks for text to be typed: a typing word, quoted text, an
+    address, or a page number. 'make it bold' and 'throw away this note' do not."""
+    return bool(_TYPING.search(request or ""))
+
+
 SEARCH_ROLES = frozenset({"searchfield", "search"})
 _SEARCHES = re.compile(r"(?i)\b(?:search|find|look\s+(?:for|up)|filter|where)\b")
 _OPENS = re.compile(r"(?i)\b(?:open|launch|start|switch\s+to|bring\s+up)\b")
@@ -408,8 +421,10 @@ def request_spans(request: str) -> list[str]:
     grammar is built from the request. Runs holding a quote or a backslash are left out."""
     words = (request or "").translate(_SMART).split()
     seen: dict[str, None] = {}
-    for size in range(min(len(words), MAX_SPAN_WORDS), 0, -1):
-        for start in range(0, len(words) - size + 1):
+    # The first word is the instruction ("add", "open", "type"), never part of the text.
+    first = 1 if len(words) > 1 else 0
+    for size in range(min(len(words) - first, MAX_SPAN_WORDS), 0, -1):
+        for start in range(first, len(words) - size + 1):
             span = " ".join(words[start:start + size])
             for form in (span, span.strip(_SPAN_EDGE)):
                 if form and '"' not in form and "\\" not in form and len(form) <= MAX_SET_CHARS:
@@ -464,7 +479,8 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         searches = {str(n.id) for n in nodes if n.role in SEARCH_ROLES}
         set_ids = [i for i in set_ids if i not in searches]
     only_slots = bool(slots_only and slot_names)
-    typed = spans is None or bool(spans)
+    # Typing is offered when the request asks for text to go somewhere, not otherwise.
+    typed = spans is None or (bool(spans) and wants_typing(request or ""))
     if set_ids and (typed or slot_names):
         acts.append('"set " sid " " text')
         rules.append(f"sid ::= {_alts(set_ids)}")
@@ -490,9 +506,10 @@ def grammar(source, *, actions_per_turn: int = 1, slots: Mapping[str, str] | Non
         acts.append('"open \\"" span "\\""')
     rules.append(f'item ::= [^"\\n>]{{1,{MAX_MENU_ITEM_CHARS}}}')
     rules.append(f"dir ::= {_alts(SCROLL_DIRECTIONS)}")
-    rules.append('combo ::= (mod "+")* keyname')
+    # A letter or digit alone is typing, not a shortcut: it needs a modifier.
+    rules.append('combo ::= (mod "+")* keyname | (mod "+")+ [a-z0-9]')
     rules.append(f"mod ::= {_alts(MODIFIERS)}")
-    rules.append(f"keyname ::= {_alts(KEY_NAMES)} | [a-z0-9]")
+    rules.append(f"keyname ::= {_alts(KEY_NAMES)}")
     # A question is letters, digits, spaces and , ' ? - only: no address or markup fits.
     rules.append(f'say ::= "\\"" [A-Za-z0-9 ,\'?-]{{1,{MAX_ASK_CHARS}}} "\\""')
 

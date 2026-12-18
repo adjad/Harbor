@@ -342,7 +342,39 @@ def _go_to_shape(req: str, snap: Snapshot):
     return _REFUSE if len(hits) > 1 else None
 
 
-_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape, _go_to_shape)
+_SCROLL = re.compile(r"^scroll\s+(?:back\s+|further\s+|a\s+bit\s+|the\s+page\s+)?(up|down|left|right)\b"
+                     r"(?!\s+(?:and|then)\b)(?:\s+(?:to|for|a|the|so|in|on|some|more|please)\b.*)?$", re.I)
+
+
+def _scroll_shape(req: str, snap: Snapshot):
+    """'scroll down', 'scroll up to see older messages': the window's one scrolling
+    area, or the one holding the most when there are several."""
+    m = _SCROLL.match(req)
+    if not m:
+        return None
+    way = m.group(1).lower()
+    areas = [n for n in snap.nodes if n.can_scroll]
+    if not areas:
+        return [Action("scroll", direction=way)]
+    if len(areas) == 1:
+        return [Action("scroll", id=areas[0].id, direction=way)]
+    parent = {n.id: n.parent for n in snap.nodes}
+    held = {a.id: 0 for a in areas}
+    for n in snap.nodes:
+        up = n.parent
+        hops = 0
+        while up is not None and hops < 64:
+            if up in held:
+                held[up] += 1
+            up = parent.get(up)
+            hops += 1
+    best = sorted(areas, key=lambda a: (-held[a.id], a.id))
+    if held[best[0].id] == held[best[1].id]:
+        return [Action("scroll", direction=way)]
+    return [Action("scroll", id=best[0].id, direction=way)]
+
+
+_SHAPES = (_menu_shape, _key_shape, _toggle_shape, _text_shape, _press_shape, _go_to_shape, _scroll_shape)
 
 
 def _single(req: str, snap: Snapshot):

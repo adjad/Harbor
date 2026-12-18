@@ -194,12 +194,14 @@ def scenes():
     # go to a page number: set the field, then Return
     w = W.preview_doc()
     goto, pager = w.ids["goto"], w.ids["pager"]
+    thumb = w.find("Page 5", "row")
     out.append(scene("two-go-to-page-5", "two_three_steps", "go to page 5", w.world(
         effects={f"set {goto}": {"focus": goto},
-                 "key return": {"change": {pager: {"value": "Page 5 of 12"}}}}),
-        _done(did("key return"), node(pager, "value", "Page 5 of 12")),
+                 "key return": {"change": {pager: {"value": "Page 5 of 12"}}},
+                 f"press {thumb}": {"change": {pager: {"value": "Page 5 of 12"}}}}),
+        _done(node(pager, "value", "Page 5 of 12")),
         gold=[f'set {goto} "5"', "key return\ndone"], wrong=[f'set {goto} "5"\ndone'],
-        note="The page is a field plus Return, not a button."))
+        note="A field plus Return, or the Page 5 thumbnail: either way the page shown is 5."))
 
     # tick the first task, then hide completed ones
     w = Win("Reminders", "com.apple.reminders", "Chores")

@@ -60,6 +60,7 @@ Do only what the request says. Use only lines you can see.
 A step that opens a menu, a list, a sheet or a page is not the end. Wait to see it, then choose.
 Never repeat a step that worked.
 Type only text the request gives, word for word, each piece into the field named for it. set N $1 types slot $1.
+set types straight into a field. Never press a field first.
 After typing in a search box, an address box or a message box, key return sends it.
 open starts an app. To open something in the window, press its line.
 With no line to press, use a key or a menu: undo is key cmd+z.
@@ -90,6 +91,26 @@ Changed:
 Request: refresh the page
 If that is finished, reply done. If not, reply with the next step.
 You: done
+
+Example
+3 button "New Contact"
+4 search "Search" empty
+Request: add a contact called Ana Diaz
+You: press 3
+press 3: ok
+Changed:
++ 7 field "Name" empty
++ 8 button "Save"
+Request: add a contact called Ana Diaz
+If that is finished, reply done. If not, reply with the next step.
+You: set 7 "Ana Diaz"
+set 7 "Ana Diaz": ok
+Changed:
+~ 7 field "Name" ="Ana Diaz"
+Request: add a contact called Ana Diaz
+If that is finished, reply done. If not, reply with the next step.
+You: press 8
+done
 
 Example
 4 text "Q3 report.pdf"
@@ -200,18 +221,39 @@ def _opened_chooser(before: Snapshot, after: Snapshot) -> bool:
     return any(n.id not in known and n.role in CHOOSER_ROLES for n in after.nodes)
 
 
+_SENDS = re.compile(r"(?i)\b(?:search|address|url|message|reply|go to|find|filter|chat)\b")
+
+
+def _send_hint(node, request: str) -> str:
+    """After typing into a box that acts on Return (search, address, message, page
+    number): one line saying so, because small models press something else instead."""
+    if node is None or node.role == "textarea":
+        return ""
+    name = f"{node.label} {node.placeholder}"
+    if node.role in actions.SEARCH_ROLES or _SENDS.search(name):
+        return " Typed, not sent yet: key return sends it or goes there."
+    return ""
+
+
 def _left_open(start: Snapshot, after: Snapshot, last: Action) -> bool:
     """Whether a step that worked leaves the request plainly unfinished or unclear, so
     the model must look again: text just typed and not yet sent, a sheet or dialog up,
     or something that popped up over the same window (a menu, a list, new fields)."""
     if last.kind == "set" or after.modal:
         return True
+    if last.kind == "press":
+        # Picking a row only selects it: what to do with it is still to come.
+        picked = start.node(last.id) if last.id is not None else None
+        if picked is not None and picked.role in risk.SELECT_ROLES:
+            return True
     if not _same_app(start, after) or after.window_title != start.window_title:
         return False
     known = {n.id for n in start.nodes}
     now = {n.id for n in after.nodes}
     fresh = [n for n in after.nodes if n.id not in known and (n.can_press or n.can_set)]
-    return bool(fresh) and not (known - now)
+    # New controls over a window that is mostly still there: a menu, a list, a form.
+    # A window that was mostly replaced is another page, which is an end in itself.
+    return bool(fresh) and len(known - now) * 2 < max(1, len(known))
 
 
 def _switches_app(action: Action) -> bool:
@@ -470,6 +512,8 @@ class _Task:
         still = 0
         compound = len(slots) > 1 or bool(_COMPOUND.search(request))
         pressed: set[int] = set()       # pressed in the last reply: not offered again in the next
+        to_type = actions.wants_typing(request)
+        typed_any = False               # a request with text to type is not over before any is typed
         while True:
             if self.outcome.model_calls >= limits.max_steps:
                 raise self.end_failed("I ran out of steps before finishing")
@@ -525,6 +569,9 @@ class _Task:
                                           f"and it didn't work")
                 before = self.snap
                 ok, result = await self.act(action, by_model=True, first=(i == 0))
+                if ok and action.kind == "set":
+                    typed_any = True
+                    result += _send_hint(self.snap.node(action.id) if action.id is not None else None, request)
                 results.append(f"{line}: {result}")
                 # A step that brought up something new (a menu, a sheet, another page)
                 # ends the reply there: what was written after it, `done` included,
@@ -551,6 +598,7 @@ class _Task:
             # more to do, and asking again only invites a second press. When nothing
             # changed that Harbor can see, it says so and stops there too.
             if all_ok and body and not compound and not chooser and len(body) == 1 \
+                    and not (to_type and not typed_any) \
                     and not _left_open(started, self.snap, body[-1]):
                 note = "" if change.changed or body[-1].kind == "scroll" else " Nothing changed that I can see."
                 raise self.end("done", say.summary("done", self.outcome.steps) + note)
