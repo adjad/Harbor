@@ -131,7 +131,7 @@ delete the log, in Settings › Advanced › Privacy and data.
 Only Ask conversations answered by Harbor's own model on your Mac are kept. Nothing is kept when
 a cloud model or another app's model answers. A model call Harbor makes inside a tool during an
 Ask (a long email's digest, reading an attachment or a picture) is kept too, while the log keeps
-content.
+content. App control's own model calls, which read other apps' windows, are never kept.
 
 **Once you link a Google account, the log stops keeping what you say.** (Harbor 0.1.10 and earlier kept what Harbor read from Google in this log.) From the moment a Google account is linked on
 your Mac, Harbor keeps only one short count line per exchange in this log, whichever Ask

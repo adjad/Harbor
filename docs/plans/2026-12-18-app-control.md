@@ -51,7 +51,18 @@ it writes. The design spends as few of them as it can.
    with only the changes, until the task is done, cannot go on, or is stopped.
 
 A task ends early when the same action is repeated, when nothing changes twice in a
-row, when the step limit or 90 seconds is reached, or when you stop it.
+row, when the step limit or 90 seconds is reached, when app control's switch is
+turned off, or when you stop it.
+
+A task stays in its app. Every new reading is checked against the never list before
+anything of it is shown to the model or kept, so a never-list app that comes to the
+front ends the task at once ("Harbor doesn't use Terminal, so I stopped."). Any
+other app that comes to the front ends the task too ("Mail came to the front, so I
+stopped."), unless an `open` or a switch key brought it there and either the request
+names that app or a card ("Switch to Mail?") was answered yes. When an action comes
+back without a new reading (it timed out, or the app said no after doing it), Harbor
+reads the window again before it judges anything or asks the model again; if that
+reading fails, the task ends.
 
 ## The action lines
 
@@ -67,6 +78,14 @@ done
 fail "There is no Export button here"
 ```
 
+The model writes these lines after reading the window, so its words are treated as
+the window's words. A `fail` reason never reaches the result: the task ends with
+"I couldn't do that in Notes." and, when Harbor itself knows why, one of "ran out of
+steps", "nothing changed" or "not found on screen". An `ask` question is kept, cut to
+one line of at most 120 characters with control characters and quotes made plain;
+a question holding a link or an email address becomes "Which one do you mean?".
+The result marks it as app control's own question, not something you asked.
+
 ## Safety
 
 Reading a window is reading untrusted text. A page or a document can say anything,
@@ -78,16 +97,48 @@ the backend asked for):
 - password and other secure fields;
 - password managers, Keychain Access and Passwords;
 - macOS sign-in, permission and authentication dialogs;
-- System Settings panes for privacy, security, passwords, users and login items;
-- terminal apps;
+- System Settings (and System Preferences), every pane: the settings app as a whole
+  is left alone; Harbor's own Mac tools change the few settings it can;
+- terminal apps (Terminal, iTerm, Warp, Ghostty, Tabby, Rio and others);
+- apps that run scripts or code: Script Editor, Automator, Shortcuts, and code
+  editors (VS Code and its builds, Cursor, Windsurf, Zed, Xcode, JetBrains IDEs,
+  Sublime Text, Nova, Android Studio, Fleet). Each has a built-in terminal or a run
+  button that turns typed text into commands, so app control does not work in them;
+- remote-control apps (Screen Sharing, Remote Desktop, TeamViewer, AnyDesk), which
+  pass keys to another computer;
+- `open` with a path, a file name ending in `.app` that names a never-list app, or a
+  link: apps are opened by name only;
 - Harbor's own windows.
+
+An app is matched by its bundle id or its name, with any folder, `.app`, case and
+extra spaces taken away. A never-list app is refused before any card: no "always
+allow" can be given for it.
 
 **A card every time** (not something "always allow" can cover):
 
-- a control whose name says it sends, posts, submits, deletes, pays, buys, installs
-  or signs something;
+- a control whose label, value or placeholder says it sends, forwards, posts,
+  submits, deletes, clears, empties, reverts, pays, buys, gets, installs, runs, signs,
+  calls, declines, leaves, blocks, prints, shuts down or restarts something, or shows
+  a price (whole words; a short documented list of safe phrases such as "Get Info"
+  and "Clear Search" is kept apart in `service/screen/risk.py`). A menu is judged on
+  every part of its path, not just the last;
 - Return, when it would press such a control, including the default button of a
-  dialog and the send key of a chat app;
+  dialog; Return with any modifier keys in a mail app, and plain Return in a chat app
+  (Messages, Slack, WhatsApp, Signal, Element, Zoom, WeChat and others) or in a
+  browser when Harbor can't tell what has the keyboard;
+- an app switch the request did not name ("Switch to Mail?").
+
+**A card on the model path** (once the model has read a window, whose text may be
+written by anyone):
+
+- typing text that is not taken from your request, in any app (the card shows the
+  text and the field);
+- Return in a browser field whose text is not from your request; Return in any other
+  text field holding text not from your request, when no default button would be
+  pressed instead;
+- pasting (cmd+v), typing single printable keys into a text field, and the app
+  switch keys cmd+tab, cmd+space and cmd+grave;
+- pressing a button with no name.
 - anything in a window Harbor has not been allowed to use yet (the first card for an
   app asks once and can be remembered for that app).
 
@@ -97,11 +148,28 @@ field that sends nothing by itself.
 View-only mode refuses app control outright. Full access does not skip the cards
 above. Every action is written to the audit log.
 
-You can stop a task with Escape, by closing the panel, or by starting to use the
-mouse or keyboard yourself.
+You can stop a task with Escape, by closing the panel, by turning app control off,
+or by starting to use the mouse or keyboard yourself. A stopped task is still written
+to the audit log with the steps it took.
+
+App control runs only for a request made on this Mac: a turn from a paired phone is
+refused ("App control only runs when you ask on this Mac."), and so are its instant
+commands ("click Export"). The phone gateway marks the turns it forwards; the phone
+cannot set or clear that mark.
+
+The cards name the task as "The task: …", because the task is written by Harbor's
+main model, not quoted from you.
+
+App control's own model calls read other apps' windows, so they are never written to
+"Learn from my use".
 
 ## What it does not do yet
 
+- Work on a Mac set to any language but English. The words that decide a card
+  ("Send", "Delete", "Buy") are English, and a translated button would run without
+  one, so app control refuses with "App control works only with the Mac set to
+  English for now." when the Mac's first preferred language is not English or can't
+  be read.
 - Find things by how they look. An app that exposes no accessibility tree cannot be
   driven.
 - Long multi-field forms. The first version aims at one to three steps.
