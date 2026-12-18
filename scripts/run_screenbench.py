@@ -3,7 +3,7 @@
 
     scripts/run_screenbench.py                         # scripted mode: the gold plans, no model
     scripts/run_screenbench.py --limits standard --group direct,confirm --out /path/to/dir
-    scripts/run_screenbench.py --scene one-save-this --repeats 3 --label "Gemma 4 E2B"
+    scripts/run_screenbench.py --scene one-save-this --repeats 3 --label "model-a small"
     scripts/run_screenbench.py --list
 
 Writes results.json (and report.html beside it) into --out and prints a summary table.
