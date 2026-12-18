@@ -132,11 +132,13 @@ _LOCAL_WHY = {
     "unreadable": "Mail's saved copy couldn't be read",
     "not_found": "Mail no longer has it",
     "no_mail_index": "Mail's index isn't available",
+    "no_mail_access": "Harbor isn't allowed to read Mail yet (Full Disk Access)",
     "app_not_connected": "the Harbor app isn't connected",
 }
 _APPLE_SEARCH_WHY = {
     "app_not_connected": "the Harbor app isn't connected",
     "no_mail_index": "Mail's index isn't available",
+    "no_mail_access": "Harbor isn't allowed to read Mail yet (Full Disk Access)",
     "unsupported_schema": "this version of Mail isn't supported",
     "attachments_timeout": "Mail didn't answer in time",
 }

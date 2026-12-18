@@ -4921,7 +4921,8 @@ _SENT_SHOWN = 15
 _NATIVE_SENT_PROBLEM = {
     "app_not_connected": "the Harbor app isn't connected right now",
     "sent_timeout": "the Harbor app didn't answer in time",
-    "no_mail_index": "Mail's index wasn't found (Mail has no account set up, or Harbor needs Full Disk Access)",
+    "no_mail_index": "Mail's index wasn't found (Mail has no account set up on this Mac)",
+    "no_mail_access": "Harbor isn't allowed to read Mail yet (it needs Full Disk Access, and a reopen if that was just turned on)",
     "unreadable": "Mail's index couldn't be opened (Harbor needs Full Disk Access, or Mail was busy)",
     "unsupported_schema": "this version of Mail keeps its index in a form Harbor can't read",
 }

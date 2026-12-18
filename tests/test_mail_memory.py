@@ -1991,3 +1991,71 @@ def test_the_runner_prunes_once_a_day(tmp_path, monkeypatch):
     runner._prune(st, 1_800_000_000.0 + 86400 + 1)
     assert len(calls) == 2
     assert calls[0]["messages_before"] == 1_800_000_000.0 - (runner.CLOUD_WINDOW_DAYS + 14) * 86400
+
+
+# --- Try again: read Mail now after a failure -------------------------------------------
+
+class _Running:
+    def done(self):
+        return False
+
+
+def test_retry_reads_now_only_after_a_failure(ticking, monkeypatch):
+    asked = []
+
+    def schedule():
+        asked.append(runner._next_at)
+        monkeypatch.setattr(runner, "_task", _Running())
+    monkeypatch.setattr(runner, "schedule_tick", schedule)
+    monkeypatch.setattr(runner, "_task", None)
+    monkeypatch.setattr(runner, "_last_retry", 0.0)
+    monkeypatch.setattr(runner, "_next_at", time.time() + runner.FAILURE_GAP_S)
+    # A walk that is working is never hurried by a click.
+    assert runner.retry_now() is False and asked == [] and runner._next_at > time.time()
+    # After a failed read (Full Disk Access just turned on, say) the walk runs now.
+    runner.note_failure("no_mail_access", warn=False)
+    assert runner.retry_now() is True and asked == [0.0]
+    # One read at a time: a second click while it runs starts nothing new.
+    assert runner.retry_now() is True and asked == [0.0]
+
+
+def test_retry_keeps_the_failure_gap_when_nothing_starts(ticking, monkeypatch):
+    monkeypatch.setattr(runner, "schedule_tick", lambda: None)     # a gate declined
+    monkeypatch.setattr(runner, "_task", None)
+    monkeypatch.setattr(runner, "_last_retry", 0.0)
+    gap = time.time() + runner.FAILURE_GAP_S
+    monkeypatch.setattr(runner, "_next_at", gap)
+    runner.note_failure("no_mail_access", warn=False)
+    assert runner.retry_now() is False and runner._next_at == gap
+
+
+def test_retry_starts_at_most_one_read_per_floor(ticking, monkeypatch):
+    started = []
+
+    def schedule():
+        started.append(1)                 # the read starts and fails at once
+    monkeypatch.setattr(runner, "schedule_tick", schedule)
+    monkeypatch.setattr(runner, "_task", None)
+    monkeypatch.setattr(runner, "_last_retry", 0.0)
+    runner.note_failure("no_mail_access", warn=False)
+    runner.retry_now()
+    runner.retry_now()
+    assert started == [1]
+    monkeypatch.setattr(runner, "_last_retry", time.time() - runner.RETRY_FLOOR_S)
+    runner.retry_now()
+    assert started == [1, 1]
+
+
+def test_new_access_reason_is_kept_as_its_code(ticking):
+    runner.note_failure(bridge.BridgeError("no_mail_access"), warn=False)
+    assert ticking.meta("last_error") == "no_mail_access"
+
+
+def test_retry_endpoint(client, monkeypatch):
+    monkeypatch.setattr(runner, "retry_now", lambda: True)
+    assert client.post("/assistant/mail_memory/retry", json={}, headers=J).json() == {"ok": True, "started": True}
+    assert client.post("/assistant/mail_memory/retry", json={},
+                       headers={**J, "origin": "https://evil.example"}).status_code == 403
+    assert client.post("/assistant/mail_memory/retry", json={"now": 1}, headers=J).status_code == 422
+    assert client.post("/assistant/mail_memory/retry", content=b"{}",
+                       headers={"content-type": "text/plain"}).status_code == 415

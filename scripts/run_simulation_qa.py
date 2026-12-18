@@ -891,6 +891,9 @@ ADDITIONAL_FULL_TESTS = {
     # Agent-loop stall on refused repeats: scripted fake client and fake
     # registry tools only; no model, network, subprocess, or user state.
     "tests/test_loop_repeat_stall.py",
+    # Heartbeats while the model reads its prompt: a fake stream and asyncio only;
+    # no model, network, subprocess, or user state.
+    "tests/test_loop_prompt_read_heartbeats.py",
     # Truncated narration fallback and evidence rendering: scripted fake client
     # and fake registry tool only; no model, network, subprocess, or user state.
     "tests/test_task_evidence_fallback.py",

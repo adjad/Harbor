@@ -687,7 +687,8 @@ UNGATED_CHANGES = {
     "POST /ideate/ideas/{idea_id}/message",
     # service/mail_memory/api.py
     "POST /assistant/mail_memory/dismiss", "PUT /assistant/mail_memory/facts",
-    "POST /assistant/mail_memory/forget_facts", "PUT /assistant/mail_memory/settings",
+    "POST /assistant/mail_memory/forget_facts", "POST /assistant/mail_memory/retry",
+    "PUT /assistant/mail_memory/settings",
     "POST /assistant/sync/mail_memory",
     # service/mail_mark_api.py: the setting only; the line goes on mail a Mac sends.
     "PUT /assistant/mail/drafted-line",
