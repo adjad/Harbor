@@ -35,7 +35,9 @@ separate install.
   in [build-support/engine_guard/](build-support/engine_guard/); modified engine files stay readable
   in the app.
 - CPython 3.11 interpreter inside the engine: PSF-2.0.
-- oMLX's DeepSeek V4.1 patch: MIT.
+- oMLX's DeepSeek V4.1, MiniCPM5 MoE and ERNIE 5.5 patches: MIT.
+- oMLX adapts code from FITQ (<https://github.com/Morrowmake/fitq>, Copyright 2026 Morrowmake, Apache-2.0); its
+  [NOTICE](build-support/engine-licenses/oMLX-NOTICE.txt) ships in the app.
 - The engine's admin dashboard ships JavaScript libraries and fonts unmodified, each with its own
   licence header: Alpine.js, GridStack, highlight.js, KaTeX, Lucide, marked, DOMPurify, and the
   Inter and Noto Sans fonts.
@@ -52,7 +54,7 @@ These ship unmodified. Pure-Python packages ship as readable source in
 | soxr (python-soxr, compiled) | 1.2.0 | LGPL-2.1 or later | <https://github.com/dofuuz/python-soxr> |
 | zeroconf | 0.148.0 | LGPL-2.1 or later | <https://github.com/python-zeroconf/python-zeroconf> |
 | certifi | 2026.11.20 | MPL-2.0 | <https://github.com/certifi/python-certifi> |
-| tqdm | 4.70.1 | MPL-2.0 and MIT | <https://github.com/tqdm/tqdm> |
+| tqdm | 4.70.2 | MPL-2.0 and MIT | <https://github.com/tqdm/tqdm> |
 
 mlx-embeddings runs only inside the engine process, which Harbor talks to over a local HTTP
 connection on the Mac. **Getting the source:** the source for each version above is published by

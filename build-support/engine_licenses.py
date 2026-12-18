@@ -274,6 +274,7 @@ def notice_text(records: list[dict], reviewed: dict, omlx_version: str | None) -
         f"- Licence: {omlx['license']}",
         f"- Version: {omlx_version or 'unknown'}",
         f"- Licence text: `{LICENSES_DIR}/oMLX-LICENSE.txt`",
+        *([f"- Its NOTICE, with the work it adapts: `{LICENSES_DIR}/oMLX-NOTICE.txt`"] if omlx.get("notice_text") else []),
         "- Harbor removes unused optional packages and applies a pinned overlay (memory-guard evidence, on-demand encoders, Metal threadgroup guard). "
         "Upstream source identity and the derived overlay hashes are recorded separately in ENGINE.json.",
         "- Harbor modifications and reproducible patch source: "
@@ -343,6 +344,12 @@ def write_notices(bundle: Path, reviewed: dict | None = None) -> list[dict]:
     if not omlx_text.is_file():
         raise LicenseError(f"oMLX licence text missing: {omlx_text}")
     shutil.copyfile(omlx_text, licences / "oMLX-LICENSE.txt")
+    if reviewed["omlx"].get("notice_text"):
+        # Upstream keeps its NOTICE in its repository and leaves it out of the app; Apache-2.0 4(d) wants it passed on.
+        omlx_notice = SUPPORT / reviewed["omlx"]["notice_text"]
+        if not omlx_notice.is_file():
+            raise LicenseError(f"oMLX NOTICE missing: {omlx_notice}")
+        shutil.copyfile(omlx_notice, licences / "oMLX-NOTICE.txt")
     for component in reviewed.get("components", []):
         source = engine_root / component["path"]
         if source.is_symlink() or not source.is_file():
@@ -355,11 +362,13 @@ def write_notices(bundle: Path, reviewed: dict | None = None) -> list[dict]:
 def validate(bundle: Path, reviewed: dict | None = None) -> None:
     """Structure check: the notice and licence copies must be present for a bundle that has an engine."""
     docs = Path(bundle) / "Contents/Resources/Documentation"
-    for relative in (NOTICE_NAME, f"{LICENSES_DIR}/oMLX-LICENSE.txt"):
+    reviewed = reviewed or load_reviewed()
+    notice = [f"{LICENSES_DIR}/oMLX-NOTICE.txt"] if reviewed["omlx"].get("notice_text") else []
+    for relative in (NOTICE_NAME, f"{LICENSES_DIR}/oMLX-LICENSE.txt", *notice):
         if not (docs / relative).is_file():
             raise LicenseError(f"Missing third-party notice file: {relative}")
     text = (docs / NOTICE_NAME).read_text(encoding="utf-8")
-    for component in (reviewed or load_reviewed()).get("components", []):
+    for component in reviewed.get("components", []):
         if not (docs / LICENSES_DIR / component["copy_as"]).is_file():
             raise LicenseError(f"Licence copy missing for {component['name']}")
     for record in engine_packages(Path(bundle) / ENGINE_DIR):

@@ -3,7 +3,8 @@
   "omlx": {
     "url": "https://github.com/jundot/omlx",
     "license": "Apache-2.0",
-    "licence_text": "engine-licenses/oMLX-LICENSE.txt"
+    "licence_text": "engine-licenses/oMLX-LICENSE.txt",
+    "notice_text": "engine-licenses/oMLX-NOTICE.txt"
   },
   "packages": {
     "mlx-embeddings": {
@@ -87,6 +88,18 @@
       "license": "MIT",
       "path": "omlx/patches/deepseek_v41/LICENSE",
       "copy_as": "oMLX-deepseek_v41-LICENSE.txt"
+    },
+    {
+      "name": "oMLX MiniCPM5 MoE patch (engine/omlx/patches/minicpm5_moe)",
+      "license": "MIT",
+      "path": "omlx/patches/minicpm5_moe/vendor/LICENSE",
+      "copy_as": "oMLX-minicpm5_moe-LICENSE.txt"
+    },
+    {
+      "name": "oMLX ERNIE 5.5 patch (engine/omlx/patches/ernie5_5)",
+      "license": "MIT",
+      "path": "omlx/patches/ernie5_5/LICENSE",
+      "copy_as": "oMLX-ernie5_5-LICENSE.txt"
     }
   ],
   "vendored_javascript": "The engine's admin dashboard (engine/omlx_web/static) ships third-party JavaScript libraries unmodified; each file keeps its own licence header."

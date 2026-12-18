@@ -240,12 +240,23 @@ def test_components_listed() -> None:
         (engine / "py/lib/python3.11/LICENSE.txt").write_text("PSF text")
         (engine / "omlx/patches/deepseek_v41").mkdir(parents=True)
         (engine / "omlx/patches/deepseek_v41/LICENSE").write_text("MIT text")
+        for patch in ("minicpm5_moe/vendor", "ernie5_5"):
+            (engine / "omlx/patches" / patch).mkdir(parents=True)
+            (engine / "omlx/patches" / patch / "LICENSE").write_text("MIT text")
         lic.write_notices(root, doc)
         docs = root / "Contents/Resources/Documentation"
         notice = (docs / lic.NOTICE_NAME).read_text()
         check("components are listed and copied",
               "CPython 3.11" in notice and "Other bundled components" in notice and "JavaScript" in notice
               and (docs / "licenses/CPython-LICENSE.txt").read_text() == "PSF text")
+        check("oMLX's NOTICE is passed on", "FITQ" in (docs / "licenses/oMLX-NOTICE.txt").read_text()
+              and "oMLX-NOTICE.txt" in notice)
+        (docs / "licenses/oMLX-NOTICE.txt").unlink()
+        try:
+            lic.validate(root, doc)
+            check("a missing oMLX NOTICE fails the check", False)
+        except lic.LicenseError as exc:
+            check("a missing oMLX NOTICE fails the check", "oMLX-NOTICE.txt" in str(exc))
         (engine / "py/lib/python3.11/LICENSE.txt").unlink()
         try:
             lic.write_notices(root, doc)
