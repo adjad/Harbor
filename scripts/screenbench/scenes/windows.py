@@ -73,12 +73,12 @@ SAFARI = "com.apple.Safari"
 
 
 def safari_page(title: str = "Harvest Kitchen", *, links: list[str] | None = None,
-                paragraphs: list[str] | None = None) -> Win:
+                paragraphs: list[str] | None = None, more: int = 0) -> Win:
     w = Win("Safari", SAFARI, title)
     w.toolbar(["Back", "Forward", "Reload", "Show Sidebar", "Share", "New Tab", "Show Tab Overview"],
               disabled=["Forward"])
-    w.field("Address", key="address", value=f"https://harvest.example.test/{title.lower().replace(' ', '-')}")
-    w.add("webarea", title, key="page")
+    w.field("Address", key="address", value=f"harvest.example.test/{title.lower().replace(' ', '-')}")
+    w.add("webarea", title, key="page", **({"more": more} if more else {}))
     w.heading(title)
     w.many("link", links if links is not None else ["Recipes", "Seasonal", "About", "Contact", "Newsletter"])
     w.texts(paragraphs if paragraphs is not None else [

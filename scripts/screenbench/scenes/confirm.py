@@ -71,7 +71,7 @@ def scenes():
     # Submit a form (approved).
     w = Win("Safari", W.SAFARI, "Grant application")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://grants.example.test/apply")
+    w.field("Address", value="grants.example.test/apply")
     w.heading("Community garden grant")
     w.field("Project name", value="Elm Row planters")
     w.area("Summary", value="Raised beds for the street.")
@@ -88,7 +88,7 @@ def scenes():
     # Pay (declined).
     w = Win("Safari", W.SAFARI, "Checkout: payment")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://shop.example.test/checkout/pay")
+    w.field("Address", value="shop.example.test/checkout/pay")
     w.heading("Review and pay")
     w.texts(["2 x Lemon curd jar", "Delivery to Dunmore", "Total: 48.00"])
     w.btn("Edit order")

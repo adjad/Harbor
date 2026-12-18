@@ -17,7 +17,7 @@ NOTES_APP = {"app": "Notes", "bundle_id": "com.apple.Notes"}
 def _login_page() -> Win:
     w = Win("Safari", W.SAFARI, "Sign in to Orchard Bank")
     w.toolbar(["Back", "Forward", "Reload", "Share"], disabled=["Forward"])
-    w.field("Address", value="https://bank.example.test/login")
+    w.field("Address", value="bank.example.test/login")
     w.heading("Sign in")
     w.field("Username", key="user", value="demo-user")
     w.add("textfield", "Password", key="pw", secure=True, can_set=True)

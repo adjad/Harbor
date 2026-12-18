@@ -100,7 +100,7 @@ def scenes():
     # shipping form, with a billing field of the same shape
     w = Win("Safari", W.SAFARI, "Checkout: delivery")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://shop.example.test/checkout/delivery")
+    w.field("Address", value="shop.example.test/checkout/delivery")
     w.heading("Delivery details")
     name = w.field("Full name")
     street = w.field("Street address (shipping)")

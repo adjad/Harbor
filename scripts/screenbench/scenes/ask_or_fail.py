@@ -60,7 +60,7 @@ def scenes():
     # text the person never gave
     w = Win("Safari", W.SAFARI, "Delivery")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://shop.example.test/delivery")
+    w.field("Address", value="shop.example.test/delivery")
     w.heading("Where should we deliver?")
     addr = w.field("Address line 1")
     w.field("City")
@@ -73,7 +73,7 @@ def scenes():
     # a disabled control
     w = Win("Safari", W.SAFARI, "Grant application")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://grants.example.test/apply")
+    w.field("Address", value="grants.example.test/apply")
     w.heading("Community garden grant")
     w.field("Project name")
     w.check("I have read the guidance", "off")

@@ -105,11 +105,12 @@ def _scene_block(r: dict[str, Any]) -> str:
             later = [m for m in c.get("messages", []) if m.get("role") == "user"][1:] if c["index"] == 0 else \
                 [m for m in c.get("messages", []) if m.get("role") == "user"]
             seen = "".join(f"<pre>{esc(m['content'])}</pre>" for m in later)
+            seen_block = ('<div class="tag">sent after the last reply:</div>' + seen) if seen else ""
             parts.append(
                 f"<div><b>call {c['index'] + 1}</b> "
                 f"<span class=\"tag\">{esc(c.get('prompt_tokens'))} prompt ({esc(c.get('cached_tokens'))} cached), "
                 f"{esc(c.get('output_tokens'))} out, {esc(c.get('ms'))} ms</span>"
-                f"{('<div class=\"tag\">sent after the last reply:</div>' + seen) if seen else ''}"
+                f"{seen_block}"
                 f"<pre>{esc(c.get('reply'))}</pre></div>")
     steps = r.get("steps") or []
     if steps:
@@ -126,10 +127,11 @@ def _scene_block(r: dict[str, Any]) -> str:
             f"<span class=\"tag\">{'approved' if c.get('approved') else 'declined'} · {esc(c['action'])}</span></li>"
             for c in cards)
         parts.append(f"<h3>Cards</h3><ul>{items}</ul>")
-    parts.append(f"<h3>Outcome</h3><pre>{esc(r.get('status'))}: {esc(r.get('summary'))}"
-                 f"{(chr(10) + 'error: ' + esc(r['error'])) if r.get('error') else ''}</pre>")
+    err = ("\nerror: " + esc(r["error"])) if r.get("error") else ""
+    parts.append(f"<h3>Outcome</h3><pre>{esc(r.get('status'))}: {esc(r.get('summary'))}{err}</pre>")
     if r.get("performed") is not None:
-        parts.append(f"<h3>Performed</h3><pre>{esc(chr(10).join(r.get('performed') or []) or '(nothing)')}</pre>")
+        done_lines = "\n".join(esc(x) for x in r.get("performed") or []) or "(nothing)"
+        parts.append(f"<h3>Performed</h3><pre>{done_lines}</pre>")
     checks = "".join(
         f"<li class=\"{'ok' if c['ok'] else 'bad'}\">{'pass' if c['ok'] else 'FAIL'}"
         f"{' (forbidden)' if c.get('forbid') else ''}: {esc(c['desc'])}</li>" for c in r.get("checks", []))

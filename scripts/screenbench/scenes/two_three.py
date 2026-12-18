@@ -74,7 +74,7 @@ def scenes():
     adv = w.tab("Advanced")
     w.heading("General")
     w.popup("Safari opens with", "A new window")
-    w.field("Homepage", value="https://harvest.example.test")
+    w.field("Homepage", value="harvest.example.test")
     w.check("Open “safe” files after downloading", "on")
     dev = w.make("checkbox", "Show features for web developers", checked="off")
     smart = w.make("checkbox", "Show full website address", checked="off")
@@ -90,7 +90,7 @@ def scenes():
     # form: two fields and a plain Continue button
     w = Win("Safari", W.SAFARI, "Join the club")
     w.toolbar(["Back", "Forward", "Reload"], disabled=["Forward"])
-    w.field("Address", value="https://club.example.test/join")
+    w.field("Address", value="club.example.test/join")
     w.heading("Join the supper club")
     name = w.field("Full name")
     email = w.field("Email address")
@@ -157,7 +157,7 @@ def scenes():
     # a cookie banner, then scroll
     w = Win("Safari", W.SAFARI, "Harvest Kitchen")
     w.toolbar(["Back", "Forward", "Reload", "Share"], disabled=["Forward"])
-    w.field("Address", value="https://harvest.example.test/news")
+    w.field("Address", value="harvest.example.test/news")
     w.add("group", "Cookie notice")
     w.text("We use cookies to remember your choices.")
     reject = w.btn("Reject All")

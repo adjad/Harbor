@@ -182,7 +182,7 @@ def scenes():
     links = [f"Story {i:03d}" for i in range(1, 171)]
     links[40] = "Pricing FAQ"
     links[120] = "Pricing"
-    w = W.safari_page("Harvest Kitchen", links=links)
+    w = W.safari_page("Harvest Kitchen", links=links, more=60)
     pricing, faq = w.find("Pricing"), w.find("Pricing FAQ")
     out.append(scene("one-large-pricing-link", "one_step", "go to the pricing page", w.world(
         effects={f"press {pricing}": {"window": "Pricing"}}),
