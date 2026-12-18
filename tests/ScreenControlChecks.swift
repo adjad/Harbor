@@ -280,6 +280,16 @@ struct ScreenControlChecks {
             check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
         }
         check(L.floorReason(bundleID: "", appName: "Keeper") != nil, "Keeper by its bare name")
+        // Entries of the backend's list, matched here by name, prefix or id.
+        for name in ["1Password 7", "1Password 8", "Keeper Password Manager", "Keyboard Maestro Editor", "Xcode-beta"] {
+            check(L.floorReason(bundleID: "", appName: name) != nil, "\(name) refused by name")
+        }
+        for bundle in ["com.apple.coreservicesuiagent", "com.apple.universalaccessauthwarn",
+                       "com.markmcguill.strongbox.mac-pro", "com.vscodium.other", "dev.zed.zed-nightly", "dev.zed.other",
+                       "com.philandro.anydesk.helper", "com.philandro.other", "at.obdev.LaunchBar.helper",
+                       "com.rstudio.positron.helper"] {
+            check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by id or prefix")
+        }
         check(L.floorReason(bundleID: "com.apple.Preview", appName: "Preview") == nil
               && L.floorReason(bundleID: "com.apple.calculator", appName: "Calculator") == nil, "other Apple apps allowed")
         for bundle in ["com.apple.dt.Instruments", "com.exafunction.anything", "com.nordsec.nordvpn",

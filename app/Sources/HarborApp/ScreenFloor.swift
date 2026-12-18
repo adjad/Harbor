@@ -43,7 +43,7 @@ enum ScreenFloor {
         bundlePrefixes: [
             "com.1password.", "com.agilebits.", "com.bitwarden.", "com.lastpass.", "com.dashlane.",
             "org.keepassxc.", "in.sinew.enpass", "me.proton.pass", "com.nordsec.",
-            "com.keepersecurity.", "com.apple.passwords", "com.apple.keychainaccess",
+            "com.keepersecurity.", "com.apple.passwords", "com.apple.keychainaccess", "com.markmcguill.strongbox",
         ],
         // "passwords" only whole: the word is too common to match as a prefix.
         names: ["passwords", "keeper"],
@@ -61,6 +61,7 @@ enum ScreenFloor {
             "com.apple.coreautha", "com.apple.coreauthd", "com.apple.localauthentication.uiagent",
             "com.apple.accessibility.universalaccessauthwarn", "com.apple.loginwindow",
             "com.apple.tccd", "com.apple.tcc", "com.apple.authorizationhost", "com.apple.coreauthui",
+            "com.apple.coreservicesuiagent", "com.apple.universalaccessauthwarn",
         ],
         bundlePrefixes: [
             "com.apple.localauthentication", "com.apple.tcc.", "com.apple.securityagent", "com.apple.coreauthui",
@@ -133,7 +134,7 @@ enum ScreenFloor {
         // JetBrains (IntelliJ, PyCharm, Fleet, Toolbox and the rest).
         bundlePrefixes: [
             "com.jetbrains.", "com.microsoft.vscode", "com.vscodium", "dev.zed.zed", "com.sublimetext.",
-            "com.apple.dt.", "com.google.android.studio", "com.exafunction.", "dev.kiro.", "com.trae.",
+            "com.apple.dt.", "dev.zed.", "com.google.android.studio", "com.exafunction.", "dev.kiro.", "com.trae.",
             "com.voideditor.", "com.rstudio.positron", "com.visualstudio.code", "com.barebones.bbedit",
             "com.macromates.textmate", "org.gnu.emacs", "org.vim.macvim",
         ],
@@ -157,7 +158,7 @@ enum ScreenFloor {
             "com.apple.screensharing", "com.apple.remotedesktop", "com.apple.remotedesktopagent",
             "com.teamviewer.teamviewer", "com.philandro.anydesk",
         ],
-        bundlePrefixes: ["com.apple.screensharing", "com.apple.remotedesktop", "com.teamviewer.", "com.philandro.anydesk"],
+        bundlePrefixes: ["com.apple.screensharing", "com.apple.remotedesktop", "com.teamviewer.", "com.philandro."],
         names: ["screen sharing", "remote desktop", "apple remote desktop", "teamviewer", "anydesk"],
         namePrefixes: ["teamviewer", "anydesk"])
 
