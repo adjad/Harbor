@@ -27,9 +27,9 @@ authors have not found a licence file to confirm it.
 Harbor includes a private copy of the **oMLX** inference engine so it can run models without a
 separate install.
 
-- oMLX 0.8.6rc1, <https://github.com/jundot/omlx>, Apache-2.0. Pinned to tag `v0.8.6rc1`, release asset
-  `oMLX-0.8.6rc1-macos26-27.dmg` (SHA-256
-  `409b8dfac8374c03332325c8ce4ed34340e07a0a4d6e50b865bddc8774497f1c`), recorded in
+- oMLX 0.8.6, <https://github.com/jundot/omlx>, Apache-2.0. Pinned to tag `v0.8.6`, release asset
+  `oMLX-0.8.6-macos26-27.dmg` (SHA-256
+  `6f50e3e1149c4ba7d539ce2710bf96209c5e96aa4df70ccb5ef712e7067d6009`), recorded in
   `build-support/engine-source.json`.
 - Harbor removes optional packages it does not use and adds a small overlay. The overlay's source is
   in [build-support/engine_guard/](build-support/engine_guard/); modified engine files stay readable
