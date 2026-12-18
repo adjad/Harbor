@@ -173,7 +173,7 @@ def test_allowed_app_refuses_open_of_another_app():
 
 def test_one_call_task_ends_with_done_on_the_same_reply():
     outcome, driver, complete, gate = run("I'd like to see the folders", notes_world(), ["press 3\ndone"])
-    assert outcome.status == "done" and outcome.summary == "Done: turned on Show Folders."
+    assert outcome.status == "done" and outcome.summary == "I turned on Show Folders."
     assert outcome.model_calls == 1 and len(complete.calls) == 1
     assert driver.acts == [Action("press", id=3)]
     assert outcome.steps[0].by_model and outcome.steps[0].line == "press 3"
@@ -781,16 +781,16 @@ def test_a_request_to_open_a_never_list_app_ends_before_the_model():
 def test_a_one_part_request_ends_in_code_after_one_step_that_worked():
     # The model wrote no done: one step that worked and left nothing open is the end.
     outcome, driver, complete, _ = run("I'd like to see the folders", notes_world(), ["press 3"])
-    assert outcome.status == "done" and outcome.summary == "Done: turned on Show Folders."
+    assert outcome.status == "done" and outcome.summary == "I turned on Show Folders."
     assert outcome.model_calls == 1 and driver.acts == [Action("press", id=3)]
 
 
 def test_ended_in_code_with_nothing_changed_says_so():
     outcome, _, _, _ = run("keep this safe", notes_world(), ["key cmd+s"])
     assert outcome.status == "done"
-    assert outcome.summary == "Done: pressed ⌘S. Nothing changed that I can see."
+    assert outcome.summary == "I pressed ⌘S. Nothing changed that I can see."
     outcome, _, _, _ = run("look further along", notes_world(), ["scroll down"])
-    assert outcome.status == "done" and outcome.summary == "Done: scrolled down."      # a scroll shows nothing
+    assert outcome.status == "done" and outcome.summary == "I scrolled down."      # a scroll shows nothing
 
 
 def test_a_failed_step_is_not_ended_in_code():
@@ -996,3 +996,13 @@ def test_moved_on_for_a_key_follows_the_focused_field():
                                                     a.nodes[1])), key, None)
     assert loop._moved_on(a, replace(a, app_name="Other", bundle_id="com.example.other"), key, None)
 
+
+
+def test_a_task_ended_in_code_says_what_it_did_and_does_not_claim_done():
+    """"forward this" opens a draft and stops: the summary is the step, not "Done"."""
+    from service.screen import say
+    from service.screen.contract import Action, Step
+    steps = [Step(action=Action("press", id=4), line="press 4", said="Pressing Forward", outcome="ok")]
+    assert say.did(steps) == "I pressed Forward."
+    assert not say.did(steps).startswith("Done")
+    assert say.summary("done", steps) == "Done: pressed Forward."     # the model's own done keeps its wording

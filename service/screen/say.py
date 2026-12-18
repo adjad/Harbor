@@ -116,6 +116,13 @@ def summary(status: str, steps: Sequence[Step], *, reason: str = "") -> str:
     return text
 
 
+def did(steps: Sequence[Step]) -> str:
+    """What was done, with no claim that the request is finished: 'I pressed Forward.'
+    The loop uses it when code, not the model, ended the task after a step."""
+    done = [past(s) for s in steps if s.outcome == "ok"]
+    return f"I {_join(done)}." if done else "Done."
+
+
 def _sentence(text: str) -> str:
     text = text.strip()
     if not text:

@@ -631,8 +631,10 @@ class _Task:
             if all_ok and body and not compound and not chooser and len(body) == 1 \
                     and not (to_type and not typed_any) \
                     and not _left_open(started, self.snap, body[-1]):
+                # It says what was done and stops short of "Done": the step may be all
+                # of the request or only its start ("forward this to Sam" opens a draft).
                 note = "" if change.changed or body[-1].kind == "scroll" else " Nothing changed that I can see."
-                raise self.end("done", say.summary("done", self.outcome.steps) + note)
+                raise self.end("done", say.did(self.outcome.steps) + note)
             self.shown = set(change.shown)
             seen = self.snap
             still = 0 if change.changed else still + 1

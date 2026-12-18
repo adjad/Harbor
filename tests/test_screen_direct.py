@@ -362,6 +362,25 @@ def test_in_row_presses_the_named_rows_control():
     assert match("edit Priya's contact", snap) is None                         # part of the name is not the row
 
 
+@pytest.mark.parametrize("words", [
+    "don't edit Priya Raman's contact", "do not edit Priya Raman's contact", "never edit Priya Raman's contact",
+    "should I edit Priya Raman's contact", "edit Priya Raman's contact?", "can I edit Priya Raman's contact",
+    "is it safe to edit Priya Raman's contact", "why edit Priya Raman's contact",
+    "I would never edit Priya Raman's contact", "the edit on Priya Raman's contact was wrong",
+])
+def test_words_about_an_action_are_not_an_order(words):
+    """A question, a "don't", or a sentence that only mentions the control never acts
+    without the model: the named-row shape needs the control's name as the first word."""
+    assert match(words, contacts()) is None
+
+
+@pytest.mark.parametrize("words", ["don't click Export", "should I click Export?", "never press Export",
+                                   "do not type hello in Search", "is there a Search field"])
+def test_a_question_or_a_negation_matches_no_shape(words):
+    snap = make_snapshot("Notes", [button(1, "Export"), make_node(2, "searchfield", "Search", can_set=True)])
+    assert match(words, snap) is None
+
+
 def test_in_row_refuses_when_two_controls_fit():
     snap = make_snapshot("Contacts", [
         make_node(2, "row", "Dana Example"), button(3, "Edit", parent=2),

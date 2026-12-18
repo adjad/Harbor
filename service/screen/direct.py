@@ -344,8 +344,9 @@ def _go_to_shape(req: str, snap: Snapshot):
 
 def _in_row_shape(req: str, snap: Snapshot):
     """'edit Priya Raman's contact': a control whose name repeats down a list ("Edit" on
-    every row), picked by the row the request names. Both names must stand in the
-    request as whole words, and exactly one control may fit."""
+    every row), picked by the row the request names. The control's name must open the
+    request ("edit …", "delete …"), the row's name must stand in it as whole words,
+    and exactly one control may fit."""
     from .observe import _holders
     said = f" {norm(req)} "
     hits = []
@@ -355,7 +356,10 @@ def _in_row_shape(req: str, snap: Snapshot):
             continue
         label, row = norm(node.label), norm(holder)
         possessive = norm(re.sub(r"(?i)'s\b", "", req))
-        if label and row and f" {label} " in said and (f" {row} " in said or f" {row} " in f" {possessive} "):
+        # The control's name must be the order itself: the request's first words, after
+        # "click" or the like at most.
+        if label and row and re.match(rf" (?:(?:click|press|tap|hit|choose|select|push) (?:on )?(?:the )?)?{re.escape(label)} ", said) \
+                and (f" {row} " in said or f" {row} " in f" {possessive} "):
             hits.append(node)
     if len(hits) == 1:
         return [Action("press", id=hits[0].id)]
@@ -469,10 +473,16 @@ def settle(request: str, snapshot: Snapshot) -> Action | None:
 _JOIN = re.compile(r"\s*(?:,\s*)?\b(?:and\s+then|and|then)\b\s*", re.I)
 
 
+# "don't archive Mum's email", "should I delete it?": words about an action, not an order
+# to do it. Nothing here acts on them.
+_NOT_A_COMMAND = re.compile(r"(?i)^(?:don'?t|do\s+not|never|not|no|stop|avoid|should|shall|must\s+i|can\s+i|could\s+i|"
+                            r"may\s+i|do\s+i|did|does|is|are|was|were|what|why|how|which|when|where|who|whether|if)\b")
+
+
 def match(request: str, snapshot: Snapshot) -> list[Action] | None:
     """The actions for a request that names its target outright, or None."""
     req = _clean(request)
-    if not req:
+    if not req or "?" in (request or "") or _NOT_A_COMMAND.match(req):
         return None
     whole = _single(req, snapshot)
     if whole is _REFUSE:
