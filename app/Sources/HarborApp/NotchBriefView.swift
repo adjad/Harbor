@@ -769,7 +769,8 @@ struct BriefContent {
         let loadEvents = calendarBlocks.map { DayLoad.Event(title: DayTimeline.eventTitle($0.title), start: $0.start, end: $0.end) }
         let load = DayLoad.assess(events: loadEvents,
                                   allDay: plan.all_day.map(\.title), from: reference, dayStart: dayStart,
-                                  isToday: isToday, zone: zone, locale: today.clockLocale)
+                                  isToday: isToday, zone: zone, locale: today.clockLocale,
+                                  workStart: plan.preferences.start_minute, workEnd: plan.preferences.end_minute)
         let dueToday = needs.filter { ($0.due_ts ?? .infinity) >= reference && ($0.due_ts ?? .infinity) <= dayEnd }
             .sorted { ($0.due_ts ?? 0) < ($1.due_ts ?? 0) }.map(\.title)
         let overdue = isToday ? needs.filter { ($0.due_ts ?? .infinity) < now }.map(\.title) : []

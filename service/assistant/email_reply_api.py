@@ -603,7 +603,7 @@ def clean_draft(text: str | None) -> str:
     return text
 
 
-_GREETING = re.compile(r"^(hi|hey|hello|dear)\s+([A-Za-z][\w.'-]*)\s*([,!.]?)", re.I)
+_GREETING = re.compile(r"^(hi|hey|hello|dear)\s+([^\W\d_][\w.'’-]*)\s*([,!.]?)", re.I)
 
 
 def _user_first_name() -> str:
@@ -629,7 +629,7 @@ def _fix_greeting(draft: str, row: dict) -> str:
 
 def _reply_subject(subject: str) -> str:
     subject = (subject or "").strip()
-    return subject if re.match(r"^\s*re\s*:", subject, re.I) else f"Re: {subject}".strip()
+    return subject if re.match(r"^\s*(?:re|aw|sv|vs|antw|res|rif|odp)\s*:", subject, re.I) else f"Re: {subject}".strip()
 
 
 _UNSURE_SENDER = "Harbor couldn't tell who this email is really from, so it won't reply for you. Open it in Mail."

@@ -139,8 +139,8 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
     check(BriefV.mailRow(overview: "Office hours", needing: [BriefNeed(title: "Office hours", sender: "John", person: true),
                                                            BriefNeed(title: "Canceled: Office hours", sender: "John", person: true)])
             == "Office hours · 1 needs you", "repeats count once, as the details list them")
-    check(BriefV.mailRow(overview: "Mostly event updates and tech-week promos", needing: inbox)
-            == "Mostly event updates and tech-week promos · 3 need you"
+    check(BriefV.mailRow(overview: "Mostly delivery updates and newsletters", needing: inbox)
+            == "Mostly delivery updates and newsletters · 3 need you"
           && BriefV.mailRow(overview: "12 new, mostly newsletters and promos", needing: [BriefNeed(title: "50% off")])
             == "Nothing needs you · 12 new, mostly newsletters and promos"
           && BriefV.mailRow(overview: "Quiet", needing: [BriefNeed(title: "Private details omitted.")]) == "Quiet · 1 needs you",
@@ -149,25 +149,25 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
     check(BriefV.mailDescribe(BriefNeed(title: "x", sender: "Ann")) == "Ann · x", "sender and subject")
     // Names not addresses, repeats collapsed, prefixes as tags, private subjects counted.
     let messy = [
-        BriefNeed(title: "San Jose Community Office Hours", sender: "John Quill <john@example.edu>", person: true, received: now - 60),
-        BriefNeed(title: "Re: San Jose Community Office Hours", sender: "John Quill <john@example.edu>", person: true, received: now - 120),
-        BriefNeed(title: "Canceled: San Jose Community Office Hours", sender: "John Quill", person: true, received: now - 180),
+        BriefNeed(title: "Riverton Community Office Hours", sender: "John Quill <john@example.edu>", person: true, received: now - 60),
+        BriefNeed(title: "Re: Riverton Community Office Hours", sender: "John Quill <john@example.edu>", person: true, received: now - 120),
+        BriefNeed(title: "Canceled: Riverton Community Office Hours", sender: "John Quill", person: true, received: now - 180),
         BriefNeed(title: "Private details omitted.", sender: "Bank", received: now),
         BriefNeed(title: "Private details omitted.", sender: "Bank", received: now - 5),
         BriefNeed(title: "Re: Re: Lunch Friday?", sender: "<sam@example.com>", person: true, received: now - 300),
     ]
     let collapsed = BriefV.mailShown(messy)
-    check(collapsed == [BriefMail.Shown(tag: "Canceled", text: "John Quill · San Jose Community Office Hours", count: 3,
-                                        subject: "San Jose Community Office Hours"),
+    check(collapsed == [BriefMail.Shown(tag: "Canceled", text: "John Quill · Riverton Community Office Hours", count: 3,
+                                        subject: "Riverton Community Office Hours"),
                         BriefMail.Shown(tag: "Re", text: "sam@example.com · Lunch Friday?", count: 1, subject: "Lunch Friday?")],
           "one line per sender and subject, no brackets, prefix as a tag: \(collapsed)")
     let messyDetail = BriefV.detailMail(needing: messy, ready: true)
-    check(messyDetail.lines.map(\.text) == ["John Quill · San Jose Community Office Hours ×3", "sam@example.com · Lunch Friday?",
+    check(messyDetail.lines.map(\.text) == ["John Quill · Riverton Community Office Hours ×3", "sam@example.com · Lunch Friday?",
                                             "2 private emails not shown"] && messyDetail.lines[1].leading == "Re"
           && messyDetail.lines[0].leading == "Canceled"
           && !messyDetail.lines.contains { $0.text.contains("Private details omitted") || $0.text.contains("<") },
           "mail details: ×N, a muted tag, and private subjects counted, never shown: \(messyDetail.lines.map(\.text))")
-    check(BriefV.shownRowLine(collapsed[0]) == "Canceled: John Quill · San Jose Community Office Hours ×3" && BriefV.shownRowLine(collapsed[1]) == BriefV.shownLine(collapsed[1]),
+    check(BriefV.shownRowLine(collapsed[0]) == "Canceled: John Quill · Riverton Community Office Hours ×3" && BriefV.shownRowLine(collapsed[1]) == BriefV.shownLine(collapsed[1]),
           "a cancellation stays visible in the row, which has no tag column")
     check(BriefV.mailSplitPrefix("Updated invitation: Standup") == ("Updated", "Standup")
           && BriefV.mailSplitPrefix("Re:") == ("Re", "Re:") && BriefV.mailSplitPrefix("Note: bring IDs") == ("", "Note: bring IDs"),

@@ -250,14 +250,14 @@ def test_course_sessions_are_class_and_coursework_is_not():
     work handed in on a due time must not become a class habit at 11:59pm."""
     from service.behavior.categorize import categorize
     for title in ("Attendance October 12 (Contains one question) [CMP-22-04]",
-                  "Office Hours with TA Imai [STAT-7-02]", "San Jose Community Office Hours",
+                  "Office Hours with TA Imai [STAT-7-02]", "Riverton Community Office Hours",
                   "Chem lab", "Physics recitation", "Study group"):
         assert categorize(title) == "class", title
     for title in ("HW1 [STAT-7-02]", "Week 3 Reading: Branching [CMP-22-04]",
                   "Quiz 1- Requires Respondus LockDown Browser [CMP-22-04]",
                   "NYT Discussion Post # 3 [CLNI-1-09]", "Plenary #1 Assignment [CLNI-1-09]",
                   "PA 1 [CMP-22-04]", "Worksheet 1 [STAT-7-02]",
-                  "[OPS-123] Fix login", "Community Meetings with your RA [MANDATORY for On-Campus Frosh]"):
+                  "[OPS-123] Fix login", "Welcome Meetings with your guide [REQUIRED for New Members]"):
         assert categorize(title) != "class", title
     assert categorize("Q3 planning [OPS-12]") == "meeting"        # a ticket id is not a course
 

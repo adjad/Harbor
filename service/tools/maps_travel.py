@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from service import region
 from service.tools.registry import register
 
 _UA = "Harbor/1.0 (https://github.com/adjad/Harbor; local macOS assistant; personal use)"
@@ -90,7 +91,9 @@ async def _geocode(place: str) -> tuple[float, float, str] | str:
 
 def _km(metres: float) -> str:
     miles = metres / 1609.344
-    return f"{miles:.1f} mi ({metres / 1000:.1f} km)"
+    if region.miles():
+        return f"{miles:.1f} mi ({metres / 1000:.1f} km)"
+    return f"{metres / 1000:.1f} km ({miles:.1f} mi)"
 
 
 def _mins(seconds: float) -> str:
@@ -211,19 +214,19 @@ def _arrival_endpoint(value: object, requested: str, *, current: bool,
     "route_to_arrive",
     "Plan driving departure to arrive by an explicit ISO8601 deadline, with an "
     "optional buffer, using a verified native Apple Maps expected-traffic ETA. "
-    "Requires an IANA timezone (for SFO use America/Los_Angeles). An empty origin "
+    "Requires the destination's IANA timezone (for Paris, Europe/Paris). An empty origin "
     "requests measured current location; never infer home or a city. Returns a "
     "Maps link without opening it. The native provider may be unavailable; "
     "report that honestly, never substitute the OSRM free-flow estimate.",
     {"type": "object", "properties": {
-        "destination": {"type": "string", "description": "Exact destination name/address, e.g. SFO."},
+        "destination": {"type": "string", "description": "Exact destination name/address, e.g. an airport code."},
         "arrive_by": {"type": "string", "description": "Full ISO8601 deadline, e.g. 2026-10-12T23:00:00-07:00."},
-        "timezone": {"type": "string", "description": "Explicit IANA timezone, e.g. America/Los_Angeles."},
+        "timezone": {"type": "string", "description": "The destination's IANA timezone, e.g. Europe/Paris."},
         "origin": {"type": "string", "description": "Explicit starting address, or empty for verified current location."},
         "buffer_minutes": {"type": "integer", "description": "Extra minutes before the arrival deadline, 0–180."},
     }, "required": ["destination", "arrive_by", "timezone"]},
     category="web_read",
-    aliases=["when should I leave to reach SFO by 11 PM", "plan arrival using traffic",
+    aliases=["when should I leave to reach the airport by 11 PM", "plan arrival using traffic",
              "work backward from my arrival deadline", "get me there by tonight"],
 )
 async def route_to_arrive(destination: str, arrive_by: str, timezone: str = "",

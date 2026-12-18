@@ -150,7 +150,8 @@ _timeouts_in_a_row = 0
 
 # Only a reply marker: a forward's marker precedes the content being asked about.
 # `[ \t]` and `.` (no DOTALL) keep every match on one line.
-_REPLY_MARKER = re.compile(r"(?im)^[ \t]*On[ \t].{4,200}?wrote:[ \t]*$")
+_REPLY_MARKER = re.compile(r"(?im)^[ \t]*(?:On|Am|Le|El|Il|Op)[ \t].{4,200}?"
+                           r"(?:wrote|schrieb[^\n:]{0,60}|a écrit ?|escribió|ha scritto|schreef[^\n:]{0,60}):[ \t]*$")
 _FOOTER_LINE = re.compile(
     r"(?i)(?:this (?:e-?mail|message) (?:and any attachments )?(?:is|may be|may contain) "
     r"(?:confidential|privileged)|intended solely for|confidentiality notice|"

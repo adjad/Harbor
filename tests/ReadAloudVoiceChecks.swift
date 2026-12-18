@@ -18,7 +18,7 @@ struct ReadAloudVoiceChecks {
     }
 
     static func main() {
-        // This Mac on 2026-11-02: Samantha (female), Eloquence voices with no
+        // A Mac as it ships: Samantha (female), Eloquence voices with no
         // gender, Fred (male but a novelty voice), Daniel en-GB male.
         let fred = voice("Fred", "en-US", 0, .male, id: "com.apple.speech.synthesis.voice.Fred")
         let daniel = voice("Daniel", "en-GB", 0, .male)
@@ -40,6 +40,16 @@ struct ReadAloudVoiceChecks {
         check(ReadAloudVoice.automatic([voice("Zoe", "en-US", 2, .female), daniel]) == daniel,
               "A female voice is never the male default")
         check(ReadAloudVoice.automatic([voice("Thomas", "fr-FR", 2, .male), daniel]) == daniel, "English only")
+
+        // Another language is read by its own best voice, whatever its gender; none installed: the system voice.
+        let monica = voice("Mónica", "es-ES", 1, .female), jorge = voice("Jorge", "es-ES", 0, .male)
+        check(ReadAloudVoice.automatic(mac + [jorge, monica], language: "es") == monica, "Spanish text, Spanish voice")
+        check(ReadAloudVoice.automatic(mac, language: "es") == nil, "No Spanish voice installed")
+        check(ReadAloudVoice.resolve(saved: daniel.id, among: mac + [monica], language: "es") == .voice(daniel.id),
+              "A chosen voice reads everything")
+        check(ReadAloudVoice.language(of: "La reunión de mañana empieza a las diez en la oficina.") == "es", "Reads as Spanish")
+        check(ReadAloudVoice.language(of: "Your meeting tomorrow starts at ten in the office.") == "en"
+              && ReadAloudVoice.language(of: "10:30") == "en", "English, or too short to say")
 
         // No gender reported: a known male name; otherwise the system voice.
         check(ReadAloudVoice.automatic([samantha, shelley, reed]) == reed, "Known male name when gender is missing")

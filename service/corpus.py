@@ -51,7 +51,7 @@ READ_CATEGORIES = {"lookup_contact": "messages_read", "view_messages": "messages
 
 def load_profile(path: Path | None = None) -> dict:
     path = path or PROFILE
-    raw = json.loads(path.read_text()) if path.exists() else {"contacts": ["Mom", "Dad"], "mail_queries": []}
+    raw = json.loads(path.read_text()) if path.exists() else {"contacts": [], "mail_queries": []}
     if not isinstance(raw, dict):
         raise ValueError("Corpus profile must be a JSON object.")
     result = {}

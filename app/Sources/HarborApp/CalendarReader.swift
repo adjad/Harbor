@@ -260,7 +260,7 @@ final class CalendarReader {
             // the account owner's own name, since that's a normal default
             // name for a personal calendar). It is NOT who the meeting is
             // with. Using it as if it were the organizer produced "meeting
-            // with Hollis Marlow" for the user's own events. `organizer` is the
+            // with Sam Example" for the user's own events. `organizer` is the
             // real EKParticipant, only set when they're not the current user,
             // so the UI can show an actual "with <person>" only when true.
             var row: [String: Any] = [

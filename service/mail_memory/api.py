@@ -206,6 +206,13 @@ async def facts_switch(body: FactsSwitch) -> dict:
     return {"ok": True, "enabled": value}
 
 
+@router.post("/assistant/mail_memory/retry", dependencies=[Depends(_native_only)])
+async def retry(body: Nothing) -> dict:
+    """The Brief's "Try again": read Mail now when the last read failed (runner.retry_now).
+    ``started`` says whether a read began; the Brief then reloads /assistant/mail_memory."""
+    return {"ok": True, "started": runner.retry_now()}
+
+
 @router.post("/assistant/mail_memory/forget_facts", dependencies=[Depends(_native_only)])
 async def forget_facts(body: Nothing) -> dict:
     """Forget everything Harbor learned from mail, and stop learning it until the

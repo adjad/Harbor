@@ -599,6 +599,10 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_plan_once_each.py",
     # Ask stall nudge (one retry on a promise-only final): fake model client, synthetic tools.
     "tests/test_ask_stall_guard.py",
+    # A closing "I'm also checking X now…" after a tool ran gets one more step or
+    # is dropped; owed-reply questions read the mail when the day plan's waiting
+    # list is incomplete: fake model client, synthetic tools; no model or network.
+    "tests/test_ask_pending_work.py",
     # Ask claims with no tool call, a bare "yes" to a create offer, and the
     # stored reply of a draft turn: fake model clients, synthetic tools, the
     # synthetic /agent entrypoint over a scratch SessionStore; no model or network.
@@ -873,6 +877,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_send_recipient_preflight.py",
     # Pure referent rules plus real /agent turns through that same fake bridge; nothing is sent.
     "tests/test_send_referent.py",
+    # Pure rules over invented values: regions, names, hours, calendars, units, word counts.
+    "tests/test_region.py",
+    "tests/test_any_user.py",
     # Real effect tools and loop with a fake bridge and queue, fake Notes results, scripted model.
     "tests/test_effect_refusal_no_lock.py",
     "tests/test_model_led_1_2_5_boundaries.py",
@@ -891,6 +898,9 @@ ADDITIONAL_FULL_TESTS = {
     # Agent-loop stall on refused repeats: scripted fake client and fake
     # registry tools only; no model, network, subprocess, or user state.
     "tests/test_loop_repeat_stall.py",
+    # Heartbeats while the model reads its prompt: a fake stream and asyncio only;
+    # no model, network, subprocess, or user state.
+    "tests/test_loop_prompt_read_heartbeats.py",
     # Truncated narration fallback and evidence rendering: scripted fake client
     # and fake registry tool only; no model, network, subprocess, or user state.
     "tests/test_task_evidence_fallback.py",

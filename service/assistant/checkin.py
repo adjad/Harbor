@@ -38,8 +38,10 @@ _log = logging.getLogger(__name__)
 
 STATE_PATH = MOE_DIR / "checkins.json"
 # The evening check-in becomes due at this local hour. Earlier, the day is not
-# over; the user can still open it from Today, it just does not ask.
+# over; the user can still open it from Today, it just does not ask. Someone who works
+# later is asked in the last hour of their own working day (checkin_hour).
 CHECKIN_HOUR = 17
+_LATEST_CHECKIN_HOUR = 21
 # Only decisions a tap can make. Anything else is a 422, never a guess.
 TASK_DECISIONS = ("done", "tomorrow", "drop")
 GOAL_STATUSES = ("on_track", "behind", "done")
@@ -109,7 +111,16 @@ def next_day(day: str) -> str:
     return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
-def is_due(now: float, timezone: str, *, hour: int = CHECKIN_HOUR) -> bool:
+def checkin_hour() -> int:
+    from service import user_hours
+    work = user_hours.working_hours()
+    if work.wraps:
+        return CHECKIN_HOUR
+    return min(max(CHECKIN_HOUR, -(-work.end_minute // 60) - 1), _LATEST_CHECKIN_HOUR)
+
+
+def is_due(now: float, timezone: str, *, hour: int | None = None) -> bool:
+    hour = checkin_hour() if hour is None else hour
     return datetime.fromtimestamp(now, ZoneInfo(timezone)).hour >= hour
 
 

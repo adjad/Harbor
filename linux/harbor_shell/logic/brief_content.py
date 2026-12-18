@@ -213,7 +213,8 @@ class BriefContent:
         calendar_blocks = sorted((b for b in plan.display_blocks if b.kind in ("calendar", "manual")
                                   and not DayTimeline.is_placeholder_event(b.title)), key=lambda b: b.start)
         load_events = [LoadEvent(DayTimeline.event_title(b.title), b.start, b.end) for b in calendar_blocks]
-        load = DayLoad.assess(load_events, [b.title for b in plan.all_day], reference, day_start, is_today, zone, locale)
+        load = DayLoad.assess(load_events, [b.title for b in plan.all_day], reference, day_start, is_today, zone, locale,
+                              plan.preferences.start_minute, plan.preferences.end_minute)
         dated_needs = sorted((a for a in needs if a.due_ts is not None), key=lambda a: a.due_ts)
         due_today = [a.title for a in dated_needs if reference <= a.due_ts <= day_end]
         overdue = [a.title for a in needs if a.due_ts is not None and a.due_ts < now] if is_today else []

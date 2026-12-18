@@ -11,6 +11,8 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from service.person_names import LETTER, UPPER
+
 # --- personal identifiers -----------------------------------------------------
 
 _SSN = re.compile(r"(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)")
@@ -352,6 +354,28 @@ def _conjugate(word: str) -> str:
     return word
 
 
+def _is_name_use(text: str, start: int, end: int) -> bool:
+    """False where a name that is also an everyday word is only the word: for someone called
+    Will, "this will break" and "Will it rain?" are not about them; "Ask Will" and "Will's
+    form" are."""
+    from service.proactive.announce import _DATE_BEFORE, _DATE_NAMES, _WORD_NAMES
+    word = text[start:end].casefold()
+    if word not in _WORD_NAMES:
+        return True
+    before, after = text[:start], text[end:]
+    if not text[start].isupper() or re.match(r"['’]t\b", after):
+        return False
+    if word in _DATE_NAMES and (_DATE_BEFORE.search(before) or re.match(r"\s*\d", after)):
+        return False
+    if before.strip() and before.rstrip()[-1] not in ".!?:;":
+        return True
+    if re.match(r"\s*(?:,|$)|['’]s\b", after):
+        return True
+    following = re.match(r"\s+(\w+)", after)
+    verb = following.group(1).casefold() if following else ""
+    return verb in _IRREGULAR or verb in _VERB_S or (len(verb) > 3 and verb.endswith("ed"))
+
+
 def second_person(text: str, names: list[str] | tuple[str, ...] = ()) -> str:
     """Model prose about the user, addressed to them: "The user posted…" and
     "Sam told Maya…" become "You posted…" and "You told Maya…"; "Sam's"
@@ -363,7 +387,12 @@ def second_person(text: str, names: list[str] | tuple[str, ...] = ()) -> str:
                                                              key=len, reverse=True)]
     pattern = re.compile(r"\b(?:" + "|".join(subjects) + r")\b(['’]s)?(\s+(\w+))?", re.I)
 
+    def subject(match: re.Match) -> str:
+        return match.group(0)[:len(match.group(0)) - len(match.group(1) or "") - len(match.group(2) or "")]
+
     def swap(match: re.Match) -> str:
+        if not _is_name_use(text, match.start(), match.start() + len(subject(match))):
+            return match.group(0)
         before = text[:match.start()].rstrip()
         start = not before or before[-1] in ".!?:;\n"
         if match.group(1):
@@ -379,7 +408,9 @@ def second_person(text: str, names: list[str] | tuple[str, ...] = ()) -> str:
 def names_user(text: str, names) -> bool:
     """The text names the user (their name, or "the user") as a person."""
     subjects = [r"the user"] + [re.escape(n) for n in names if n and len(n) >= 2]
-    return bool(re.search(r"\b(?:" + "|".join(subjects) + r")\b", text or "", re.I))
+    text = text or ""
+    return any(_is_name_use(text, m.start(), m.end())
+               for m in re.finditer(r"\b(?:" + "|".join(subjects) + r")\b", text, re.I))
 
 
 # --- bulk senders ---------------------------------------------------------------------
@@ -688,7 +719,9 @@ def no_reply_expected(item: dict) -> bool:
 
 
 # A display name that is clearly a person's: two or three capitalised name words.
-_PERSON_NAME = re.compile(r"^[A-Z][a-z][A-Za-z'’-]*(?: [A-Z]\.?)?(?: [A-Z][a-z][A-Za-z'’-]*){1,2}$")
+# Letters with their accents ("José", "Nguyễn"), and "O'Brien".
+_NAME_WORD = rf"(?:[{UPPER}]['’])?[{UPPER}](?![A-Z])[{LETTER}][{LETTER}'’-]*"
+_PERSON_NAME = re.compile(rf"^{_NAME_WORD}(?: [{UPPER}]\.?)?(?: {_NAME_WORD}){{1,2}}$")
 _NOT_A_FIRST_NAME = frozenset(
     "one the a an my your our their this that team get go hello hi hey new best top all daily weekly monthly "
     "good great happy smart quick easy fresh green blue red first next just only free shop store club "

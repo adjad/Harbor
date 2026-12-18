@@ -91,7 +91,8 @@ def _open_private(path: Path, mode: str = "w"):
 
 
 SELF_EMAIL = "sam.rivera@example.com"
-SELF_PHONE_DIGITS = "6504959723"
+# Your own number, digits only, from the environment: never written into this file.
+SELF_PHONE_DIGITS = re.sub(r"\D", "", os.environ.get("HARBOR_HARVEST_SELF_PHONE", ""))
 SEND_TOOLS = {"send_email", "send_message", "schedule_send"}
 
 

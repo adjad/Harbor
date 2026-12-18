@@ -58,6 +58,12 @@
   const SEP = '(?:^|[\\/_.?&=;:\\s-])';
   const GENERAL_TARGET = [
     ['logout', /log[-_ ]?out|sign[-_ ]?out|signoff|log[-_ ]?off/i],
+    // The same in other languages, as sites spell them in addresses (no accents).
+    ['logout', /abmelden|ausloggen|cerrar[-_ ]?sesion|deconnexion|se[-_ ]?deconnecter|uitloggen|afmelden|logga[-_ ]?ut|wyloguj|esci(?:$|[\/?&])|terminar[-_ ]?sessao|sair(?:$|[\/?&])/i],
+    ['delete', /loeschen|löschen|eliminar|borrar|supprimer|elimina|verwijderen|usun|excluir/i],
+    ['pay', /bezahlen|kasse|zur[-_ ]?kasse|pagar|comprar|paiement|payer|acheter|commander|pagamento|acquista|betalen|afrekenen|kopen|zaplac/i],
+    // Other course sites: starting a timed attempt or handing work in (Moodle, Blackboard, D2L, Schoology).
+    ['course_attempt', /\/mod\/quiz\/(?:attempt|startattempt|processattempt)|\/mod\/assign\/[^?]*\?(?:[^#]*&)?action=(?:editsubmission|submit|savesubmission)|launchAssessment|takeAssessment|\/quizzing\/user\/(?:attempt|quiz_start)|\/dropbox\/[^?]*submit|\/assessment\/[^?]*\/(?:take|start)(?:$|[\/?])/i],
     ['delete', /delete|destroy|remove|erase/i],
     ['unsubscribe', /unsubscribe|opt[-_ ]?out/i],
     ['submit', /submit|submission/i],

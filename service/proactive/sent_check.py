@@ -38,6 +38,7 @@ from email.utils import getaddresses
 from typing import NamedTuple
 
 from service.proactive import sources
+from service.public_mail import is_public_mail
 
 # Verb first, like every proactive title (judge._good_title).
 _SOFT = r"ask|tell|notify|inform"           # needs someone named: "Ask for an extension" isn't contact
@@ -65,8 +66,6 @@ _HONORIFICS = frozenset("dr prof professor mr mrs ms mx".split())
 _ROLES = frozenset("""ta tas gsi gsis tutor professor prof instructor lecturer teacher advisor adviser counselor
     counsellor registrar dean bursar manager boss supervisor recruiter coordinator landlord hr office department
     dept team staff support admin administrator assistant rep representative mentor""".split())
-_CONSUMER_DOMAINS = frozenset("""gmail.com googlemail.com outlook.com hotmail.com live.com msn.com yahoo.com
-    icloud.com me.com mac.com aol.com proton.me protonmail.com fastmail.com hey.com gmx.com""".split())
 _NOT_TOPIC = frozenset("""the and for with about from this that your you are was were have has had can could would will
     please just get got let lets regarding concerning into out reach contact email e-mail mail message send sent write
     follow check touch ask tell notify inform them him her his their our not but what when how why who
@@ -157,7 +156,7 @@ def _organization(address: str) -> str:
     """A mail domain's organization, or "" for a mailbox provider, where sharing a
     domain says nothing. Two labels, three for a country's "ac.uk" or "edu.au"."""
     domain = address.rpartition("@")[2].casefold()
-    if not domain or domain in _CONSUMER_DOMAINS:
+    if not domain or is_public_mail(domain):
         return ""
     parts = domain.split(".")
     keep = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ("ac", "co", "edu", "gov", "org") else 2

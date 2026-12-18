@@ -202,6 +202,11 @@ def _recorded_dirs(path: Path) -> list[str] | None:
 # (it holds the user's key) to learn where oMLX keeps them. oMLX keeps the first copy of an id, and
 # Harbor's own folder comes first, so a model Harbor manages always wins over a same-named one here.
 USER_MODEL_DIRS = ("Desktop/OMLX_Model_Files", "Documents/OMLX_Model_Files", ".omlx/models")
+# oMLX's own folder is looked in on every Mac. The other two are one person's habit, and looking
+# there makes macOS ask a new user for their Desktop and Documents at first launch: they are
+# looked in only on a Mac whose engine already listed them (its record of folders), and anyone
+# else adds a folder under Settings › Models › Advanced.
+_ALWAYS_LOOKED_IN = (".omlx/models",)
 
 
 def folder_refused(path: Path, error: OSError) -> None:
@@ -218,7 +223,30 @@ def folder_refused(path: Path, error: OSError) -> None:
           "Allow it in System Settings › Privacy & Security › Files and Folders.", flush=True)
 
 
-def user_model_dirs(home: Path | None = None, own: Path | None = None) -> list[Path]:
+def _listed_before() -> set[str]:
+    """The usual folders this Mac's engine has listed, now or at any earlier start. Kept in
+    a list of its own: the engine's record drops a folder the day macOS refuses it or its
+    disk is away, and that must not end the search for it for good."""
+    try:
+        from service.engine.mode import engine_data_dir
+        data = engine_data_dir()
+        record = set(_recorded_dirs(data / "model_dirs.json") or ())
+        kept_path = data / "usual_model_dirs.json"
+        kept = set(_recorded_dirs(kept_path) or ())
+        usual = {d for d in record if any(d.endswith("/" + rel) for rel in USER_MODEL_DIRS)}
+        if usual - kept:
+            kept |= usual
+            try:
+                _write_private(kept_path, json.dumps(sorted(kept)))
+            except OSError:
+                pass
+        return record | kept
+    except Exception:  # noqa: BLE001 — no record: nothing was listed before
+        return set()
+
+
+def user_model_dirs(home: Path | None = None, own: Path | None = None,
+                    listed_before: set[str] | None = None) -> list[Path]:
     """The USER_MODEL_DIRS that exist as real folders (no shortcuts), never Harbor's own folder.
 
     Desktop and Documents are behind macOS's privacy prompt: looking here can wait until the
@@ -234,8 +262,11 @@ def user_model_dirs(home: Path | None = None, own: Path | None = None) -> list[P
             own_resolved = own.resolve()
         except (OSError, RuntimeError, ValueError):
             own_resolved = None
+    before = _listed_before() if listed_before is None else listed_before
     for rel in USER_MODEL_DIRS:
         path = home / rel
+        if rel not in _ALWAYS_LOOKED_IN and str(path) not in before:
+            continue
         try:
             if path.is_symlink() or not path.is_dir():
                 continue

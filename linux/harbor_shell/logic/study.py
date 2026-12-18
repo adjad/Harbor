@@ -341,16 +341,10 @@ def uses_24h() -> bool:
     return any(code in pattern for code in ("%H", "%T", "%R"))
 
 
-def zone_name(localtime: Path = Path("/etc/localtime")) -> str:
+def zone_name(localtime: Path = Path("/etc/localtime"), named: Path = Path("/etc/timezone")) -> str:
     """This computer's time zone as the service names it ("America/Los_Angeles")."""
-    told = os.environ.get("TZ", "").lstrip(":")
-    if "/" in told and not told.startswith("/"):
-        return told
-    try:
-        _, found, name = str(localtime.resolve()).partition("zoneinfo/")
-    except OSError:
-        return "UTC"
-    return name.removeprefix("posix/") if found else "UTC"
+    from .zone import system_zone
+    return system_zone(str(localtime), str(named)) or "UTC"
 
 
 def moment(ts: float, zone: tzinfo) -> datetime:

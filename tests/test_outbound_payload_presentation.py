@@ -50,7 +50,7 @@ Calendar events: 8; Harbor/Apple reminders: 9. A calendar event alone is not a r
 - Thursday (Thu Sep 10) 2:30 PM (in 1 d) meeting: Genius Bar appointment with Unknown Organizer @ Apple Stoneridge Mall, One Stoneridge Mall, Pleasanton, California (Google) [Calendar event]
 - Tue Sep 15 (Tue Sep 15) 9:00 AM (in 6 d) reminder: Move-in prep — Sept 15 [Apple Reminder]
 - Thu Sep 17 (Thu Sep 17) 8:15 AM (in 8 d) meeting: Move-in [Hollis Marlow] @ NSU (Google) [Calendar event]
-- Thu Sep 17 (Thu Sep 17) 7:00 PM (in 9 d) meeting: Squishy Social with 9/JRL Events Calendar @ Multipurpose Room (student@nsu.example) [Calendar event]"""
+- Thu Sep 17 (Thu Sep 17) 7:00 PM (in 9 d) meeting: Squishy Social with 4/ELM Events Calendar @ Multipurpose Room (student@nsu.example) [Calendar event]"""
 
 # Text that only ever addressed the model. Any of it in a sent message is the leak.
 SCAFFOLD = (

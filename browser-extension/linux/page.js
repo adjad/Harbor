@@ -32,7 +32,10 @@
   // Words that make a button more than a click. Not fewer than service/browser/link/tools.py has.
   const SENDS = new RegExp('\\b(?:send|post|publish|submit|buy|order|pay|payment|purchase|check ?out|book|reserve|' +
     'confirm|reply|share|place|donate|subscribe|apply|transfer|sign ?up|register|comment|tweet|invite|bid|vote|' +
-    'approve|authori[sz]e|withdraw|allow|log ?in|sign ?in|agree|accept|grant)\\b', 'i');
+    'approve|authori[sz]e|withdraw|allow|log ?in|sign ?in|agree|accept|grant)\\b' +
+    // The same words on pages in other languages, as service/browser/link/tools.py has them.
+    '|(?:^|[^a-z\u00c0-\u024f])(?:comprar|pagar|enviar|confirmar|reservar|pedir|publicar|aceptar|aceitar|acheter|payer|envoyer|commander|confirmer|r[eé]server|publier|valider|accepter|kaufen|bezahlen|zahlen|senden|absenden|bestellen|best[aä]tigen|buchen|ver[oö]ffentlichen|akzeptieren|acquista|compra|paga|invia|conferma|prenota|ordina|accetta|kopen|betalen|versturen|verzenden|bevestigen|boeken|k[oö]p|betala|skicka|bekr[aä]fta|kup|zap[lł]a[cć]|wy[sś]lij|potwierd[zź]|sat[iı]n al|[oö]de|g[oö]nder|onayla)(?![a-z\u00c0-\u024f])' +
+    '|(?:купить|оплатить|отправить|подтвердить|заказать|опубликовать|购买|購買|支付|付款|提交|确认|確認|下单|下單|发送|發送|发布|購入|注文|送信|予約|投稿|구매|결제|보내기|제출|확인|주문|شراء|ادفع|إرسال|تأكيد|खरीदें|भुगतान|भेजें)', 'i');
   // Code boxes and card details that private-filter.js does not name.
   const CODE_FIELD = new RegExp('\\b(?:verification|security|log ?in|sign.?in|authentication|auth|access|confirmation|sms|' +
     '[0-9].?digit)[ _-]?code\\b|^(?:enter (?:the |your )?)?code$|\\bexp(?:iry|iration)\\b|\\bmm ?/ ?yy', 'i');

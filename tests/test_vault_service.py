@@ -112,6 +112,7 @@ def old_layout(folder):
                       ("base/cache/kv-0001.bin", "invented prompt cache"), ("base/logs/server.log", "x"),
                       ("home/.config/state.json", "{}"), ("tmp/scratch.txt", "x"),
                       ("memory_guard.json", "{}"), ("model_dirs.json", "[]"), ("seeded_profiles.json", "{}"),
+                      ("usual_model_dirs.json", "[]"),
                       ("models/Invented/tiny-model/model.safetensors", "weights")):
         path = folder / rel
         path.parent.mkdir(parents=True, exist_ok=True)

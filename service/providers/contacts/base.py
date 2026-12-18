@@ -11,6 +11,8 @@ import abc
 import re
 from dataclasses import dataclass, field
 
+from service.region import phone_key
+
 
 class ContactsError(RuntimeError):
     """A read or write that did not happen. `str(error)` is safe to show. `kind` is one of
@@ -67,16 +69,8 @@ class ContactSource(abc.ABC):
 # --- handles ------------------------------------------------------------------------------
 
 def normalize_handle(handle: str) -> str:
-    """The key a phone number or address is matched by: an address in lower case, a phone's
-    digits with its country code (a bare ten-digit number is North American). The same rule as
-    service/tools/imessage_tools._norm_handle and ContactsReader.normalizedHandle."""
-    text = (handle or "").strip()
-    if "@" in text:
-        return text.lower()
-    digits = "".join(c for c in text if c.isascii() and c.isdigit())
-    if text.startswith("00"):
-        digits = digits[2:]
-    return "1" + digits if len(digits) == 10 else digits
+    """The key a phone number or address is matched by (service/region.py phone_key)."""
+    return phone_key(handle)
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")

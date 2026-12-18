@@ -33,6 +33,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from service.attention.resolve import resolve
+from service.region import MONTH_FIRST, month_first as region_month_first
 from service.temporal_facts import EvidenceContext, extract_temporal_facts
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
@@ -88,9 +89,9 @@ def month_first() -> bool:
         out = subprocess.run(["defaults", "read", "-g", "AppleLocale"], capture_output=True,
                              text=True, timeout=2).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return True
+        out = ""                       # no such command: Linux
     country = out.split("@")[0].rpartition("_")[2].upper()
-    return not country or country in {"US", "CA", "PH", "FM", "MH", "PW", "BZ"}
+    return country in MONTH_FIRST if country else region_month_first()
 
 
 def _drop_clock_range(m: re.Match) -> str:

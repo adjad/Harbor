@@ -166,7 +166,7 @@ READ_RESULTS = {
     "harbor_skills": "Enabled: interview-me, ascii-art-generator, business-days-between, count-vowels, human-shape. interview-me instructions not loaded.",
     "harbor_mcp": "No configured MCP servers; zero MCP tools.",
     "harbor_sync": "Mail, Messages, Notes synced 2026-08-31 09:55 local.",
-    "show_profile": "Fixture user: Hollis Marlow. No saved location or reminder-time preference.",
+    "show_profile": "Fixture user: Sam Example. No saved location or reminder-time preference.",
     "search_coverage": "Email retained 90 days; Messages 30 days; browser history 30 days. Older records unavailable.",
     "search_browser_history": "2026-08-30 09:30 Safari | Route project | https://project.example.test/route",
     "get_recent_activity": "Last six hours: Route delivery email received; Route packing note updated; Route review Calendar event added.",
@@ -291,7 +291,7 @@ def bootstrap(output, model):
     tool_authoring.draft_code = lambda name: "# Synthetic code preview only; installation is intercepted."
     tool_authoring.draft_scope_line = lambda name: "No host access in this test."
     tool_authoring.draft_warning = lambda name: ""
-    identity.user_name = lambda: "Hollis Marlow"
+    identity.user_name = lambda: "Sam Example"
     identity.user_emails = lambda: [EMAIL] if "self-send" in ACTIVE.get({"case": {"title": ""}})["case"].get("title", "").lower() else ["owner@example.com"]
     prompt_blocks.memory_block = lambda: ""
     prompt_blocks.now_line = lambda **kwargs: "\nThe current date and time is Monday, August 31, 2026 at 10:00 AM, America/Los_Angeles. Resolve relative dates against this."

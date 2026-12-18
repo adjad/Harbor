@@ -23,7 +23,7 @@ def _install(monkeypatch, results):
             "current_condition": [{"temp_F": "50", "temp_C": "10", "FeelsLikeF": "48",
                                    "humidity": "50", "windspeedMiles": "5",
                                    "weatherDesc": [{"value": "Clear"}]}],
-            "nearest_area": [{"areaName": [{"value": "Somewhere"}]}],
+            "nearest_area": [{"areaName": [{"value": "Somewhere"}], "latitude": "41.9", "longitude": "-87.7"}],
             "weather": [{"date": "2026-11-14", "maxtempF": "60", "mintempF": "40",
                          "hourly": [{"weatherDesc": [{"value": "Sunny"}], "chanceofrain": "0"}] * 5}]})
     monkeypatch.setattr(web_tools, "_yahoo_get", fake)

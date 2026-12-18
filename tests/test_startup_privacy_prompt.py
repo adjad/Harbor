@@ -43,6 +43,10 @@ def home(tmp_path, monkeypatch):
     invented = tmp_path / "home"
     invented.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: invented))
+    # A Mac whose engine listed the Desktop and Documents model folders before: only there
+    # does Harbor still look in them (tests/test_any_user.py covers a new Mac).
+    monkeypatch.setattr(engine_manager, "_listed_before",
+                        lambda: {str(invented / rel) for rel in engine_manager.USER_MODEL_DIRS})
     return invented
 
 
@@ -762,7 +766,7 @@ def test_harbors_own_folder_that_cannot_be_resolved_is_not_reported_as_one_of_yo
             raise PermissionError(1, "invented: Operation not permitted")
         return real_resolve(self, *args, **kwargs)
     monkeypatch.setattr(Path, "resolve", resolve)
-    assert engine_manager.user_model_dirs(home, own=own) == [theirs]
+    assert engine_manager.user_model_dirs(home, own=own, listed_before={str(theirs)}) == [theirs]
     assert "did not let Harbor look" not in capsys.readouterr().out
 
 

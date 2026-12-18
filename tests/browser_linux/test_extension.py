@@ -134,7 +134,8 @@ def test_both_sides_call_the_same_sites_schools():
              "learn.blackboard.com", "uni.brightspace.com", "d2l.com", "uni.d2l.com", "us.edstem.org", "edstem.org",
              "www.gradescope.com", "gradescope.com", "moodle.example.org", "moodle2.example.ac.uk",
              "notmoodle.example.org", "portal.springfield.k12.or.us", "k12.or.us", "a.k12.us", "example.com",
-             "instructure.com.evil.net", "notedu.com", "example.edu.evil.net", "mycanvas.example.org"]
+             "instructure.com.evil.net", "notedu.com", "example.edu.evil.net", "mycanvas.example.org",
+             "example.ac.in", "my.example.edu.au", "example.kent.sch.uk", "ac.uk", "edu.au", "example.ac.com"]
     urls = [f"{scheme}://{host}/courses/1" for host in hosts for scheme in ("https", "http")]
     script = ("const A = require('./browser-extension/linux/address.js');"
               "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(A.school)))")

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from service.tools import (ca_locations, maps_travel, misc_t1, reference_tools,
-                           retrieval_pins, web_extras, web_tools)
+from service.tools import (maps_travel, misc_t1, reference_tools,
+                           retrieval_pins, weather_places, web_extras, web_tools)
 
 
 def run(coro):
@@ -183,8 +183,8 @@ GEO = [
 ])
 def test_weather_geocode_state_vs_country(monkeypatch, place, label_has):
     _geo(monkeypatch, GEO)
-    got = run(web_tools._geocode_weather_place(place))
-    assert got is not None and label_has in got[1], (place, got)
+    got = run(weather_places.resolve(place, web_tools._search_weather_places))
+    assert label_has in got.label, (place, got)
 
 
 def test_ytd_is_year_to_date_not_one_year():
@@ -340,17 +340,6 @@ def test_current_news_sends_region_and_recency(monkeypatch):
     assert "last 7d" in out
 
 
-# --- ca_locations -----------------------------------------------------------
-
-def test_california_place_name_and_zip():
-    assert ca_locations.normalize_weather_location("California, Maryland").query == "California, Maryland"
-    assert ca_locations.normalize_weather_location("California, MD").california_city is None
-    la = ca_locations.normalize_weather_location("Los Angeles, CA 90001")
-    assert la.california_city == "Los Angeles" and la.query == "Los Angeles,CA"
-    with pytest.raises(ValueError):
-        ca_locations.normalize_weather_location("California, US")
-
-
 # --- web_extras -------------------------------------------------------------
 
 def test_rain_handles_null_probability(monkeypatch):
@@ -376,7 +365,7 @@ def test_air_quality_names_open_meteo(monkeypatch):
         return {"current": {"us_aqi": 42, "pm2_5": 3, "pm10": 5, "ozone": 60}}
     monkeypatch.setattr(web_extras, "_json", js)
     out = run(web_extras.air_quality_at(1.0, 2.0, "Testville"))
-    assert out.startswith("AQI 42 (Good).") and "\n" not in out
+    assert out.startswith("US AQI 42 (Good).") and "\n" not in out
     assert out.endswith("Weather data by Open-Meteo.com (CC BY 4.0).")
 
 

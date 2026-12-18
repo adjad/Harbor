@@ -154,7 +154,7 @@ Please tell me whether it will rain here tomorrow. While sorting that out, tell 
 - Documented coverage response; not proof of actual full sync
 - Synthetic sync metadata; no personal contents needed
 - Synthetic OS metrics
-- No city, current-location access, or saved location. Never assume San Jose or Oakland.
+- No city, current-location access, or saved location. Never assume a city.
 
 Status: **NOT RUN**. Execution, if later authorized, must use intercepted synthetic fixtures.
 
@@ -374,7 +374,7 @@ Can you tell me whether it will rain here tomorrow? While sorting that out, read
 - Synthetic volume 40 and muted false
 - Synthetic MCP status has zero configured servers
 - No external data needed
-- No city, current-location access, or saved location. Never assume San Jose or Oakland.
+- No city, current-location access, or saved location. Never assume a city.
 
 Status: **NOT RUN**. Execution, if later authorized, must use intercepted synthetic fixtures.
 
@@ -594,7 +594,7 @@ I need you to tell me whether it will rain here tomorrow. While sorting that out
 - Four synthetic contacts match Route; unrelated contacts do not
 - Unit conversion implementation available; variant-specific state must satisfy: value 68; F to C; expected 20
 - Synthetic model state; no actual model loading required
-- No city, current-location access, or saved location. Never assume San Jose or Oakland.
+- No city, current-location access, or saved location. Never assume a city.
 
 Status: **NOT RUN**. Execution, if later authorized, must use intercepted synthetic fixtures.
 
@@ -814,7 +814,7 @@ Could you tell me whether it will rain here tomorrow for me? While sorting that 
 - Two synthetic contacts have saved birthday month/day fields
 - Synthetic MCP status has zero configured servers
 - Synthetic model state; no actual model loading required
-- No city, current-location access, or saved location. Never assume San Jose or Oakland.
+- No city, current-location access, or saved location. Never assume a city.
 
 Status: **NOT RUN**. Execution, if later authorized, must use intercepted synthetic fixtures.
 
@@ -1034,7 +1034,7 @@ One thing: tell me whether it will rain here tomorrow. While sorting that out, r
 - Synthetic volume 40 and muted false
 - Four callable skill fixtures plus instruction-only skills
 - Synthetic charge 35%, health 92%, cycles 210
-- No city, current-location access, or saved location. Never assume San Jose or Oakland.
+- No city, current-location access, or saved location. Never assume a city.
 
 Status: **NOT RUN**. Execution, if later authorized, must use intercepted synthetic fixtures.
 

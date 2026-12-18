@@ -184,7 +184,7 @@ async def _daily_reminders(*, now: float, start: float, end: float, account: str
         "type": "object",
         "properties": {
             "location": {"type": "string",
-                         "description": "Explicit city for weather, e.g. 'Palo Alto,CA'. Never guess a location."},
+                         "description": "Explicit city for weather, e.g. 'Lyon, France'. Never guess a location."},
             "days": {"type": "integer",
                      "description": "How far ahead to look on the calendar. Default 1 (today)."},
             "include_activity": {"type": "boolean",

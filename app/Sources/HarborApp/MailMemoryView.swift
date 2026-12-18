@@ -148,10 +148,22 @@ struct MailMemoryNotes: View {
     }
 
     /// "Couldn't check your mail for deadlines · Try again", in place of a list
-    /// that would otherwise read as nothing found.
+    /// that would otherwise read as nothing found, with the reason on the line below:
+    /// it used to show only on hover, so a tester who had turned every permission on saw
+    /// no hint that Apple Mail wasn't set up, or that Harbor needed reopening.
     private var failedLine: some View {
         let reason: String = memory.fetchFailed ? "Harbor's service didn't answer." : (memory.readError ?? MailMemoryText.checkFailed)
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 2) {
+            failedHeadline(reason)
+            if let shown = MailMemoryText.failureReason(reason) {
+                Text(shown).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func failedHeadline(_ reason: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(MailMemoryText.checkFailed).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(reason)
@@ -159,7 +171,7 @@ struct MailMemoryNotes: View {
                        hint: reason) {
                 retrying = true
                 Task {
-                    await memory.refresh()
+                    await memory.retry()
                     retrying = false
                     onResize()
                 }

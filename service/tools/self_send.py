@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from contextvars import ContextVar
 
+from service.region import calling_code
+
 _named_self: ContextVar[bool] = ContextVar("harbor_user_named_self", default=False)
 
 _VERB = r"(?:e-?mail|mail|text|i?message|send|forward|dm|ping|cc|bcc)"
@@ -110,16 +112,36 @@ def turn_text() -> str:
     return _turn_text.get()
 
 
+def _typed_numbers(said: str) -> set[str]:
+    """Each whole number the person typed, as digits, and each without its trunk 0."""
+    out: set[str] = set()
+    for run in re.findall(r"\+?\d[\d\s().\-]{5,}\d", said):
+        digits = re.sub(r"\D", "", run)
+        out.add(digits)
+        if digits.startswith("0") and not run.startswith("+"):   # "07946 095812"
+            out.add(digits.lstrip("0"))
+    return out
+
+
 def typed_this_turn(handle: str) -> bool:
     """The person's own message this turn contains this address or number."""
     said, want = _turn_text.get().casefold(), (handle or "").strip().casefold()
     if not want:
         return False
     digits = re.sub(r"\D", "", want)
+    if want in said:
+        return True
+    if "@" in want or len(digits) < 7:
+        return False
     # "925-555-0100" typed, "+19255550100" passed: the same number with its +1.
     forms = [digits] + ([digits[1:]] if len(digits) == 11 and digits.startswith("1") else [])
-    return want in said or ("@" not in want and len(digits) >= 7
-                            and any(d in re.sub(r"\D", "", said) for d in forms))
+    if any(d in re.sub(r"\D", "", said) for d in forms):
+        return True
+    # "98765 43210" typed in India, "+919876543210" passed: the same for the person's own
+    # country. Only as a whole typed number: a longer number does not vouch for this one.
+    code = calling_code()
+    return bool(code and want.startswith("+" + code) and len(digits) - len(code) >= 8
+                and digits[len(code):] in _typed_numbers(said))
 
 
 def _request_head(text: str) -> str:

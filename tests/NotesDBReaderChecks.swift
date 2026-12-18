@@ -140,7 +140,7 @@ import SQLite3
         check(ordered == ["new", "mid", "tie", "old", "undated"], "script reads take the newest notes first")
         let script = NotesScriptRead.readScript(ids: ["x-coredata://A/ICNote/p1", "say \"hi\""])
         check(script.contains("{\"x-coredata://A/ICNote/p1\", \"say \\\"hi\\\"\"}"), "ids are quoted for AppleScript")
-        check(script.contains("is not \"Recently Deleted\"") && script.contains("if kept is 500 then exit repeat"),
+        check(script.contains("set trashNames to {") && script.contains("\"Recently Deleted\"") && script.contains("if kept is 500 then exit repeat"),
               "the script skips Recently Deleted and stops at 500")
         // AppleScript dates carry no zone: `(date - refDate) + 978307200` with refDate at
         // local midnight is local wall-clock time, hours off Unix time outside UTC.
@@ -153,7 +153,7 @@ import SQLite3
         // A locked note is left out with Notes open, as the on-disk read leaves it out:
         // neither its title nor a body unlocked earlier in the session is read.
         let lockRead = script.range(of: "set isLocked to (password protected of nt)")
-        let guarded = script.range(of: "if folderName is not \"Recently Deleted\" and not isLocked then")
+        let guarded = script.range(of: "if trashNames does not contain folderName and not isLocked then")
         let titleRead = script.range(of: "(name of nt)")
         check(script.contains("set isLocked to false") && lockRead != nil && guarded != nil && titleRead != nil
               && lockRead!.lowerBound < guarded!.lowerBound && guarded!.lowerBound < titleRead!.lowerBound,

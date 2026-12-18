@@ -188,7 +188,7 @@ def message_rows(now: float) -> list[dict]:
          "text": "Still on for coffee tomorrow? Want to run the deck by "
                  "you first"},
         # Unsaved number — not in contacts, tests the unresolved-handle path.
-        {"ts": at(0, 13, 20), "context": "+19998887777", "who": "+19998887777",
+        {"ts": at(0, 13, 20), "context": "+19995550127", "who": "+19995550127",
          "text": "Hey it's Marcus from the conference, great meeting you!"},
         # Group chat #1 — named group.
         {"ts": at(0, 20, 0), "context": grad_gc, "who": "Jordan Ellis",

@@ -1947,11 +1947,11 @@ struct DayLoad: Equatable {
     let summary: String
     /// The next event's time, for the line's trailing label.
     let next: String?
-    /// Booked hours left in the 9–6 window.
+    /// Booked hours left in the working window.
     let occupiedHours: Double
     let meetings: Int
     let backToBack: Int
-    /// Longest free stretch left in the 9–6 window, in hours.
+    /// Longest free stretch left in the working window, in hours.
     let largestGapHours: Double
     let uncertain: Bool
 
@@ -1959,12 +1959,15 @@ struct DayLoad: Equatable {
 
     /// - Parameters:
     ///   - from: now on the current day, the day's start otherwise; earlier events are over.
-    ///   - dayStart: the day's midnight, for the 9–6 window.
+    ///   - dayStart: the day's midnight, for the working window.
+    ///   - workStart, workEnd: the person's working hours, in minutes after midnight.
     static func assess(events: [Event], allDay: [String], from: Double, dayStart: Double, isToday: Bool,
-                       zone: TimeZone, locale: Locale = HarborClock.fixedLocale) -> DayLoad {
+                       zone: TimeZone, locale: Locale = HarborClock.fixedLocale,
+                       workStart: Int = 9 * 60, workEnd: Int = 18 * 60) -> DayLoad {
         func clock(_ t: Double, zone: TimeZone) -> String { DayLoad.clock(t, zone: zone, locale: locale) }
         func span(_ a: Double, _ b: Double, zone: TimeZone) -> String { DayLoad.span(a, b, zone: zone, locale: locale) }
-        let windowStart = at(9, dayStart, zone), windowEnd = at(18, dayStart, zone)
+        let window = workEnd > workStart ? (workStart, workEnd) : (9 * 60, 18 * 60)
+        let windowStart = at(minute: window.0, dayStart, zone), windowEnd = at(minute: window.1, dayStart, zone)
         // An event with no end, or an end before its start, counts as an hour and reads "about".
         func end(_ e: Event) -> Double { e.end.flatMap { $0 > e.start ? $0 : nil } ?? e.start + assumedLength }
         func guessed(_ e: Event) -> Bool { e.end.map { $0 <= e.start } ?? true }
@@ -2035,7 +2038,7 @@ struct DayLoad: Equatable {
                 : "Light day: 2 meetings, " + about + span(left[0].start, lastEnd, zone: zone)
         } else {
             verdict = .steady
-            // Nothing booked in what's left of 9-6 (late in the day, or only
+            // Nothing booked in what's left of the working window (late in the day, or only
             // evening meetings): say when they start rather than "0 h booked".
             summary = "Steady: \(meetings)" + (lo >= windowEnd || occupied < 0.25
                 ? " from " + clock(max(from, left[0].start), zone: zone)
@@ -2066,11 +2069,17 @@ struct DayLoad: Equatable {
 
     /// That hour of the day on the wall clock, so a daylight-saving day is right.
     static func at(_ hour: Int, _ dayStart: Double, _ zone: TimeZone) -> Double {
+        at(minute: hour * 60, dayStart, zone)
+    }
+
+    static func at(minute: Int, _ dayStart: Double, _ zone: TimeZone) -> Double {
+        // 24:00 is the next midnight, which no clock time on this day names.
+        guard minute < 24 * 60 else { return at(minute: 24 * 60 - 1, dayStart, zone) + 60 }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let day = Date(timeIntervalSince1970: dayStart + 12 * 3600)
-        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day)?.timeIntervalSince1970
-            ?? dayStart + Double(hour) * 3600
+        return calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day)?.timeIntervalSince1970
+            ?? dayStart + Double(minute) * 60
     }
 
     static func hours(_ h: Double) -> String {
