@@ -430,6 +430,11 @@ struct ScreenControlChecks {
         check(!typing(ages(.key, 0.2), front: false), "Harbor not frontmost: unchanged, never refuses")
         check(!typing(ages(.key, 0.2), text: false), "a key on a focused card button, not in a text input, goes ahead")
         check(!typing(ages(.key, 0.2), answered: nil), "the task's first event: the Return that sent the request")
+        check(!typing(ages(.key, 0.2), posted: 60, answered: nil),
+              "a new task's first event goes ahead whatever an earlier task posted")
+        check(!typing(ages(.key, 0.2), posted: 99.9, answered: nil), "even when the earlier post was recent")
+        check(typing(ages(.key, 0.2), posted: 60, answered: 95), "an older post doesn't move a later answer back")
+        check(!typing(ages(.key, 3), posted: 98, answered: 95), "a later post moves the answer time later")
         check(!typing(ages(.key, 0.1), posted: 99.8, answered: 95), "a key within the grace of Harbor's own event")
         check(typing(ages(.key, 0.1), posted: 99.5, answered: 95), "a key after that grace is the person's")
         check(!typing(ages(.key, .infinity)) && !typing(ages(.key, -1)), "never seen or unreadable key time")
