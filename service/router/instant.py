@@ -566,8 +566,8 @@ def app_named_in(text: str, known_apps) -> str | None:
     request of this shape."""
     trimmed = _trim(text)
     core = trimmed[0] if trimmed else " ".join(str(text or "").split())
-    m = _IN_APP.fullmatch(core)
-    if not m or known_apps is None:
+    m = _IN_APP.fullmatch(core) or _SHUFFLE.fullmatch(core)
+    if not m or not m.group("app") or known_apps is None:
         return None
     known_apps = known_apps() if callable(known_apps) else known_apps
     return _resolve_app(m.group("app"), known_apps or ())
@@ -590,16 +590,84 @@ def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps)
     return Instant("app", "use_app", {"task": original}, _app_reply)
 
 
+# --- an order about what is open in the app in front ---------------------------
+# "sort this by date", "export this as a PDF", "make this text bold", "zoom in on this
+# document", "select all the text in this document", "insert a table here", "start a
+# new note called Packing in this app", "turn on shuffle in Music". A closed list of
+# verbs that work on the window, whose object points at what is open there ("this",
+# "this document", "the selection", "the selected text") or that end "in this app",
+# "in this window", "in this document" or "here". Whole utterance, one clause (the
+# never-match checks above already refuse questions, negation, times, "and", commas).
+# A bare "this" right after Harbor said something may mean Harbor's own answer, so
+# only an order that says "in this app/window" goes instant in a conversation.
+# Must NOT match: content work (summarize, translate, rewrite, read, reply, send,
+# share, save to notes, remind), Harbor's own data ("sort my reminders by date",
+# "export my calendar", "select all my unread emails"), rewriting ("make this sound
+# more formal", "make this shorter"), "zoom call", "print statement".
+
+_OBJ = (r"(?:this(?:\s+(?:document|doc|text|window|page|list|table|selection|file|spreadsheet|sheet|"
+        r"photo|image|picture|song|playlist|slide|presentation))?|the\s+selection|"
+        r"the\s+selected\s+(?:text|words?|cells?|rows?|items?|files?|photos?))")
+_WHERE = (r"(?:\s+(?:in|on|of)\s+(?:this\s+(?:app|window|document|doc|page|file|spreadsheet|sheet)|"
+          r"the\s+selection)|\s+here)")
+_FORMAT = r"(?:bold|italic|italics|underlined|strikethrough|struck\s+through|centered|centred)"
+_DEICTIC = [re.compile(p, re.I) for p in (
+    rf"sort\s+{_OBJ}(?:\s+by\s+[a-z]+(?:\s+[a-z]+)?)?(?:\s+(?:ascending|descending))?{_WHERE}?",
+    rf"sort\s+by\s+[a-z]+(?:\s+[a-z]+)?{_WHERE}",
+    rf"export\s+{_OBJ}(?:\s+(?:as|to)\s+(?:a\s+|an\s+)?(?:pdf|png|jpe?g|csv|rtf|word(?:\s+document)?|"
+    rf"plain\s+text|text\s+file|image))?{_WHERE}?",
+    rf"print\s+{_OBJ}{_WHERE}?",
+    rf"duplicate\s+{_OBJ}{_WHERE}?",
+    rf"zoom\s+(?:in|out)(?:\s+on\s+{_OBJ}|{_WHERE})",
+    rf"select\s+all(?:\s+(?:of\s+)?the\s+(?:text|words|cells|rows|items))?(?:\s+(?:in|of|on)\s+{_OBJ}|{_WHERE})?",
+    rf"insert\s+(?:a\s+|an\s+)?(?:new\s+)?(?:table|chart|page\s+break|line\s+break|image|picture|link|row|"
+    rf"column|comment|footnote|header|footer|text\s+box|bookmark)(?:\s+(?:in|into)\s+{_OBJ}|{_WHERE})",
+    rf"(?:make|turn|set)\s+{_OBJ}\s+{_FORMAT}{_WHERE}?",
+    rf"(?:bold|italicize|italicise|underline|center|centre|strike\s+through)\s+{_OBJ}{_WHERE}?",
+    # "start a new note called Packing in this app": the person says where.
+    r"(?:start|make|create|add|open)\s+(?:a\s+|an\s+)?(?:new\s+)?[\w'’-]+(?:\s+[\w'’-]+){0,2}"
+    r"(?:\s+(?:called|named|titled)\s+[\w'’ -]{1,40}?)?\s+in\s+this\s+(?:app|window)",
+)]
+# Shuffle and repeat are controls in the player: mac_media only plays, pauses and skips.
+_SHUFFLE = re.compile(
+    r"(?:(?:turn|switch|set)\s+(?:on|off)\s+(?:shuffle|repeat)|(?:turn|switch|set)\s+(?:shuffle|repeat)\s+(?:on|off)|"
+    r"(?:shuffle|repeat)\s+(?:on|off))"
+    r"(?:\s+(?:in|on)\s+(?P<app>(?i:apple\s+music|music|spotify)))?", re.I)
+# Harbor's own data or content work: never an order about the window.
+_NOT_THE_WINDOW = re.compile(
+    r"\b(?:my|mine|our|your|his|her|their|summari[sz]e|explain|translate|rewrite|reword|proofread|read|"
+    r"describe|reply|respond|send|e-?mail|texts?\s+(?:to|him|her|them)|message|share|save|remind|reminders?|"
+    r"calendar|statement|call|meeting|later|sound|shorter|longer|formal|casual|better|nicer|clearer)\b", re.I)
+_IN_THIS_APP = re.compile(r"\bin\s+this\s+(?:app|window)\b", re.I)
+
+
+def _deictic(core: str, tools: set[str], app_control: bool, conversation: bool) -> Instant | None:
+    if not app_control or "use_app" not in tools:
+        return None
+    masked = _mask_quotes(core)
+    if _NOT_A_CONTROL.search(masked) or _HOW_TO.search(masked) or _NOT_THE_WINDOW.search(masked):
+        return None
+    if _SHUFFLE.fullmatch(core):
+        return Instant("app", "use_app", {"task": core}, _app_reply)
+    if conversation and not _IN_THIS_APP.search(masked):
+        return None
+    if any(rx.fullmatch(core) for rx in _DEICTIC):
+        return Instant("app", "use_app", {"task": core}, _app_reply)
+    return None
+
+
 # --- the entry point ---------------------------------------------------------
 
 def match(text: str, *, tools: set[str] | frozenset[str], app_control: bool,
-          known_apps: Iterable[str] | Callable[[], Iterable[str]] | None = None) -> Instant | None:
+          known_apps: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+          conversation: bool = False) -> Instant | None:
     """The one tool call this utterance names outright, or None.
 
     `tools` are the tool names available to this turn; `app_control` says the
     app-control switch is on; `known_apps` are installed app names for "open X",
     or a function that returns them, called only for an "open X" utterance
-    (None: that family is off). With names given it is pure: no I/O, no clock."""
+    (None: that family is off). `conversation` says Harbor has already said something in
+    this chat, so a bare "this" may mean its answer (see _deictic). With names given it is pure: no I/O, no clock."""
     trimmed = _trim(text)
     if trimmed is None:
         return None
@@ -614,6 +682,8 @@ def match(text: str, *, tools: set[str] | frozenset[str], app_control: bool,
     if (found := _open(core, tools, known_apps)) is not None:
         return found
     if (found := _app_control(core, tools, app_control)) is not None:
+        return found
+    if (found := _deictic(core, tools, app_control, conversation)) is not None:
         return found
     return _in_named_app(core, tools, app_control, known_apps)
 

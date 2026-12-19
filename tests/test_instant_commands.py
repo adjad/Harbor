@@ -897,3 +897,83 @@ def test_app_control_replies_say_one_thing_once(result, status, expected):
     said = reply_of("click Bold", result, status)
     assert said == expected
     assert "Done: Done" not in said and "Stopped: Stopped" not in said and "step(s)" not in said
+
+
+# --- an order about what is open in the app in front -----------------------------------
+
+DEICTIC_TASKS = [
+    "sort this by date", "sort this list by name", "sort by name in this window", "export this as a PDF",
+    "export this document to PDF", "print this", "print this page", "duplicate this document",
+    "zoom in on this document", "zoom out here", "select all the text in this document",
+    "select all of the text here", "insert a table here", "insert a chart in this spreadsheet",
+    "make this text bold", "make this bold please", "make the selected text italic", "turn this underlined",
+    "bold the selection", "underline this", "center this text", "can you sort this by date?",
+    # the person says where
+    "start a new note called Packing in this app", "create a new folder in this app",
+    "add a new row in this window",
+    # player controls mac_media does not have
+    "turn on shuffle in Music", "turn on shuffle", "turn repeat off", "shuffle on in Spotify",
+]
+
+
+@pytest.mark.parametrize("text", DEICTIC_TASKS)
+def test_an_order_about_the_app_in_front_is_use_app(text):
+    assert m(text) == ("use_app", {"task": instant._trim(text)[0]}), text
+    assert m(text, app_control=False) is None
+    assert m(text, tools=ALL - {"use_app"}) is None
+
+
+DEICTIC_NOT_INSTANT = [
+    # content work: Harbor's tools or the main model answer it
+    "summarize this", "explain this", "translate this into French", "rewrite this", "proofread this",
+    "read this to me", "describe this", "reply to this", "send this to Sam", "email this to Dana",
+    "text this to Robin", "share this", "save this to my notes", "remind me about this",
+    "add this to my list", "add this to my calendar", "make this a reminder", "turn this into a note",
+    "print this email",
+    # a time or a second request
+    "print this out for me later", "print this tomorrow", "print this again",
+    "sort this by date and export it", "sort this by date, then print it", "export this as a PDF and send it",
+    "turn on shuffle and play",
+    # negation and questions
+    "don't print this", "how do I sort this by date", "what is this", "sort this list of numbers: 3, 1, 2",
+    # Harbor's own data, not the window
+    "sort my reminders by date", "export my calendar", "select all my unread emails",
+    "select all the files in my downloads", "export this to my drive",
+    # rewriting, not formatting
+    "make this sound more formal", "make this shorter", "make this better", "make this louder",
+    "make this funny",
+    # not orders about the window
+    "zoom call", "print statement", "print the statement",
+    # no pointer at the window
+    "insert a table", "zoom in", "print", "sort by date", "make a new note called Packing",
+    "start a new note in Notes",
+]
+
+
+@pytest.mark.parametrize("text", DEICTIC_NOT_INSTANT)
+def test_near_misses_of_an_order_about_the_window_are_not_use_app(text):
+    found = match(text, tools=ALL, app_control=True, known_apps=APPS)
+    assert found is None or found.tool != "use_app", text
+
+
+def test_there_are_forty_near_misses_or_more():
+    assert len(DEICTIC_NOT_INSTANT) >= 40
+
+
+def test_in_a_conversation_a_bare_this_goes_to_the_model():
+    # Right after Harbor said something, "this" may mean its answer.
+    for text in ("sort this by date", "print this", "make this text bold"):
+        assert match(text, tools=ALL, app_control=True, known_apps=APPS, conversation=True) is None
+    for text in ("start a new note called Packing in this app", "turn on shuffle in Music"):
+        found = match(text, tools=ALL, app_control=True, known_apps=APPS, conversation=True)
+        assert found is not None and found.tool == "use_app"
+
+
+def test_shuffle_in_a_named_player_is_bound_to_it():
+    assert instant.app_named_in("turn on shuffle in Music", APPS) == "Music"
+    assert instant.app_named_in("turn on shuffle", APPS) is None
+    assert instant.app_named_in("sort this by date", APPS) is None
+
+
+def test_play_pause_and_skip_stay_with_mac_media():
+    assert m("play music")[0] == "mac_media" and m("next song")[0] == "mac_media"
