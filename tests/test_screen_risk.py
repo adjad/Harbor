@@ -552,11 +552,16 @@ def test_finding_3_an_unnamed_button_asks_on_the_model_path():
     assert j(P(1), snap).risk == "allow"                            # the direct path never picks one
 
 
-@pytest.mark.parametrize("path", [("Mailbox", "Erase Deleted Items", "In All Accounts"), ("Apple", "Shut Down…"),
+@pytest.mark.parametrize("path", [("Mailbox", "Erase Deleted Items", "In All Accounts"),
                                   ("History", "Clear History…"), ("File", "Revert To", "Last Saved"),
                                   ("File", "Share", "AirDrop")])
 def test_finding_3_every_part_of_a_menu_path_is_judged(path):
     assert j(Action("menu", path=path), labelled("OK", app="Safari")).risk == "confirm"
+
+
+def test_finding_3_the_apple_menu_is_never_used():
+    # Review 7: the Apple menu is the Mac's (Shut Down, Sleep, Lock Screen), refused in Python too.
+    assert j(Action("menu", path=("Apple", "Shut Down…")), labelled("OK", app="Safari")).risk == "never"
 
 
 def test_finding_3_browser_navigation_forward_is_not_a_message():

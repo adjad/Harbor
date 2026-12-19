@@ -885,7 +885,7 @@ def test_a_named_app_reads_the_app_folders_only_for_that_shape():
     ("One step taken: I chose File ▸ New in TextEdit. I have not checked that the request is finished.",
      "succeeded", "I chose File ▸ New in TextEdit. I have not checked that the request is finished."),
     ("Needs an answer: [asked by app control, not by the user] Which document?", "needs_input",
-     "Which document?"),
+     "[asked by app control, not by the user] Which document?"),
     ("(Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed.)", "failed",
      "Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed."),
     ("(Could not finish in TextEdit: typing in Title didn't work: the app could not find it. "

@@ -13,6 +13,7 @@ Two boundaries are fixed here:
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -337,6 +338,21 @@ def limits_for(model_id: str) -> Limits:
     if "e4b" in name:
         return LIMITS_STANDARD
     return LIMITS_SMALL
+
+
+def app_label(text: Any, limit: int = 60) -> str:
+    """An app's name as it may be put into text for the person or a model: format
+    characters (Cf, which holds the bidi marks U+202A-202E and U+2066-2069) dropped,
+    control characters (Cc) made spaces, whitespace collapsed, clipped to `limit`.
+    The one place an app name is cleaned; every sentence that names an app uses it."""
+    out = []
+    for c in str(text or ""):
+        cat = unicodedata.category(c)
+        if cat == "Cf":
+            continue
+        out.append(" " if cat == "Cc" else c)
+    line = " ".join("".join(out).split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
 
 
 StepOutcome = Literal["ok", "failed", "denied", "declined", "skipped"]

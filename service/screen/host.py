@@ -20,7 +20,7 @@ import uuid
 from typing import Any, Awaitable, Callable
 
 from service.screen.contract import (
-    ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND, ERR_NOT_PERMITTED,
+    app_label, ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND, ERR_NOT_PERMITTED,
     ERR_STALE, ERR_TIMEOUT, ERR_USER_ACTIVE, EVENT_ACT, EVENT_END, EVENT_SNAPSHOT, Action, ActResult,
     Card, Completion, Node, ScreenError, Snapshot)
 from service.screen.turn import Turn
@@ -149,7 +149,7 @@ class FirstUseDriver:
         if (never := risk.blocked(snap)) is not None:
             return never
         key = snap.bundle_id or snap.app_name
-        name = _one_line(snap.app_name or snap.bundle_id or "this app", 60)
+        name = app_label(snap.app_name or snap.bundle_id, 60) or "this app"
         said = f"You didn't allow Harbor to use {name}."
         if key in self._allowed:
             self._first = self._first or key
@@ -237,12 +237,12 @@ class TurnGate:
         preview = "\n".join(line for line in (why, f"The task: “{self._request}”") if line)
         return await self._confirm({
             "id": _card_id(), "tool": TOOL,
-            "args": {"app": _one_line(card.app_name, 60), "bundle_id": card.bundle_id},
+            "args": {"app": app_label(card.app_name, 60), "bundle_id": card.bundle_id},
             "reason": title, "preview": preview, "grantable": False})
 
     async def first_use(self, snap: Snapshot) -> bool:
         """The first card for an app. Its "Always allow" is a grant scoped to the app."""
-        name = _one_line(snap.app_name or snap.bundle_id or "this app", 60)
+        name = app_label(snap.app_name or snap.bundle_id, 60) or "this app"
         return await self._confirm({
             "id": _card_id(), "tool": TOOL,
             "args": {"app": name, "bundle_id": snap.bundle_id},

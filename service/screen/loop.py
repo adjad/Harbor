@@ -38,7 +38,7 @@ from collections import Counter
 from typing import Callable
 
 from . import actions, direct, observe, risk, say
-from .contract import (ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND,
+from .contract import (app_label, ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND,
                        ERR_NOT_PERMITTED, ERR_STALE, ERR_TIMEOUT, ERR_USER_ACTIVE, TERMINAL_KINDS, Action,
                        ActResult,
                        Card, Completer, Driver, Gate, Limits, Node, Outcome, ScreenError, Snapshot, Step)
@@ -150,7 +150,7 @@ _OWN_SENTENCES = {
 
 def unavailable_text(exc: ScreenError) -> str:
     """What the person reads for a reading that failed with `exc`."""
-    detail = " ".join(str(exc.detail or "").split())
+    detail = app_label(exc.detail, 300)
     own = _OWN_SENTENCES.get(exc.code)
     if own is not None and own.fullmatch(detail) and not any(c in detail for c in "\"“”<>"):
         return detail
@@ -345,6 +345,7 @@ class _Task:
         self.limits = limits
         self.task_id = task_id
         self.allowed_app = (allowed_app or "").strip().lower()
+        self.allowed_name = app_label(allowed_app, 40)
         self.clock = clock
         self.t0 = clock()
         self.outcome = outcome if outcome is not None else Outcome(status="failed", summary="")
@@ -409,7 +410,7 @@ class _Task:
         snap = self.snap
         line = actions.format_action(action)
         if not self.app_ok(snap):
-            raise self.end_failed(f"{snap.app_name or 'Another app'} came to the front, so I stopped")
+            raise self.end_failed(f"{app_label(snap.app_name, 40) or 'Another app'} came to the front, so I stopped")
         node: Node | None = None
         if action.id is not None:
             node = snap.node(action.id)
@@ -496,12 +497,12 @@ class _Task:
         names, or one the person says yes to."""
         reason = risk.blocked(fresh)
         if reason:
-            name = _clip(fresh.app_name or fresh.bundle_id or "that app", 40)
+            name = app_label(fresh.app_name or fresh.bundle_id, 40) or "that app"
             raise self.end_failed(f"Harbor doesn't use {name}, so I stopped", error=ERR_BLOCKED)
         if _same_app(before, fresh) or (not by_model and self.direct_last):
             self.snap = fresh
             return
-        name = _clip(fresh.app_name or fresh.bundle_id or "Another app", 40)
+        name = app_label(fresh.app_name or fresh.bundle_id, 40) or "Another app"
         if not _switches_app(action) or not self.app_ok(fresh):
             raise self.end_failed(f"{name} came to the front, so I stopped")
         opened = action.kind == "open" and risk.app_key(action.app) in (
@@ -530,8 +531,8 @@ class _Task:
         self.outcome.app_name = snap.app_name
         self.start_bundle = snap.bundle_id
         if not self.app_ok(snap):
-            raise self.end("unavailable", f"The app in front is {snap.app_name or 'another app'}, "
-                                          f"not the one this task is for.")
+            raise self.end("unavailable", f"{self.allowed_name or 'That app'} isn't in front. "
+                                          f"Open it, then ask again.")
         reason = risk.blocked(snap)
         if reason:
             raise self.end("unavailable", reason, error=ERR_BLOCKED)
@@ -541,7 +542,7 @@ class _Task:
             await self.run_direct(planned)
         for named in _OPEN_NAMED.findall(self.request):
             if risk.app_blocked(named.strip()):
-                raise self.end_failed(f"Harbor doesn't use {_clip(named.strip(), 40)}", error=ERR_BLOCKED)
+                raise self.end_failed(f"Harbor doesn't use {app_label(named, 40)}", error=ERR_BLOCKED)
         settled = direct.settle(self.request, snap)
         if settled is not None and settled.kind == "ask":
             raise self.end("ask", safe_question(settled.text))
@@ -629,7 +630,7 @@ class _Task:
                     raise self.end("ask", safe_question(ending.text))
                 if ending.kind == "fail":
                     # Fixed words only: the model may have copied them from the window.
-                    where = _clip(self.snap.app_name or "this app", 40)
+                    where = app_label(self.snap.app_name, 40) or "this app"
                     raise self.end_failed(f"I couldn't do that in {where}"
                                           + (f": {self.problem}" if self.problem in FAIL_REASONS else ""))
                 raise self.end("done", say.summary("done", self.outcome.steps))

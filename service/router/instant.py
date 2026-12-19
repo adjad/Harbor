@@ -246,9 +246,15 @@ def _app_reply(result: str, status: str) -> str:
         if text.startswith(lead):
             text = text[len(lead):].strip()
             break
-    text = text.replace("[asked by app control, not by the user]", "").strip()
+    # A question the app-control helper wrote after reading the window keeps its
+    # marker, so it is never shown or stored as Harbor's own words.
+    marker = "[asked by app control, not by the user]"
+    asked = status == "needs_input" and marker in text
+    text = text.replace(marker, "").strip()
     if not text:
         return failure_text(result, status)
+    if asked:
+        return f"{marker} {text[0].upper() + text[1:]}"
     text = text[0].upper() + text[1:]
     return text if text.endswith((".", "!", "?", ")")) else text + "."
 
@@ -485,8 +491,11 @@ def _app_control(original: str, tools: set[str], app_control: bool) -> Instant |
     masked = _mask_quotes(original)
     if _NOT_A_CONTROL.search(masked):
         return None
+    # A menu path is checked first: an item may be called "What's New".
     if _MENU_PATH.fullmatch(original) or any(rx.fullmatch(original) for rx in _MENU_BY_NAME):
         return Instant("app", "use_app", {"task": original}, _app_reply)
+    if _HOW_TO.search(masked):
+        return None
     if not _APP_CONTROL_LEAD.match(original) or _TASTE.match(masked) or _IDIOM.match(masked):
         return None
     if any(rx.fullmatch(original) for rx in _APP_CONTROL):
@@ -542,14 +551,34 @@ TOOL_APPS = frozenset({
     "google chrome", "chrome", "firefox", "arc", "microsoft edge", "edge", "brave browser", "brave",
     "opera", "orion", "system settings", "system preferences", "terminal", "iterm", "harbor",
     "facetime", "phone", "maps", "weather", "stocks", "shortcuts", "app store",
+    # Messaging apps: Harbor's own tools and rules write and send messages.
+    "slack", "whatsapp", "discord", "telegram", "signal",
 })
+# A question about how to do something asks for words, never an action: "show how to
+# add a chart in Numbers", "how do I make a new document in TextEdit".
+_HOW_TO = re.compile(r"\b(?:how|why|what|explain|teach|tutorial|steps?\s+(?:to|for))\b", re.I)
+
+
+def app_named_in(text: str, known_apps) -> str | None:
+    """The installed app an order of the "<verb> ... in <App>" shape names, or None.
+    use_app binds such a task to that app (service/screen/tools.run): it runs only
+    while that app is in front. `known_apps` may be a function, called only for a
+    request of this shape."""
+    trimmed = _trim(text)
+    core = trimmed[0] if trimmed else " ".join(str(text or "").split())
+    m = _IN_APP.fullmatch(core)
+    if not m or known_apps is None:
+        return None
+    known_apps = known_apps() if callable(known_apps) else known_apps
+    return _resolve_app(m.group("app"), known_apps or ())
 
 
 def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps) -> Instant | None:
     if not app_control or "use_app" not in tools or known_apps is None:
         return None
     m = _IN_APP.fullmatch(original)
-    if not m or _NOT_A_CONTROL.search(_mask_quotes(original)) or _IDIOM.match(original):
+    if not m or _NOT_A_CONTROL.search(_mask_quotes(original)) or _IDIOM.match(original) \
+            or _HOW_TO.search(original):
         return None
     spoken = m.group("app")
     if " ".join(spoken.split()).casefold() in TOOL_APPS:

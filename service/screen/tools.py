@@ -26,7 +26,7 @@ import uuid
 from typing import Any
 
 from service.screen import host, settings
-from service.screen.contract import Action, Outcome, Step, limits_for
+from service.screen.contract import Action, Outcome, Step, app_label, limits_for
 from service.screen.turn import REMOTE_REFUSAL, on_this_mac, person_said
 from service.screen.turn import current as current_turn
 from service.tools.registry import not_done, register
@@ -71,7 +71,7 @@ def step_line(action: Action) -> str:
 
 def _audit(task_id: str, request: str, outcome: Outcome) -> None:
     from service.safety.audit import audit
-    audit("use_app_task", tool=TOOL, task_id=task_id, app=_one_line(outcome.app_name, 60),
+    audit("use_app_task", tool=TOOL, task_id=task_id, app=app_label(outcome.app_name, 60),
           status=outcome.status, error=outcome.error, request_chars=len(request),
           model_calls=outcome.model_calls, prompt_tokens=outcome.prompt_tokens,
           cached_tokens=outcome.cached_tokens, output_tokens=outcome.output_tokens, ms=outcome.ms,
@@ -138,7 +138,7 @@ def result_text(outcome: Outcome) -> str:
     taken: " and "Needs an answer: " are the only successes
     (registry.classify_tool_outcome); everything else is a failure in parentheses,
     marked not-done when nothing reached the app."""
-    app = _one_line(outcome.app_name, 60)
+    app = app_label(outcome.app_name, 60)
     summary = _one_line(outcome.summary, 200).rstrip(".")
     # say.summary already leads a finished task with "Done: "; it is said once.
     for lead in ("Done: ", "Done"):
@@ -254,6 +254,12 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
         completer = host.LocalCompleter(*resolved)
     if run_task is None:
         from service.screen.loop import run_task
+    # An order that names its app ("duplicate this in Photos") runs only while that
+    # app is in front: the task is bound to it (loop.run_task allowed_app), so an
+    # always-allowed app that happens to be in front is never acted on instead.
+    from service.router import instant
+    bound = instant.app_named_in(request, instant.installed_app_names)
+    extra = {"allowed_app": bound} if bound else {}
     gate = host.TurnGate(turn, request=request)
     wrapped = host.FirstUseDriver(driver if driver is not None else host.HostDriver(), ask=gate.first_use)
     task_id = uuid.uuid4().hex[:16]
@@ -267,7 +273,7 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
         with person_said(turn.prompt if turn is not None else ""):
             outcome = await run_task(request, driver=wrapped, complete=completer, gate=gate,
                                      limits=limits_for(getattr(completer, "model", "")), task_id=task_id,
-                                     outcome=progress)
+                                     outcome=progress, **extra)
     except asyncio.CancelledError:
         progress.status, progress.summary, progress.error = "stopped", "Stopped", "cancelled"
         progress.ms = int((time.monotonic() - started) * 1000)
