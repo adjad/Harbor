@@ -577,6 +577,8 @@ _BODY_PROMO = re.compile(r"\b(?:\d+% off|save \d+%?|shop now|new arrivals|limite
 _OWN_SIGNS = frozenset({"unsubscribe", "promotions"})
 # What never counts against someone the user knows.
 _KNOWN_IGNORES = _OWN_SIGNS | {"sender_brand"}
+# Signs that stop a drafted reply and nothing else (guard._ANSWER_BLOCKING_SIGNS).
+_REPLY_ONLY = frozenset({"unsubscribe", "sender_brand"})
 # Words in a subject that can mean something the user owes, waits for or could lose. Mail
 # carrying one is never hidden for being filed under Promotions.
 _MATTERS = re.compile(
@@ -589,15 +591,19 @@ _MATTERS = re.compile(
     r"insurance|polic(?:y|ies)|claims?|benefits?|security|passwords?|passcodes?|verif\w*|sign[- ]?in|log[- ]?in|accounts?|"
     r"rsvps?|invit\w*|meetings?|attend\w*|confirm\w*|exams?|class(?:es)?|courses?|jury|court|legal|settlement|"
     r"prescriptions?|results?|doctors?|clinic|health|vaccin\w*|recalls?|outages?|urgent|important|action (?:required|needed)|"
-    r"required|requires|respond|response|reply)\b", re.I)
+    r"required|requires|respond|response|reply|warrant(?:y|ies)|visas?|passport|vote|voting|ballot|waitlist\w*|"
+    r"last day|submit\w*|sign|signed|signature|forms?|documents?|is ready|are ready)\b", re.I)
 # The same in a message's opening, where every ad says "order" or "account": only wording
 # that is about the reader's own business.
 _OWED = re.compile(
     r"\b(?:past|amount|payment|balance|now) due\b|\b(?:is|are|was) (?:now |over)?due\b|\boverdue\b|"
-    r"\baction (?:is )?(?:required|needed)\b|\byour (?:\w{1,20} )?(?:appointment|reservation|deposit|application|claim|"
+    r"\baction (?:is )?(?:required|needed)\b|\bdeadline\b|\blast day to\b|\bsubmit (?:the|this|your)\b|"
+    r"\b(?:please|must|need to) (?:sign|return|complete|confirm|call)\b|\bready for (?:pick ?up|collection)\b|"
+    r"\b(?:by|before|until) (?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|tonight)\b|"
+    r"\byour (?:\w{1,20} )?(?:appointment|reservation|deposit|application|claim|"
     r"prescription|refund|interview|payment|invoice|bill|lease|flight|tickets?|enrollment|registration|policy)\b", re.I)
 # A government, military or school address, in the US or elsewhere.
-_AGENCY = re.compile(r"[.@](?:(?:edu|gov|mil|gob|gouv|gc|ac|nhs)(?:\.[a-z]{2,3})?|nhs\.uk|(?:state|k12)\.[a-z.]{2,8})$", re.I)
+_AGENCY = re.compile(r"[.@](?:(?:edu|gov|mil|gob|gouv|gc|ac|nhs)(?:\.[a-z]{2,3})?|nhs\.uk|canada\.ca|admin\.ch|europa\.eu|(?:state|k12)\.[a-z.]{2,8})$", re.I)
 # A mailing list's own subject tag: lowercase, no spaces ("[psychugrads]", "[cs-101]").
 # A person's tag ("[URGENT]", "[Draft]") is not one.
 _LIST_TAG = re.compile(r"^\s*(?:(?i:re|fwd?)\s*:\s*)*\[(?=[^\]]*[a-z])[a-z0-9._-]{3,40}\]")
@@ -1417,7 +1423,11 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
             from service.proactive.guard import no_reply_expected
             probe = {**made, "sender_address": _address(last_in),
                      "text": made["text"] + "\n" + own_words(str(last_in.get("body") or ""))[0]}
-            if no_reply_expected(probe):
+            # Only an unsubscribe option or a company's own address: the reply is blocked by
+            # bulk_signs, and it is still read as a person's mail, because a later step drops
+            # an automated item that names no deadline (triage.validate).
+            firm = [sign for sign in shown_signs if sign not in _REPLY_ONLY]
+            if no_reply_expected({**probe, "bulk_signs": firm}):
                 made.update(person=False, automated=True)
     # The cap is per account: a busy linked inbox never pushes out the owner's mail.
     # Open threads are kept before answered ones, so twenty answered threads never

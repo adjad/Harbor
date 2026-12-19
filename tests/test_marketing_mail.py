@@ -4,11 +4,12 @@ A mailing's unsubscribe option reaches the service as "B2 epoch address kind sub
 folder rows. Every sender and message here is invented."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 
-from service.proactive import gist, guard, mail_known, sources, stable
+from service.proactive import cycle, gist, guard, mail_known, sources, stable, triage
 from service.tools import email_tools as E
 
 ME = "me@home.example"
@@ -41,7 +42,7 @@ def clean(monkeypatch):
 @pytest.mark.parametrize("body", ["", AD, "Our best laptop yet. Can you believe the price?"])
 def test_a_store_writing_as_itself_is_never_answered_and_its_promotions_are_left_out(body):
     ad = row("Pixel Barn", STORE, 'Laptop 16" w/ 48GB memory $3499', body)
-    assert all(guard.no_reply_expected(i) and not i["person"] for i in items([ad]))
+    assert all(guard.no_reply_expected(i) for i in items([ad]))
     assert items([{**ad, "unsubscribe": True, "promotions": True}]) == []
 
 
@@ -134,7 +135,9 @@ def test_an_unsubscribe_option_stops_a_reply_but_never_hides_mail():
                                      "Your appointments this week", "Your bills for October", "New invoices",
                                      "Your statements are ready", "Two interviews to confirm", "Your prescriptions are ready",
                                      "Your trial ends tomorrow", "Here are your tickets",
-                                     "Action required: confirm your attendance"])
+                                     "Action required: confirm your attendance", "Last day to send the form",
+                                     "Your warranty ends soon", "Your car is ready", "Waitlist update", "Your visa",
+                                     "Vote by Tuesday"])
 def test_promotions_naming_something_that_matters_still_show(subject):
     found = items([row("Nadia Cole", "nadia@growth.example", subject, "Details inside.", unsubscribe=True, promotions=True)])
     assert len(found) == 1 and guard.no_reply_expected(found[0])
@@ -147,6 +150,9 @@ def test_promotions_naming_something_that_matters_still_show(subject):
     ("My Bank", "service@mybank.example", "Suspicious activity on your card", "Did you make this purchase?"),
     ("Biology 10", "staff@biology.university.edu", "Quiz 2 due Friday", "Please submit by 5pm Friday."),
     ("Landlord", "office@homes.example", "An update", "Your deposit of $300 is due Friday."),
+    ("Admissions", "office@college.example", "An update", "The application deadline is Friday, March 3."),
+    ("Pixel Barn", STORE, "An update", "Your order is ready for pickup until Friday."),
+    ("Nadia Cole", "nadia@growth.example", "An update", "Please sign the form by Friday."),
     ("Council", "parks@city.gov.uk", "Trail closures this week", "Two trails close on Monday."),
     ("Base Office", "news@navy.mil", "Gate hours", "The gate closes at 6."),
     ("State Office", "desk@dept.state.ca.us", "Office hours", "We close at 4."),
@@ -193,3 +199,34 @@ def test_a_saved_contact_at_their_own_domain_can_be_answered(monkeypatch):
     monkeypatch.setattr(mail_known, "read_contact_addresses", lambda: {"kim@mail.kim.org"})
     found = items([row("Kim", "kim@mail.kim.org", "Saturday", "Can you come at 5?")])
     assert found and found[0]["person"] and not guard.no_reply_expected(found[0])
+
+
+@pytest.mark.parametrize("name, address, subject, body, marked", [
+    ("Nadia Cole", "nadia@growth.example", "Tuesday", "Can you meet Tuesday at the library?", True),
+    ("Nadia Cole", "nadia@growth.example", "Lease", "Please sign the lease and send it back to me.", True),
+    ("Oak Homes", "oak@homes.example", "Keys", "Please call me to pick up your keys.", True),
+    ("Pixel Barn", STORE, "Your order is ready for pickup", "Can you come today?", False),
+    ("Pixel Barn", STORE, "Interview times", "Can you do Tuesday at 3?", False),
+])
+def test_mail_that_only_cant_be_answered_reaches_the_brief(name, address, subject, body, marked):
+    """All the way: the item, the model's reading, the rule reading without a model, the thread."""
+    [item] = items([row(name, address, subject, body, **({"unsubscribe": True} if marked else {}))])
+    read = triage.validate(json.dumps({"junk": False, "fyi": False, "sensitive": False, "title": subject,
+                                       "summary": "", "asks_of_me": ""}), item)
+    assert read and not read["junk"]
+    assert item["person"] and not triage.withheld(item)            # cycle keeps a neutral thread for it
+    for result in (read, triage.fallback(item) or triage.neutral_result(item)):
+        assert not result["junk"]
+        [thread] = cycle._threads([{"item": item, "result": {**result, "asks_of_me": body}}], now=NOW)
+        assert thread["needs_reply"] is False and thread["automated"] is True
+
+
+def test_a_bill_from_a_companys_own_address_keeps_its_date():
+    [item] = items([row("Pixel Barn", STORE, "Your bill is due tomorrow", "Your bill is due tomorrow.")])
+    assert cycle._promotion(item) is False
+    assert cycle.mentioned_deadline(item, NOW, "America/Los_Angeles")
+
+
+def test_a_no_reply_address_is_still_no_person():
+    [item] = items([row("Dental Care", "noreply@dental.example", "Appointment reminder for tomorrow", "See you at 9.")])
+    assert item["person"] is False
