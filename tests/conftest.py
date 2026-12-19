@@ -82,8 +82,10 @@ def use_app_offer_put_back():
     # them with no undo: use_app then stayed offered for later tests in the same
     # run (tests/test_toolbench.py's app-control-off case failed after
     # tests/test_screen_review_notes.py). Put the tool's reason back after each test.
-    registry = sys.modules.get("service.tools.registry")
-    tool = registry.REGISTRY.get("use_app") if registry is not None else None
+    # A registry that is still being imported has no REGISTRY yet (hosted Linux:
+    # tests/test_cloud_mask.py errored at setup here), so there is nothing to put back.
+    tools = getattr(sys.modules.get("service.tools.registry"), "REGISTRY", None)
+    tool = tools.get("use_app") if tools is not None else None
     before = tool.unavailable_reason if tool is not None else None
     yield
     if tool is not None:
