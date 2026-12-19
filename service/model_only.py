@@ -330,10 +330,13 @@ _TOMORROW_TYPO = re.compile(
     r"\b(?:tommorow|tommorrow|tomorow|tommrow|tomorrrow|tomoorow|tmrw|tmrow|tmr|2morrow|2moro)\b", re.I)
 
 
+_TODAY_TYPO = re.compile(r"\b(?:tday|tdy)\b", re.I)
+
+
 def normalize_day_words(prompt: str) -> str:
-    """The prompt with common misspellings of "tomorrow" spelled out, for
-    lexical matching only (the user's text is never rewritten)."""
-    return _TOMORROW_TYPO.sub("tomorrow", prompt or "")
+    """The prompt with common misspellings of "today" and "tomorrow" spelled
+    out, for lexical matching only (the user's text is never rewritten)."""
+    return _TODAY_TYPO.sub("today", _TOMORROW_TYPO.sub("tomorrow", prompt or ""))
 
 
 # The system prompt's aggregate rule reads every source; this hint says which
@@ -2249,6 +2252,11 @@ _PERSONAL = re.compile(
     r"|\b(?:when|where|what time)\s+(?:is|was|are)\s+(?:the|my|our)\s+\w+.*\b(?:today|tomorrow|tonight|"
     r"this|next|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
     re.I)
+# "what should I be doing today" asks what is already on the user's plate, so only
+# their calendar and reminders can answer it. Without "be", or without a day, it can
+# be a request for ideas or advice ("what should I cook today") and stays out.
+_SHOULD_BE_DOING = re.compile(
+    rf"\bwhat\s+should\s+i\s+be\s+doing\s+(?:for\s+)?{_DATE_ANCHOR}\b", re.I)
 # First-person and "my <time>" lookups that the narrowed _PERSONAL above does not
 # reach on its own: "who am I meeting tomorrow", "how busy am I this week", "did
 # I get a text from mom", "do I owe Sam money", "track my order", "summarize my
@@ -2401,12 +2409,15 @@ def asks_personal_data(prompt: str) -> bool:
     """The request asks for the user's own current data, which only a tool can
     supply ("what's on my calendar", "did Jordan reply", "how heavy is my
     backpack"). Capability, how-to and compose requests are not."""
+    from service.router.web_request import OWN_AGENDA_CLAUSE
     text = normalize_day_words(prompt)
     if capability_question(text) or _COMPOSE_OR_GENERAL.match(text) or advice_question(text):
         return False
     if _CHAT_TAIL.search(text) and not re.search(_DATE_ANCHOR, text, re.I):
         return False
-    return bool(_PERSONAL.search(text) or _PERSONAL_LOOKUPS.search(text)
+    return bool(_PERSONAL.search(text) or _PERSONAL_LOOKUPS.search(text) or _SHOULD_BE_DOING.search(text)
+                # "what is up for this week": the same own-day question the router keeps off the web.
+                or OWN_AGENDA_CLAUSE.search(text)
                 or (_MY_LOOKUP.match(text) and not _MY_LOOKUP_OPINION.search(text))
                 or (_MY_STATE.match(text) and not _MY_STATE_JUDGED.search(text)
                     and not _MY_LOOKUP_OPINION.search(text))

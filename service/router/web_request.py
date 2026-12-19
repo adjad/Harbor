@@ -9,11 +9,13 @@ from dataclasses import dataclass, replace
 from enum import Enum
 import re
 
+from service.router.normalize import normalize_typos
+
 
 # Shared with the router's calendar-read rule. Full-source matching in
 # provenance prevents a qualified public event from becoming a private read.
 _AGENDA_DAY = (
-    r"(?:today|tonight|tomorrow|the\s+weekend|(?:this|next)\s+(?:week|weekend)|"
+    r"(?:today|tonight|tomorrow|the\s+weekend|(?:this|next)\s+(?:week|weekend|month)|"
     r"(?:(?:this|next|on)\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
 )
 PERSONAL_CALENDAR_READ_PATTERN = (
@@ -35,6 +37,29 @@ PERSONAL_CALENDAR_READ_PATTERN = (
     r"(?:(?:is\s+there|do\s+i\s+have|have\s+i\s+got|got)\s+)?anything\s+"
     r"(?:(?:planned|happening|scheduled|going\s+on|on)\s+)?(?:for\s+|on\s+)?" + _AGENDA_DAY + r")"
 )
+
+# The same question built on "up", "planned" or "the plan": "what is up for
+# today", "What is planned for this week?", "what's the plan for the weekend".
+# VERIFIED FAILURE 2026-12-11: the predicate was read as an external subject, so
+# web_search ran before any model step. Any other words ("planned for this week
+# in congress", "up for auction this week") name a subject, so callers must match
+# the whole question or clause, never a prefix.
+_OWN_DAY = (
+    r"(?:" + _AGENDA_DAY + r"|(?:this|tomorrow)\s+(?:morning|afternoon|evening)|"
+    r"(?:(?:the\s+)?rest\s+of\s+)?(?:the|this)\s+(?:(?:up)?coming\s+)?(?:day|week|weekend|month))"
+)
+OWN_AGENDA_PATTERN = (
+    r"(?:what(?:['’]?s|\s+is|\s+are)\s+(?:up|planned|scheduled|coming\s+up|lined\s+up|in\s+store|the\s+plans?)|"
+    r"(?:(?:is|are)\s+)?(?:there\s+)?anything\s+(?:up|planned|scheduled|coming\s+up|happening|going\s+on))\s+"
+    r"(?:(?:for|on)\s+)?" + _OWN_DAY + r"(?:\s+and\s+(?:for\s+|on\s+)?" + _OWN_DAY + r")?"
+    r"(?:\s+for\s+me)?(?:\s+please)?"
+)
+# The same question as one clause of a longer request ("what is up for this week,
+# and am I missing anything?"), but not the topic of a search ("search the web for
+# what is planned for this week"). Takes day words already spelled out.
+OWN_AGENDA_CLAUSE = re.compile(
+    r"\b(?<!\bfor\s)" + OWN_AGENDA_PATTERN + r"(?=\s*(?:$|[?.!,;:]|(?:and|or|but)\b))", re.I)
+_AGENDA_GREETING = r"^(?:(?:hey|hi|hello|ok|okay|so|harbor)[,!\s]+)+"
 
 # The user's own account with a named biller: "the Chase bill", "my Wells Fargo
 # balance", "how much do I owe Amex". Those statements arrive in the user's
@@ -766,6 +791,12 @@ _PERSONAL_DECISION_QUESTION = (
 )
 
 
+def own_agenda_question(text: str) -> bool:
+    """The whole request asks what the user's own day, week or month holds."""
+    root = re.sub(_AGENDA_GREETING, "", _root(normalize_typos(text)), flags=re.I)
+    return bool(re.fullmatch(OWN_AGENDA_PATTERN + r"[\s.!?]*", root, re.I))
+
+
 def _provenance(source: str, *, fragment: bool = False) -> tuple[Provenance, bool]:
     # Quotes mask commands for consent/effect parsing, not source ownership.
     # Searching a quoted private-source phrase still needs the privacy guard.
@@ -823,6 +854,8 @@ def _provenance(source: str, *, fragment: bool = False) -> tuple[Provenance, boo
     # user's calendar. Require the complete shape: an external event, service
     # or explicit web request must retain its public-source interpretation.
     if re.fullmatch(PERSONAL_CALENDAR_READ_PATTERN + r"[.!?]*", _root(t), re.I):
+        return Provenance.PRIVATE, False
+    if own_agenda_question(t):
         return Provenance.PRIVATE, False
     # Likewise a bare "any new emails?" / "any important mail this morning" /
     # "got any texts" is the user's own inbox, not current public information
