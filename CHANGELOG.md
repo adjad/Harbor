@@ -7,6 +7,16 @@ All notable changes to Harbor are documented here.
 ### Changed
 - **The built-in engine is now oMLX 0.8.7,** up from 0.8.6, whose downloads oMLX has withdrawn. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.7-repin.md)).
 - **The microphone in Ask is now to the left of the text box,** apart from the attach, look and send buttons.
+- **Harbor's action log and problem reports say where each approval was answered:** the notch, the chat window, Linux or the phone, or that it timed out, and how long the card waited.
+
+### Fixed
+- **Lines in emails and texts written to an AI assistant are ignored.** They no longer become to-dos, reminders or calendar events, or shape summaries and reply drafts. A person's own request still becomes a to-do with their name on it.
+- **A Calendar event that moves keeps its place in Harbor,** with fresh alerts for the new time, and shows again in the Brief if you had checked it off.
+- **A date from a text or email is no longer added twice** after your Mac changes time zone.
+- **A nudge you muted or marked Wrong stays that way** when Harbor has to replace a routines database it can't read.
+- **The built-in engine turns every model's remote code setting off each time it starts.** Your separate oMLX app is never touched.
+- **Erasing a calendar account also deletes old set-aside copies of the routines database,** which could still hold that account's events.
+- **Linux: disconnecting a CalDAV, folder or desktop calendar** also removes what Harbor learned from it, instead of stopping with an error.
 
 ## [0.2.3] - 2026-12-18
 
