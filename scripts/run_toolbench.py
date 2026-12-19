@@ -400,7 +400,8 @@ async def _trials(args, cases, runner, world, names) -> int:
     meta = {"run": run_id, "git": _git_sha(), "models": models, "trials": args.trials,
             "cases": [c.id for c in cases], "started": time.time(), "exclusive": args.exclusive,
             "today": world.today.isoformat(), "max_steps": args.max_steps,
-            "world_seed": args.world_seed, "thinking": variants, "split": args.split or "all",
+            "world_seed": args.world_seed, "thinking": variants,
+            "app_control_on": bool(getattr(args, "app_control_on", False)), "split": args.split or "all",
             "path": "model_led", "profile_as": args.profile_as or None, "omlx_port": args.omlx_port,
             "cleared_env": sorted(runner.CLEARED_ENV), "case_sessions": runner.CASE_SESSIONS,
             "access": dict(sorted(Counter(c.access for c in cases).items())),
@@ -498,6 +499,9 @@ def main() -> int:
     ap.add_argument("--seed-base", type=int, default=1000,
                     help="trial t sends seed seed_base+t, the same for every model")
     ap.add_argument("--out", default="", help="results directory (default ~/.moe/evals/toolbench/<run>)")
+    ap.add_argument("--app-control-on", action="store_true",
+                    help="run every selected case with app control switched on (world.app_control), "
+                         "to measure what app control's prompt does to other categories")
     ap.add_argument("--split", default="", choices=["", "gate", "dev", "voice"], help="only this split")
     ap.add_argument("--world-seed", type=int, default=None,
                     help="variant world (default: the canonical gate world)")
@@ -529,6 +533,9 @@ def main() -> int:
                 print("\n" + note)
         return 0
     cases = select(load_cases(), only=args.only, ids=args.ids, split=args.split)
+    if getattr(args, "app_control_on", False):
+        import dataclasses
+        cases = [dataclasses.replace(c, app_control=True) for c in cases]
     if not cases:
         print("no cases selected")
         return 2

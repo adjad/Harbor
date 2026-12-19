@@ -19,7 +19,7 @@ from service.screen.turn import started_here
 from service.tools import registry
 from tests.test_model_led_integration import Approval, ScriptedClient, synthetic  # noqa: F401
 
-RULE = "`use_app` works inside the app in front"
+RULE = "`use_app` acts inside the app in front"
 
 
 class LocalClient(ScriptedClient):
@@ -111,7 +111,8 @@ def test_prompt_cost_when_on_is_small(app_tool, monkeypatch):
     on = turn("File > New")
     schema = json.dumps(offered(on)["use_app"])
     assert loop.APP_CONTROL_RULE in system_text(on)
-    assert estimate_tokens(schema) + estimate_tokens(loop.APP_CONTROL_RULE) < 160
+    # About 90 for the schema and 141 for the rule (the deictic and how-to lines).
+    assert estimate_tokens(schema) + estimate_tokens(loop.APP_CONTROL_RULE) < 250
 
 
 def test_the_rule_is_not_a_system_block_that_could_ride_on_every_turn():
@@ -135,3 +136,12 @@ def test_plain_writing_still_withholds_app_control(prompt):
     from service.model_only import ask_forbidden_tools
     reg = {"use_app": registry.Tool("use_app", "x", {}, "screen_control", lambda: None)}
     assert "use_app" in ask_forbidden_tools(prompt, reg)
+
+
+def test_rule_teaches_this_means_the_app_in_front_and_how_to_is_words():
+    rule = loop.APP_CONTROL_RULE
+    for word in ('"this"', '"the document"', '"the selection"', '"this song"', "never ask which"):
+        assert word in rule
+    assert "how-to" in rule and "in words" in rule
+    from service.screen import tools as screen_tools
+    assert '"this"' in screen_tools.DESCRIPTION
