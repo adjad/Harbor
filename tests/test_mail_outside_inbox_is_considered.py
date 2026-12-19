@@ -271,7 +271,7 @@ def test_the_app_reads_only_personal_folders_and_posts_them_apart():
     assert "static func personalFolderName(url: String) -> String?" in reader
     assert "AND m.read = 0" in reader and "folderLimitPerAccount = 60" in reader and "folderDays = 7" in reader
     assert 'payload["folder_headers"] = folders' in sync
-    assert "readFolderHeaders(accounts: Set(accounts.keys))" in sync
+    assert "readFolderHeadersAndMarks(accounts: Set(accounts.keys))" in sync
     regression = (ROOT / "tests/MailDBReaderRegression.swift").read_text()
     assert "personalFolderName" in regression and "readFolderHeaders" in regression
 

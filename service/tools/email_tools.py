@@ -2568,6 +2568,49 @@ def folder_rows(*, since_ts: float | None = None) -> list[dict]:
     return sorted(rows, key=lambda r: r["ts"], reverse=True)
 
 
+# How far apart Mail and Google may put one message's arrival.
+_MARK_SLACK_S = 120
+_MARK_PREFIX = re.compile(r"^(?:\s{0,3}(?:re|fwd?)\s?:)+", re.I)
+
+
+def _mark_key(address: str, subject: str) -> tuple[str, str]:
+    """Mail's index keeps "Re:" apart from the subject, so it is left out on both sides."""
+    words = " ".join(str(subject or "").casefold().split())
+    words = " ".join(_MARK_PREFIX.sub("", words).split())
+    return _normalized_address(address), "" if words == "(no subject)" else words
+
+
+def mark_unsubscribe(rows: list[dict]) -> list[dict]:
+    """`rows`, with `unsubscribe` set on each message that its mail app recorded as having an
+    unsubscribe option, and `promotions` when it also filed it there: the "B2 epoch address
+    kind subject" lines that follow the folder rows (MailDBReader.readUnsubscribeMarks,
+    gmail_source._sync_folders). A mark is one message's: sender, subject and arrival time
+    must all match, because the copies of one message carry different ids. It never expires
+    with the folder rows: what a message carries does not change."""
+    marks: dict[tuple[str, str], list[tuple[float, bool]]] = {}
+    for text in [_swift_folders, *(str(item.get("folders") or "") for item in list(_external_accounts.values()))]:
+        for line in text.split("\n"):
+            parts = line.rstrip("\r").split("\x01")
+            if len(parts) != 5 or parts[0] != "B2":
+                continue
+            try:
+                marks.setdefault(_mark_key(parts[2], parts[4]), []).append((float(parts[1]), parts[3] == "P"))
+            except ValueError:
+                continue
+    if not marks:
+        return rows
+    for row in rows:
+        key = _mark_key(str(row.get("sender_address") or row.get("sender") or ""), row.get("subject"))
+        stamp = row.get("ts")
+        found = [promotion for at, promotion in marks.get(key, ()) if key[0]
+                 and isinstance(stamp, (int, float)) and abs(stamp - at) <= _MARK_SLACK_S]
+        if found:
+            row["unsubscribe"] = True
+            if all(found):
+                row["promotions"] = True
+    return rows
+
+
 def folder_cuts() -> list[tuple[str, str, int]]:
     """(account label, account id, count) for each account whose unread mail outside
     the Inbox was more than its source reads: how many it left out."""
@@ -3253,9 +3296,10 @@ _FULL_SECTIONS = {"attention": 10, "people": 10, "school": 10, "accounts": 6}
 
 
 _QUOTED_MAIL_HISTORY = re.compile(
-    r"(?im)^\s*(?:On .+wrote:|[- ]*Original Message[- ]*|Begin forwarded message:|>.*)$")
+    r"(?im)^[^\S\n]*+(?:On .+wrote:|[- ]*Original Message[- ]*|Begin forwarded message:|>.*)$")
 _LIST_FOOTER = re.compile(
-    r"(?:^|[.!?]|\n)\s*(?:manage (?:your )?(?:email )?preferences\b|"
+    # A new line counts once for a whole run of blank ones: starting at each took seconds.
+    r"(?:^|[.!?]|(?<!\s)[^\S\n]*+\n)\s*+(?:manage (?:your )?(?:email )?preferences\b|"
     r"you(?:'re| are) (?:receiving this|subscribed to)\b|"
     r"unsubscribe (?:here|below|from (?:this|our|the) (?:mailing )?list)\b|"
     r"to unsubscribe\b|unsubscribe\s*$)", re.I)

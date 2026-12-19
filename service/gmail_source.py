@@ -1272,6 +1272,7 @@ def parse_metadata(message: dict) -> dict:
             "message_id": _clean(_header(payload, "Message-ID")),
             "in_reply_to": _clean(_header(payload, "In-Reply-To")),
             "auth_results": _auth_results(payload),
+            "unsubscribe": bool(_header(payload, "List-Unsubscribe")),
             "unread": "UNREAD" in (message.get("labelIds") or []),
             # Which labels it carries (a filter's "Finance"): _sync_folders names its folder.
             "labels": [str(label) for label in message.get("labelIds") or [] if isinstance(label, str)]}
@@ -1780,7 +1781,8 @@ async def _ensure_meta(http, ids: list[str]) -> list[str]:
                     ("metadataHeaders", "To"), ("metadataHeaders", "Subject"),
                     ("metadataHeaders", "Message-ID"), ("metadataHeaders", "In-Reply-To"),
                     # Read by service/mail_auth.py; same gmail.readonly scope, no new consent.
-                    ("metadataHeaders", "Authentication-Results")])
+                    ("metadataHeaders", "Authentication-Results"),
+                    ("metadataHeaders", "List-Unsubscribe")])
                 meta = parse_metadata(data)
             except GmailMessageGone:
                 return          # callers skip ids with no metadata
@@ -1902,6 +1904,12 @@ async def _sync_folders(http, account: str) -> None:
             for meta in metas]
     if len(ids) > len(kept):
         rows.append(_FS.join(["F2", account, account, str(len(ids) - len(kept))]))
+    # Which of this account's messages carry an unsubscribe option (email_tools.mark_unsubscribe).
+    rows += [_FS.join(["B2", str(int(meta["ts"])), meta["sender_address"],
+                        "P" if "CATEGORY_PROMOTIONS" in (meta.get("labels") or ())
+                        and "STARRED" not in (meta.get("labels") or ()) else "", meta["subject"]])
+             for (owner, _id), meta in list(_meta.items())
+             if owner == account and meta.get("unsubscribe") and meta.get("sender_address")]
     await _publish_mail(account, folders="\n".join(rows))
 
 

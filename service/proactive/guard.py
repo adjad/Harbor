@@ -490,6 +490,23 @@ def no_reply_mailbox(address: str) -> bool:
     return bool(sep and local and _NO_REPLY_LOCAL.search(local))
 
 
+_BRAND_TAIL = re.compile(r"(?:deals|offers|rewards|store|shop|news|team|support|official|inc|co)$")
+
+
+def brand_mailbox(name: str, address: str) -> bool:
+    """A company writing as itself from its mailing host: the mailbox, the domain and the
+    display name are one word ("Pixel Barn" <pixelbarn@email.pixelbarn.com>), but for a
+    sales word after the name ("Pixel Barn Deals"). It stops a drafted reply and, as one
+    more fact about the sender, never hides mail: the same address sends bills."""
+    local, sep, domain = (address or "").strip().casefold().partition("@")
+    if not sep or not (_ROLE_PLATFORM.search(domain) or _BULK_PLATFORM.search(domain)) or domain.endswith(".gov"):
+        return False
+    squash = lambda s: re.sub(r"[^a-z0-9]", "", str(s or "").casefold())
+    mailbox = squash(local)
+    return bool(len(mailbox) >= 3 and mailbox in {squash(label) for label in domain.split(".")[1:-1]}
+                and _BRAND_TAIL.sub("", squash(name)) == mailbox)
+
+
 def bulk_sender(name: str, address: str) -> bool:
     """An automated sender by itself: a no-reply-style mailbox, a mailing-list
     platform, or a list's own name ("Campus Newsletter"). A brand's domain or a
@@ -556,6 +573,14 @@ _UNANSWERED_LOCAL = re.compile(
 # A sales or welcome mailbox: answered by nobody when the mail is a promotion.
 _SALES_LOCAL = re.compile(r"^(?:hello|hi|info|news|offers?|deals?|team|updates?|welcome|store|shop|members?|"
                           r"community|founders?|marketing|rewards?|events?)(?:$|[-_.+0-9])", re.I)
+# The line a designed mailing opens with for a reader whose app blocks pictures: at the start
+# of a line, and followed by nothing or by "view online". Its question mark asks the reader
+# nothing, so it is never a request (gist) and never answered. It never hides mail: a person
+# can write "Can't see the images? Let me know". Every gap is bounded, so it costs no time.
+PICTURES_FOOTER = (r"(?:(?<=\n)|(?<![\s\S]))[ \t]{0,4}(?:unable to|can(?:'|’)?t|cannot|(?:having )?trouble) "
+                   r"(?:see(?:ing)?|view(?:ing)?|load(?:ing)?) (?:the |these |this |our )?"
+                   r"(?:images?|pictures|e-?mail|message|newsletter) ?\?"
+                   r"(?:[ \t]{0,4}(?:click|view|tap|open|read it) |[ \t]{0,4}(?:\n|$))")
 # A list's or a campaign's own footer, or a machine saying it is one.
 _BULK_FOOTER = re.compile(
     r"\bunsubscribe\b|\bview (?:this (?:e-?mail|message) )?in (?:your |a |the )?browser\b|"
@@ -564,7 +589,7 @@ _BULK_FOOTER = re.compile(
     r"\bthis (?:is an |was an )?automated (?:message|e-?mail|reminder|notification)\b|"
     r"\b(?:an )?automated (?:message|e-?mail|reminder|notification)\b|"
     r"\bplease do not (?:reply|respond)\b|\bdo not reply to this\b|\bthis (?:mailbox|inbox|address) is not monitored\b|"
-    r"\breplies to this (?:e-?mail|message|address) (?:are|will) not\b", re.I)
+    r"\breplies to this (?:e-?mail|message|address) (?:are|will) not\b|" + PICTURES_FOOTER, re.I)
 # Sales wording: a promotion or a welcome offer, whoever signs it.
 _PROMO_WORDS = re.compile(
     r"\b\d{1,2}\s?% off\b|\bshop now\b|\bnew arrivals\b|\blimited[- ]time (?:offer|deal|only)\b|"
@@ -673,8 +698,21 @@ def _item_address(item: dict) -> str:
 
 # Signs that settle it alone. A footer or sales wording ("footer", "promo") counts only
 # beside another sign of mass mail (promotional): a mentor's mail can carry a footer.
-_ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "esp"})
+_ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "esp",
+                                     "unsubscribe", "promotions", "sender_brand"})
 _CONTENT_SIGNS = frozenset({"footer", "promo"})
+# Signs that stop a drafted reply and nothing else: offices, landlords and people on a mailing
+# list also write with an unsubscribe option, and a company's own address also sends bills.
+REPLY_ONLY_SIGNS = frozenset({"unsubscribe", "sender_brand"})
+
+
+def only_reply_blocked(item: dict) -> bool:
+    """Mail Harbor may not answer (no_reply_expected) for nothing but a REPLY_ONLY_SIGNS sign.
+    What it asks of the user still counts: its to-do, its thread and its place in the cap."""
+    if not isinstance(item, dict) or item.get("source") != "mail" or not no_reply_expected(item):
+        return False
+    signs = [sign for sign in item.get("bulk_signs") or () if sign not in REPLY_ONLY_SIGNS]
+    return not no_reply_expected({**item, "bulk_signs": signs})
 
 
 def no_reply_expected(item: dict) -> bool:

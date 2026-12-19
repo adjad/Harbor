@@ -181,6 +181,8 @@ final class MailDBReader {
     // Junk is never read as a whole (noise and phishing); its unread mail of the same
     // week goes to the service apart, which keeps only senders the person knows.
     private let junkLimitPerAccount = 30
+    private let unsubscribeDays = 30
+    private let unsubscribeLimit = 4000
 
     /// What servers call the mailboxes that are not the person's own folders, with case
     /// and accents folded away: Inbox (read already), Sent, Drafts, Trash, Junk (noise and
@@ -263,6 +265,69 @@ final class MailDBReader {
         readUnreadOutsideInbox(accounts: accounts, limit: folderLimitPerAccount) {
             Self.personalFolderName(url: $0)
         }
+    }
+
+    /// Which recent messages carry an unsubscribe option, as Mail itself recorded it: one
+    /// "B2 epoch address kind subject" line each, never a body; kind is "P" when Mail filed it
+    /// under Promotions, else empty. AppleScript can't see this, so it is
+    /// read here whichever way the headers came. "" when this macOS's index has no such
+    /// column; nil when the index can't be read.
+    /// `accounts` limits the read as in readFolderHeaders.
+    func readUnsubscribeMarks(accounts: Set<String>? = nil) -> String? {
+        guard let path = indexPath ?? envelopeIndexPath() else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2000)
+        // A locked or damaged index is a failed read, not one without the column.
+        guard sqlite3_exec(db, "SELECT 1 FROM messages LIMIT 1", nil, nil, nil) == SQLITE_OK else { return nil }
+        guard columnExists(db, table: "messages", column: "unsubscribe_type") else { return "" }
+        let filed = columnExists(db, table: "messages", column: "global_message_id")
+            && columnExists(db, table: "message_global_data", column: "model_category")
+        // Mail the person flagged is never called a promotion.
+        let flagged = columnExists(db, table: "messages", column: "flagged") ? " AND IFNULL(m.flagged, 0) = 0" : ""
+        let kind = filed ? "(g.model_category = 3\(flagged))" : "0"
+        let join = filed ? "LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id" : ""
+        let cutoff = Date().timeIntervalSince1970 - Double(unsubscribeDays) * 86400
+        let sql = """
+        SELECT m.date_received, a.address, \(kind), s.subject, mb.url FROM messages m
+        JOIN mailboxes mb ON m.mailbox = mb.ROWID JOIN addresses a ON m.sender = a.ROWID
+        LEFT JOIN subjects s ON m.subject = s.ROWID \(join)
+        WHERE m.unsubscribe_type > 0 AND m.date_received > \(cutoff)
+        ORDER BY m.date_received DESC LIMIT \(unsubscribeLimit)
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        let enabled = accounts ?? enabledAccounts()
+        var lines: [String] = []
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(stmt) }
+            let url = text(stmt, 4) ?? ""
+            if let enabled, !url.hasPrefix("local://"), !enabled.contains(URL(string: url)?.host ?? "") { continue }
+            let epoch = sqlite3_column_double(stmt, 0)
+            let address = Self.safeIdentifier(text(stmt, 1) ?? "")
+            guard epoch > 0, !address.isEmpty else { continue }
+            let promotion = sqlite3_column_int(stmt, 2) == 1 ? "P" : ""
+            lines.append("B2\u{01}\(Int64(epoch))\u{01}\(address)\u{01}\(promotion)\u{01}"
+                         + Self.safeText(text(stmt, 3) ?? ""))
+        }
+        guard step == SQLITE_DONE else { return nil }
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
+    /// readFolderHeaders' text followed by the unsubscribe marks: they travel together. Marks
+    /// that can't be read cost only the marks; nil when the folders can't be read.
+    func readFolderHeadersAndMarks(accounts: Set<String>? = nil) -> String? {
+        guard let folders = readFolderHeaders(accounts: accounts) else { return nil }
+        return folders + (readUnsubscribeMarks(accounts: accounts) ?? "")
     }
 
     /// The read behind readFolderHeaders and readJunkHeaders: `name` gives the folder
