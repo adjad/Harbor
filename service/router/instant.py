@@ -545,7 +545,11 @@ _MENU_BY_NAME = [re.compile(p) for p in (
 _IN_APP = re.compile(
     r"(?i:make|create|start|add|insert|sort|export|print|duplicate|rename|undo|redo|bold|italicize|"
     r"underline|indent|outdent|align|center|centre|zoom|show|hide|switch|change)\s+.{1,120}?"
-    r"\s+(?i:in)\s+(?:(?i:the)\s+)?(?P<app>[A-Z][\w.+&-]*(?:\s+[A-Z0-9][\w.+&-]*){0,2})(?:\s+(?i:app))?")
+    r"\s+(?i:in)\s+(?:(?i:the)\s+)?(?P<app>[A-Z][\w.+&-]*(?:\s+[A-Z0-9][\w.+&-]*){0,2})(?:\s+(?i:app))?"
+    # "make a new document in TextEdit using the File menu" (live test step 4): the
+    # menu the person names is part of the order, never a second request.
+    r"(?:\s+(?i:using|from|with|via)\s+(?i:the)\s+(?:[A-Z][\w]*|(?i:file|edit|format|view|insert|window))"
+    r"\s+(?i:menu))?")
 TOOL_APPS = frozenset({
     "mail", "messages", "calendar", "reminders", "notes", "contacts", "clock", "finder", "safari",
     "google chrome", "chrome", "firefox", "arc", "microsoft edge", "edge", "brave browser", "brave",
@@ -616,11 +620,16 @@ def bound_to(text: str, known_apps) -> tuple[str, ...] | None:
 
 
 def app_identity(name: str) -> tuple[str, ...]:
-    """The other names an installed app goes by: its bundle id, CFBundleName and
-    CFBundleDisplayName, read from its Info.plist ("Visual Studio Code" is "Code" in
-    front, com.microsoft.VSCode). Empty when the app or its plist can't be read."""
+    """The other names an installed app goes by, read from its Info.plist ("Visual
+    Studio Code" is "Code" in front, com.microsoft.VSCode). An app in /Applications or
+    /System/Applications (needs an administrator to put there) gives its bundle id,
+    CFBundleName and CFBundleDisplayName; an app in ~/Applications, which anything the
+    person runs can write, gives its bundle id only, so an app there that calls itself
+    "Terminal" or "Finder" never widens what a task may act in (its folder name is
+    `name` already). Empty when the app or its plist can't be read."""
     import plistlib
-    for folder in (*_APP_DIRS, Path.home() / "Applications"):
+    places = [(d, _ID_AND_NAMES) for d in _APP_DIRS] + [(Path.home() / "Applications", _ID_ONLY)]
+    for folder, keys in places:
         plist = folder / f"{name}.app" / "Contents" / "Info.plist"
         try:
             with plist.open("rb") as f:
@@ -629,9 +638,12 @@ def app_identity(name: str) -> tuple[str, ...]:
             continue
         if not isinstance(info, dict):
             return ()
-        return tuple(str(info[k]) for k in ("CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName")
-                     if isinstance(info.get(k), str) and info[k].strip())
+        return tuple(str(info[k]) for k in keys if isinstance(info.get(k), str) and info[k].strip())
     return ()
+
+
+_ID_AND_NAMES = ("CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName")
+_ID_ONLY = ("CFBundleIdentifier",)
 
 
 def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps) -> Instant | None:

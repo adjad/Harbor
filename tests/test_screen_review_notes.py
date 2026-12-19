@@ -215,6 +215,23 @@ def test_app_identity_reads_the_plist(tmp_path, monkeypatch):
     assert instant.app_identity("Nowhere") == ()
 
 
+def test_an_app_in_the_home_applications_folder_gives_only_its_bundle_id(tmp_path, monkeypatch):
+    # Review 9 note 7: anything the person runs can write ~/Applications, so an app
+    # there that names itself "Terminal" must not widen what a task may act in.
+    import plistlib
+    home = tmp_path / "home"
+    app = home / "Applications" / "Acme Notes.app" / "Contents"
+    app.mkdir(parents=True)
+    with (app / "Info.plist").open("wb") as f:
+        plistlib.dump({"CFBundleIdentifier": "com.example.acmenotes", "CFBundleName": "Terminal",
+                       "CFBundleDisplayName": "Finder"}, f)
+    monkeypatch.setattr(instant, "_APP_DIRS", (tmp_path / "admin",))
+    monkeypatch.setattr(instant.Path, "home", lambda: home)
+    assert instant.app_identity("Acme Notes") == ("com.example.acmenotes",)
+    assert instant.bound_to("type hello in Acme Notes", frozenset({"Acme Notes"})) == (
+        "Acme Notes", "com.example.acmenotes")
+
+
 @pytest.mark.parametrize("title", ["\u0410pple", "\u0430\u0440\u0440l\u0435", "Appl\u0435 menu"])
 def test_a_look_alike_apple_menu_is_never_used(title):
     from service.screen.testing import FakeDriver
