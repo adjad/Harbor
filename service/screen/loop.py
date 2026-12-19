@@ -148,6 +148,19 @@ _OWN_SENTENCES = {
 }
 
 
+# The Harbor app's two fixed details for a reading it refused because the person is
+# typing; any other detail is not passed on.
+TOOK_OVER = ("You're typing in Harbor", "You pressed a key while Harbor was switching apps")
+
+
+def took_over_reason(exc: ScreenError) -> str:
+    """Why a task stopped when the person took over: the app's fixed words, or Harbor's."""
+    detail = app_label(exc.detail, 120).rstrip(".")
+    if detail in TOOK_OVER:
+        return f"{detail}, so I stopped"
+    return "I stopped because you took over"
+
+
 def unavailable_text(exc: ScreenError) -> str:
     """What the person reads for a reading that failed with `exc`."""
     detail = app_label(exc.detail, 300)
@@ -393,6 +406,11 @@ class _Task:
         try:
             return await self.driver.snapshot(self.task_id, max_nodes=self.limits.max_nodes)
         except ScreenError as exc:
+            if exc.code == ERR_USER_ACTIVE:
+                # The person is typing in Harbor, or pressed a key while it switched
+                # apps: the reading is refused, and the task stops as on a step.
+                raise self.end("stopped", say.summary("stopped", self.outcome.steps,
+                                                      reason=took_over_reason(exc)), error=exc.code)
             said = unavailable_text(exc)
             if self.outcome.steps:
                 raise self.end_failed(said.rstrip("."), error=exc.code)
