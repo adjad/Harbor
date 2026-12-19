@@ -299,12 +299,16 @@ def day_evidence(now: float) -> dict | None:
     if not chosen:
         return None
     from service.assistant.daily_workspace import clean, key
+    from service.proactive import planted
     found = items(now)
     records = []
     for item in found[:100]:
+        said = planted.strip(item.text)
+        if item.text and not said:
+            continue          # all of it was written to an assistant, none to the user
         records.append(dict(
             id=key(SOURCE, (item.platform, item.channel_id, item.message_id)),
-            title=item.text, quote=item.text,
+            title=said, quote=said,
             reference=f"{item.platform}:{item.channel_id}:{item.message_id}",
             original_timestamp=item.ts, received_ts=item.ts,
             sender=clean(item.who, 80), person=True, replied=False,

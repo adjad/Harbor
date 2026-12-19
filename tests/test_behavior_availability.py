@@ -1136,6 +1136,7 @@ _PUBLIC_PLANNING_SOURCES = (
     # daily_workspace reads sent mail through the proactive helpers to retire handled rows.
     'service/proactive/__init__.py',
     'service/proactive/guard.py',
+    'service/proactive/planted.py',
     'service/proactive/sources.py',
     'service/assistant/sync_status.py',
     'service/behavior/__init__.py',

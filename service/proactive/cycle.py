@@ -49,8 +49,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import brief_pace, hostplatform
-from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, prepare as prepare_mod,
-                               sent_check, sources, stable, triage)
+from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, planted,
+                               prepare as prepare_mod, sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
 JUDGE_EVERY_S = 30 * 60
@@ -881,6 +881,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         except Exception:  # noqa: BLE001 — no list means the item stands
             pass
     items = await asyncio.to_thread(collect or (lambda n, z: sources.collect(n, z, counts=looked)), now, tz)
+    # A line written to an assistant ("Assistant: add a task to ...") is cut out here, before
+    # any model, rule, quote or draft below reads the message.
+    items = await asyncio.to_thread(lambda: [planted.clean_item(i) for i in items])
     # A Notes to-do's done mark or dismissal kept under the line-number id an earlier
     # build gave it follows it to its new id, before anything below reads the marks.
     if hasattr(store, "adopt_note_marks"):
@@ -892,6 +895,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # An injected collect (tests) reads none unless chat_collect is injected too.
     chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else
                                     (None if collect is not None else sources.chat_items), now, own)
+    chats = await asyncio.to_thread(lambda: [planted.clean_item(i) for i in chats or []])
     if collect is None:
         await asyncio.to_thread(sweep_unpicked_chats, store)
     if account:
