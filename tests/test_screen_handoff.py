@@ -19,7 +19,7 @@ from service.screen.turn import started_here
 from service.tools import registry
 from tests.test_model_led_integration import Approval, ScriptedClient, synthetic  # noqa: F401
 
-RULE = "`use_app` works inside the app in front"
+RULE = "`use_app` acts inside the app in front"
 
 
 class LocalClient(ScriptedClient):
