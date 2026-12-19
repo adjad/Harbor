@@ -990,12 +990,21 @@ struct ScreenActRequest: Sendable {
 
     /// A whole number from a JSON payload. JSONSerialization hands numbers back as
     /// NSNumber, and Swift's `is Bool` is true for the numbers 0 and 1, so the
-    /// real boolean is told apart by its CoreFoundation type instead.
+    /// real boolean is told apart by its CoreFoundation type instead. Element
+    /// ids, amounts and node counts are never negative or huge, so a number
+    /// outside 0 ..< 9e15 is no number here, whether it came as an integer or
+    /// as a double (callers: `id`, `amount`, `max_nodes`, ScreenBridge's
+    /// `max_nodes`; each treats nil as it treated a negative number before).
     static func int(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        if let i = value as? Int { return i }
+        if let i = value as? Int {
+            guard i >= 0, Double(i) < intLimit else { return nil }
+            return i
+        }
         let d = n.doubleValue
-        guard d == d.rounded(), abs(d) < 9e15 else { return nil }
+        guard d == d.rounded(), d >= 0, d < intLimit else { return nil }
         return Int(d)
     }
+
+    static let intLimit: Double = 9e15
 }
