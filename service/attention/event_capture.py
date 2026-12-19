@@ -23,6 +23,7 @@ from service.attention.live import LOOKBACK_S, Settings, _clause, items_from_rec
 from service.attention.matching import find_on_file, shares_words
 from service.attention.resolve import Resolved, _CANCEL, _TENTATIVE, resolve
 from service.mail_sender import is_odd, real_address, shown
+from service.proactive import planted
 from service.school_hosts import is_school_domain
 
 # Mail never captures by itself in this release, mirroring service/proactive/autoadd.MAIL_ACTS.
@@ -336,7 +337,7 @@ def mail_items(rows: list[dict]) -> tuple[list[Item], set[str]]:
             # address, never a name dressed up as an address.
             address = real_address(raw_sender, raw_address)
             odd = is_odd(raw_sender, raw_address)
-            sender = shown(raw_sender, raw_address)
+            sender = planted.name(shown(raw_sender, raw_address), address)
             if not address:
                 continue        # no address to trust: never offered from this adapter
             domain = address.rpartition('@')[2]
@@ -344,7 +345,7 @@ def mail_items(rows: list[dict]) -> tuple[list[Item], set[str]]:
             body = _QUOTED.split(str(row.get('body') or '')[:16000], maxsplit=1)[0]
             body = re.split(r'(?im)^\s*(?:unsubscribe|manage (?:your )?notifications)\b', body, maxsplit=1)[0]
             # Keep current plain text; footer calls to unsubscribe are screened upstream.
-            text = subject + '\n' + body
+            text = planted.strip(subject) + '\n' + planted.strip(body)     # nothing written to an assistant
             sid = 'mail:' + digest(account + '\0' + mid)
             item = Item(sid, 'mail', ts, 'incoming', sender, address, text)
             items.append(item)

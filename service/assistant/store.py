@@ -73,6 +73,75 @@ def _reported_calendars(diagnostics: dict) -> set[tuple[str, str]] | None:
             for c in reported if isinstance(c, dict)}
 
 
+# A read window ends at a moving moment (the Mac app) or a local midnight (Linux), so a time
+# this close to where the last read ended may or may not have been inside it.
+_WINDOW_SLACK_S = 26 * 3600.0
+
+
+def moved_events(rows: list[dict], seen: set[tuple], diagnostics: dict, now: float) -> dict[tuple, str]:
+    """{(source_id, new start): row id} for Calendar events that moved since the last read.
+
+    ``rows`` are the stored rows and ``seen`` the (source_id, when_ts) pairs of the new
+    read. A source_id names one event, but every occurrence of a repeating one shares it
+    on the Mac and on Linux, so a row is matched to a new start only when there is one
+    possible answer: of that source_id, exactly one row left and exactly one start came.
+
+    Not counted as having left: a row outside the window this read covered, or on a
+    calendar it did not read. Not counted as having come, for a repeating event: an
+    occurrence the window only reached by moving forward since the last read. Without
+    those two rules a weekly meeting leaving the far end of the window while its next
+    one enters would read as a move. Only an active row is matched: one dismissed or done
+    was finished with at its old time, and the event at its new time must be shown.
+    """
+    lo, hi = diagnostics.get("coverage_start"), diagnostics.get("coverage_end")
+    reported = _reported_calendars(diagnostics)
+    stored: dict[str, list[dict]] = {}
+    for row in rows:
+        if row["source_id"] is not None and row["when_ts"] is not None:
+            stored.setdefault(row["source_id"], []).append(row)
+    read: dict[str, set[float]] = {}
+    for sid, when in seen:
+        if when is not None:
+            read.setdefault(sid, set()).add(when)
+    moved: dict[tuple, str] = {}
+    for sid, starts in read.items():
+        held = stored.get(sid, [])
+        left = [r for r in held if r["when_ts"] not in starts
+                and (lo is None or r["when_ts"] >= lo) and (hi is None or r["when_ts"] < hi)]
+        came = starts - {r["when_ts"] for r in held}
+        if len(left) != 1 or not came:
+            continue
+        if len(held) > 1 or len(starts) > 1:
+            if hi is None:
+                continue        # no window given: a new occurrence can't be told from a moved one
+            # Every sync stamps the rows it saw, so the oldest stamp is the last read.
+            reached = hi - (now - min(r["updated_at"] or 0.0 for r in held)) - _WINDOW_SLACK_S
+            came = {when for when in came if when < reached}
+        row = left[0]
+        if (len(came) != 1 or row["status"] != "active" or (
+                reported is not None and (row["context"] or "", row["account"] or "") not in reported)):
+            continue
+        moved[(sid, came.pop())] = row["id"]
+    return moved
+
+
+def keep_moved_row(db, cid: str, when_ts: float, now: float) -> None:
+    """Put a moved Calendar event's row at its new start, inside the sync's transaction.
+    The alerts sent for the old time must not silence the new one, and one still waiting
+    for the old time is retired, as for a move made in Harbor (_record_calendar_move)."""
+    old = db.execute("SELECT when_ts FROM commitments WHERE id=?", (cid,)).fetchone()
+    db.execute("UPDATE commitments SET when_ts=?,updated_at=? WHERE id=?", (when_ts, now, cid))
+    if int(old["when_ts"] // 60) == int(when_ts // 60):
+        return                  # the same minute: the alert already sent is for this time
+    db.execute("DELETE FROM notify_log WHERE commitment_id=?", (cid,))
+    db.execute("INSERT INTO assistant_schedule_versions VALUES (?,?) "
+               "ON CONFLICT(commitment_id) DO UPDATE SET version=excluded.version", (cid, uuid.uuid4().hex))
+    for event in db.execute(
+            "SELECT id,target FROM assistant_events WHERE kind='reminder' AND state='pending'").fetchall():
+        if cid in json.loads(event["target"]).get("schedules", {}):
+            db.execute("UPDATE assistant_events SET state='superseded' WHERE id=?", (event["id"],))
+
+
 def parse_undated_snapshot(raw, total) -> UndatedSnapshot | None:
     """Validate the optional ``undated`` list and its ``undated_total`` from a sync post.
 
@@ -2481,12 +2550,18 @@ class AssistantStore:
         """Replace the active set for `source` with `items` (each a commitment
         dict with at least kind/title/when_ts and a stable source_id).
 
-        Upserts by (source_id, when_ts) — NOT source_id alone — so a moved time
-        updates in place and keeps its notify_log; active rows for this source
-        that vanished upstream are dropped. Manual commitments (a different
-        source) are never touched — including the manual twin of a reminder
-        Harbor itself mirrored into Reminders.app, which is why that pair has to
-        be reconciled on read instead (see `_collapse`).
+        Upserts by (source_id, when_ts) — NOT source_id alone; rows for this
+        source that vanished upstream are dropped. A Calendar event whose start
+        changed keeps its row and id when only one stored row can be the one that
+        moved (see moved_events); otherwise the old row goes and a new one comes.
+        Reminders are never matched that way: ticking a repeating one off in
+        Reminders.app gives the same source_id a later due time, which reads
+        exactly like a move, and the next one must not inherit "done".
+
+        Manual commitments (a different source) are never touched — including
+        the manual twin of a reminder Harbor itself mirrored into Reminders.app,
+        which is why that pair has to be reconciled on read instead (see
+        `_collapse`).
 
         Keying on the pair (rather than source_id alone) is required because
         EventKit gives every occurrence of a RECURRING event the same
@@ -2572,6 +2647,7 @@ class AssistantStore:
             reopened_native_ids: set[str] = set()
 
             seen_keys: set[tuple] = set()
+            accepted: list[tuple] = []
             for it in items:
                 sid = str(it.get("source_id") or uuid.uuid4().hex)
                 if (sid in unresolved_native_ids or
@@ -2601,8 +2677,17 @@ class AssistantStore:
                     same = [row for row in existing if row['source_id'] == sid and row['due_date'] == due_date and row['all_day']]
                     if len(same) == 1:
                         when_ts = same[0]['when_ts']
+                seen_keys.add((sid, when_ts))
+                accepted.append((it, sid, when_ts, due_date, reopened))
+
+            if source == "calendar":
+                for key, cid in moved_events(existing, seen_keys, diagnostics or {}, now).items():
+                    keep_moved_row(self._db, cid, key[1], now)
+                    existing_by_key = {k: v for k, v in existing_by_key.items() if v != cid}
+                    existing_by_key[key] = cid
+
+            for it, sid, when_ts, due_date, reopened in accepted:
                 key = (sid, when_ts)
-                seen_keys.add(key)
                 cid = existing_by_key.get(key) or uuid.uuid4().hex
                 self._db.execute(
                     "INSERT INTO commitments "
@@ -2647,8 +2732,8 @@ class AssistantStore:
                         self._db.execute("INSERT INTO calendar_event_ends VALUES (?,?)", (cid, end_ts))
 
             # drop rows for this source whose (source_id, when_ts) vanished
-            # upstream (event deleted, or an occurrence's time changed — the old
-            # occurrence row is pruned once the new one is inserted above).
+            # upstream (event deleted, or its time changed and which row moved
+            # could not be told — the new one is inserted above).
             stale_ids = [rid for key, rid in existing_by_key.items() if key not in seen_keys]
             for rid in stale_ids:
                 sid = existing_source_id.get(rid)

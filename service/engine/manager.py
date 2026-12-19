@@ -749,8 +749,18 @@ class EngineManager:
                 _write_private(record, json.dumps(written))
         # Before the engine starts: it reads model_settings.json once, at startup.
         from . import profiles
-        profiles.seed(self.layout.base_path / "model_settings.json",
-                      self.layout.data_dir / "seeded_profiles.json")
+        model_settings = self.layout.base_path / "model_settings.json"
+        profiles.seed(model_settings, self.layout.data_dir / "seeded_profiles.json")
+        # Every start, not once: a model folder may run its own Python only if the engine's
+        # admin page was used to allow it, and Harbor does not leave that on. A file that
+        # cannot be checked is the engine's problem too (it ignores one it cannot read), so the
+        # engine starts; one that cannot be corrected is not left to run remote code: no start,
+        # as for settings.json above.
+        try:
+            profiles.turn_off_remote_code(model_settings)
+        except OSError as error:
+            raise EngineError("Harbor could not turn off the engine's remote code setting "
+                              f"({type(error).__name__}), so the engine stays stopped") from error
 
     def _reap_stale(self) -> None:
         reap_orphan(self.layout)

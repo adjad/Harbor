@@ -9,7 +9,10 @@ Reports include the app build, backend source fingerprint, trace ID, elapsed
 stages, client outcome, source-readiness enums, and native receipt outcomes when
 available. A missing journal is explicitly reported; it is never reconstructed
 from a different request. A failed Today edit is reported separately from the
-subsequent refresh that displays the current plan. The client terminal event is
+subsequent refresh that displays the current plan. An approval card's end says which
+surface answered (notch, chat, linux, phone or unknown; none for a timeout) and how
+long the card waited; the action log (`~/.moe/audit.jsonl`) has the same, with the
+times, on its `approval` lines. The client terminal event is
 recorded separately from runner cleanup: a reply can finish before cancellation
 of remaining memory-summary work. A source fingerprint identifies the local
 service source tree when the first trace is written; packaged builds also carry

@@ -217,7 +217,8 @@ def _email_block(now: float) -> str:
     window = _mail_window(now)
     if not window["rows"]:
         return "EMAIL: " + _empty_mail_coverage(window)
-    text = sender_digest(window["rows"], window["label"],
+    from service.proactive import planted
+    text = sender_digest([planted.clean_row(r, planted.NO_SUBJECT) for r in window["rows"]], window["label"],
                          scanned=window["scanned"], truncated=window["truncated"],
                          requested=window["requested"],
                          scan_cap_accounts=window["scan_cap_accounts"],
@@ -254,6 +255,7 @@ def _messages_block() -> str:
     # render_for_summary, not a plain join: it tags each group message with the
     # member it is addressed to, so "@Maya - How is the AI conference going?"
     # can't be read as the user's conference. See imessage_tools._addressee.
+    from service.proactive import planted
     from service.tools.imessage_tools import (
         messages_sync_state, render_for_summary, recent_priority_message_rows)
     if messages_sync_state() == "syncing":
@@ -288,7 +290,10 @@ def _messages_block() -> str:
     blocks = []
     for ctx in order:
         group_rows = sorted(groups[ctx], key=lambda r: r[0])  # chronological within the thread
-        rendered = render_for_summary(group_rows)
+        # Less any line written to an assistant (proactive/planted.py): this is model input.
+        rendered = [line for line in map(planted.strip_line, render_for_summary(group_rows)) if line]
+        if not rendered:
+            continue
         more = totals[ctx] - len(group_rows)
         blocks.append(f"CONVERSATION {len(blocks) + 1}: {ctx} "
                       f"({len(rendered)} message(s)"
@@ -1179,8 +1184,9 @@ def _mail_split(now: float) -> dict:
     """Today's header snapshot, retaining coverage and account identity."""
     from service.tools.email_tools import email_freshness_warning, is_machine_sender
     from service.assistant.sync_status import source_status
+    from service.proactive import planted
     window = _mail_window(now)
-    rows = window["rows"]
+    rows = [planted.clean_row(r, planted.NOTE) for r in window["rows"]]
     return {
         "state": source_status("email")["state"],
         "rows": rows,
@@ -1872,13 +1878,14 @@ def _message_rows(now: float, limit: int = 0, strong: set | None = None) -> list
     and "'you' in this message means X, NOT the user" annotations exist to hold a
     2.6B model's attribution steady and are not text to show a person.
     """
+    from service.proactive import planted
     from service.tools.imessage_tools import recent_priority_message_rows
     recent = recent_priority_message_rows(now=now)
     out = []
     for row in (recent[:limit] if limit else recent):
         ts, context, text = row
         sender, sep, body = text.partition(":")
-        sender, body = sender.strip(), (body if sep else text).strip()
+        sender, body = sender.strip(), planted.shown((body if sep else text).strip())
         group, label = _conversation_label(context)
         if strong is not None and not getattr(row, "summary_low_priority", False):
             strong.add(label)

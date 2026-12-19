@@ -247,6 +247,8 @@ def important_email_rows(snapshot, *, now=None):
     import time
     from service.tools.email_tools import (_MARKETING_SUBJECT, _NEWSLETTER_RE, RawEmailSnapshot, attention_mail_rows,
                                            critical_account_mail, digest_category)
+    from service.proactive import planted
+    from service.tools.imessage_tools import important_message_reason
     out = []
     if snapshot is None or type(snapshot) is RawEmailSnapshot:
         source = attention_mail_rows(snapshot, now=time.time() if now is None else now)
@@ -274,6 +276,11 @@ def important_email_rows(snapshot, *, now=None):
             out.append((row, []))
             continue
         current_lines = [] if body is None else next(requests)
+        if current_lines and (said := planted.strip(body)) != body:
+            # A line written to an assistant is no request of the user (proactive/planted.py).
+            # With no other request left the email still counts, and its row says why.
+            current_lines = [line.strip() for line in said.splitlines()
+                             if important_message_reason("Sender: " + line)] or [planted.NOTE]
         if category not in {"attention", "school"} and not current_lines:
             continue
         out.append((row, current_lines))
@@ -313,7 +320,8 @@ def email_record_id(row):
 def display_name(sender, address=""):
     """A sender as a person reads it: "John Quill", never "John Quill <j@x.com>"
     or a bracketed address. A bare address stays when there is no name."""
-    text = re.sub(r"\s+", " ", str(sender or "")).strip()
+    from service.proactive import planted
+    text = re.sub(r"\s+", " ", planted.name(sender, address)).strip()
     # Brackets go before any truncation, an unterminated "<addr" too, so no
     # fragment of an address is left in the name.
     name = clean(re.sub(r"<[^>]*(?:>|$)", "", text).strip().strip('"\'').strip(), 80)
@@ -568,6 +576,9 @@ def review_title(title, sender=""):
     # A partial stand-in keeps the subject's lead: "Canvas: Private details omitted."
     tail = text.rpartition(": ")[2] if ": " in text else text
     who = f" from {sender}" if sender else ""
+    from service.proactive.planted import NOTE
+    if tail == NOTE:
+        return f"Review a message{who}"      # all of it was written to an assistant
     for pattern, kind in _PLACEHOLDER_KINDS:
         if pattern.search(tail):
             if kind == "security":
@@ -1270,6 +1281,7 @@ def collect_evidence(store, state, day, timezone, *, now):
         from service.tools import email_tools as mail
         from service.tools.email_tools import raw_email_snapshot, digest_category, critical_account_mail
         from service.tools.imessage_tools import redact_summary_codes, important_message_reason
+        from service.proactive import planted
         from service.proactive.sources import _address, answered_by_sent, cached_native_sent, sent_rows
         snapshot = raw_email_snapshot()
         records = []
@@ -1296,7 +1308,7 @@ def collect_evidence(store, state, day, timezone, *, now):
             # A bounded current-body excerpt can reveal a request hidden
             # behind an innocuous subject. Quoted/forwarded history is not
             # promoted to current work; every result still says review.
-            subject = redact_summary_codes(row["subject"])
+            subject = redact_summary_codes(planted.shown(row["subject"]))
             origin = row.get("_origin") or "snapshot"
             named = bool(row.get("account_id")) and bool(row.get("message_id"))
             if origin == "header" or not named:
@@ -1350,6 +1362,7 @@ def collect_evidence(store, state, day, timezone, *, now):
         from service.tools.imessage_tools import (messages_sync_state, summary_message_rows,
                                                  redact_summary_codes, structured_messages_snapshot,
                                                  latest_outgoing_by_context)
+        from service.proactive import planted
         from service.tools.message_digest import split_sender
         ready = messages_sync_state() == "ready"
         rows = summary_message_rows() if ready else []
@@ -1379,8 +1392,9 @@ def collect_evidence(store, state, day, timezone, *, now):
                 # waiting on them: never "a text from <contact>" or a review.
                 continue
             label = context[len("Group "):].strip().strip('"') if context.startswith("Group ") else context
-            record = dict(id=key("messages", (stamp, context, text)), title=redact_summary_codes(text),
-                quote=redact_summary_codes(text), reference="messages-cache:" + key("message", (stamp, context, text)),
+            said = redact_summary_codes(planted.shown_line(text))
+            record = dict(id=key("messages", (stamp, context, text)), title=said,
+                quote=said, reference="messages-cache:" + key("message", (stamp, context, text)),
                 original_timestamp=stamp, received_ts=stamp,
                 # The person, never the message: "Priya in Family" in a group.
                 sender=clean(label if not context.startswith("Group ") or speaker == "Unknown sender"

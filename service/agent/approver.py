@@ -9,12 +9,18 @@ An answer carries a SCOPE as well as a verdict: "once" (this call only),
 HTTP layer so every approver — including the headless one used by tests —
 agrees on what an answer means. See service/safety/grants.py for what a
 standing grant can and can't cover.
+
+Every card's end is written to the audit log as one `approval` line: what the answer
+was, which surface gave it, and when the card was raised and answered. The surface is
+only a label; nothing about whether an answer is accepted reads it.
 """
 from __future__ import annotations
 
 import asyncio
-from typing import Awaitable, Callable
+import time
+from typing import Any, Awaitable, Callable
 
+from service.gateway_link import answering_by_phone
 from service.safety import grants
 
 # An unanswered card must not hang the turn forever. Beyond the interactive
@@ -38,6 +44,36 @@ def _apply_scope(action: dict, approved: bool, scope: str) -> None:
                      decision="allow" if approved else "deny")
     except Exception:  # noqa: BLE001
         pass
+
+
+# What a client may call itself. "phone" is not here: only the key a request came in on
+# says so (service/gateway_link.py).
+_CLAIMED_SURFACES = frozenset({"notch", "chat", "linux"})
+
+
+def answer_surface(claimed: Any) -> str:
+    """Which surface an /agent/approve came from: "phone" when it came in on the phone
+    gateway's key, else the client's own label from the closed list, else "unknown"."""
+    if answering_by_phone():
+        return "phone"
+    return claimed if isinstance(claimed, str) and claimed in _CLAIMED_SURFACES else "unknown"
+
+
+def answer_fields(approver: Any, action_id: str) -> dict:
+    """How this approver's card ended, for an audit line: closed words, times and seconds,
+    never the card's content. Surface "none" when no card was answered (a headless
+    approver, a review run, a timeout)."""
+    answers = getattr(approver, "answers", None)
+    found = answers.get(action_id) if isinstance(answers, dict) else None
+    return dict(found or {"surface": "none"})
+
+
+def note_in_trace(entry: dict, action_id: str) -> None:
+    """Put an answer the approver just took in the turn's trace."""
+    answer = answer_fields(entry["approver"], action_id)
+    if entry.get("trace") is not None and "answer" in answer:
+        entry["trace"].event(answer["answer"], surface=answer["surface"],
+                             waited_ms=round(answer["waited_s"] * 1000))
 
 
 class AutoApprover:
@@ -70,6 +106,22 @@ class InteractiveApprover:
         self.request_id = request_id
         self._pending: dict[str, asyncio.Future] = {}
         self._actions: dict[str, dict] = {}
+        # When each open card was raised (wall clock, monotonic), and how each card
+        # ended (answer_fields). An id used again keeps its latest card.
+        self._raised: dict[str, tuple[str, float]] = {}
+        self.answers: dict[str, dict] = {}
+
+    def _record(self, action: dict, answer: str, surface: str, **more: Any) -> dict:
+        """Note how a card ended and write its audit line. Never raises (audit doesn't)."""
+        from service.safety.audit import audit
+        fields = {"answer": answer, "surface": surface}
+        raised = self._raised.get(action["id"])
+        if raised:
+            fields.update(raised=raised[0], answered=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                          waited_s=round(time.monotonic() - raised[1], 1))
+        self.answers[action["id"]] = fields
+        audit("approval", tool=action.get("tool", ""), **fields, **more)
+        return fields
 
     async def confirm(self, action: dict) -> bool:
         from service.safety.policy import review_only
@@ -80,6 +132,7 @@ class InteractiveApprover:
                               "tool": action.get("tool", ""), "reason": action.get("reason", ""),
                               "preview": str(action.get("preview") or "")[:400],
                               **({"request_id": self.request_id} if self.request_id else {})})
+            self._record({"id": "", **action}, "review_run", "none")
             return False
         from service.safety.policy import picture_turn
         if picture_turn():
@@ -87,6 +140,7 @@ class InteractiveApprover:
             # with a standing "Always allow" that later turns would honour.
             action = {**action, "grantable": False}
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._raised[action["id"]] = (time.strftime("%Y-%m-%dT%H:%M:%S"), time.monotonic())
         self._pending[action["id"]] = fut
         # Argument-aware, not just name-based: run_shell is grantable in
         # general but never for an irreversible bulk delete (see
@@ -114,18 +168,26 @@ class InteractiveApprover:
             # the client separately from a real "user denied" so a still-open
             # card can be cleared instead of sitting there answering into the
             # void.
+            ended = self._record(action, "timeout", "none")
             await self._emit({"type": "confirm_timeout", "id": action["id"],
+                              "waited_ms": round(ended["waited_s"] * 1000),
                               **({"request_id": self.request_id} if self.request_id else {})})
             return False
+        except asyncio.CancelledError:
+            if not fut.done() or fut.cancelled():
+                self._record(action, "cancelled", "none")      # the turn ended with the card open
+            raise
         finally:
             self._pending.pop(action["id"], None)
             self._actions.pop(action["id"], None)
+            self._raised.pop(action["id"], None)
 
     def has_pending(self, action_id: str) -> bool:
         fut = self._pending.get(action_id)
         return bool(fut and not fut.done())
 
-    def resolve(self, action_id: str, approved: bool, scope: str = "once") -> bool:
+    def resolve(self, action_id: str, approved: bool, scope: str = "once",
+                surface: str = "unknown") -> bool:
         fut = self._pending.get(action_id)
         if fut and not fut.done():
             action = self._actions.get(action_id, {})
@@ -141,5 +203,7 @@ class InteractiveApprover:
                 scope = "once"
             _apply_scope(action, approved, scope)
             fut.set_result(approved)
+            self._record({**action, "id": action_id}, "approved" if approved else "denied",
+                         surface, scope=scope)
             return True
         return False

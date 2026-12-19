@@ -72,7 +72,9 @@ GEMMA_E4B_MTP = CatalogModel(
         # Harbor never turns this on (user decision, 2026-12-16): it lets a model folder run
         # its own Python, and Gemma ships none. Said outright, not left out: seed() keeps
         # keys a profile doesn't name, so installs seeded with True would have kept it.
-        # Seeding happens once per profile, so the engine's admin page can still turn it on.
+        # Seeding happens once per profile, but every start of Harbor's engine also turns it
+        # back off for every model (engine/profiles.turn_off_remote_code), so the admin page
+        # cannot leave it on.
         "trust_remote_code": False,
         # No gpu_power_limit_w here, ever: a model-level cap throttles the
         # whole Mac's GPU on every request, replies included. Harbor caps only

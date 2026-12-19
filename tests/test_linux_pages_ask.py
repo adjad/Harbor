@@ -90,7 +90,7 @@ def test_stop_keeps_what_was_written_and_declines_a_waiting_card(ask):
     ask.stop()
     assert stream.cancelled and ask.turns[-1].text == "So far" and ask.turns[-1].stopped and not ask.busy
     assert ask.ctx.api.sent("POST", "/agent/approve") == [
-        {"session_id": "s", "action_id": "a", "approved": False, "scope": "once", "request_id": "r"}]
+        {"session_id": "s", "action_id": "a", "approved": False, "scope": "once", "surface": "linux", "request_id": "r"}]
     stream.send({"type": "delta", "text": "late"})
     assert ask.answer == ""
 
@@ -465,7 +465,8 @@ def test_a_card_waits_and_the_answer_goes_to_its_own_request(ask):
     assert ask.phase == "confirming" and ask.ctx.asked_for == ["Harbor needs your approval."]
     ask.resolve(True, always=True)
     assert ask.ctx.api.sent("POST", "/agent/approve") == [
-        {"session_id": "s", "action_id": "a", "approved": True, "scope": "always", "request_id": "r"}]
+        {"session_id": "s", "action_id": "a", "approved": True, "scope": "always", "surface": "linux",
+         "request_id": "r"}]
     assert ask.pending is None and ask.ctx.notices == []
 
 
