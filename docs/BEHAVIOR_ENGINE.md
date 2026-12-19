@@ -511,7 +511,7 @@ reason, and the newer build picks the file up unchanged. Only a file with an unr
 `behavior.db.schema-<version>-<stamp>.bak` and re-learned. The nudge feedback (Useful, Not now,
 Wrong, Undo) from the last 30 days, at most 2000 rows, is copied into the fresh file in the same
 transaction that stamps its version, so a mute or a Wrong still holds; routines, observations and
-the rest are not. A copy that cannot be read starts empty. Forget and Reset Harbor delete the `.bak`. Builds before this rule (1.3.2 and
+the rest are not. A copy that cannot be read starts empty. Forget, Reset Harbor and erasing a calendar account delete the `.bak`. Builds before this rule (1.3.2 and
 earlier) moved a newer file aside too; nothing restores such a backup automatically.
 
 `GET /behavior/weekly` returns seven **completed local dates**, ending at today's
