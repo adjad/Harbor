@@ -112,11 +112,13 @@ GOOGLE_CALENDAR_PREFIX = "gcal:"
 
 def purge_google_calendar_rows(behavior_store, prefix: str) -> int:
     """Remove observations (events and their cancel:/move: lifecycle rows) and
-    snapshot entries for Google Calendar source ids starting with `prefix`.
+    snapshot entries for calendar source ids starting with `prefix`: Google's
+    (`gcal:`), or one other connected account's on Linux (`caldav:<key>:`).
     Removing them from the snapshot too means the next diff cannot report
     them as cancelled."""
-    if not prefix.startswith(GOOGLE_CALENDAR_PREFIX):
-        raise ValueError("Only Google Calendar rows can be purged this way")
+    kind, _, rest = prefix.partition(":")
+    if not prefix.startswith(GOOGLE_CALENDAR_PREFIX) and not (kind and len(rest) > 1 and rest.endswith(":")):
+        raise ValueError("Only one connected calendar account's rows can be purged this way")
     ids = ["cal:" + prefix, "cancel:cal:" + prefix, "move:cal:" + prefix]
     conn = behavior_store._conn
     with behavior_store._lock, conn:

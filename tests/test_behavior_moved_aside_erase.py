@@ -131,3 +131,29 @@ def test_forget_all_deletes_the_copies_with_its_shared_glob(tmp_path):
     assert not result["files_failed"]
     assert not any(p.exists() for p in baks) and not (tmp_path / br.ENGINE_DB).exists()
     assert br.moved_aside_names(tmp_path) == []
+
+
+@pytest.mark.parametrize("kind", ["caldav", "ics", "eds"])
+def test_erase_of_another_calendar_account_removes_only_its_rows(tmp_path, kind):
+    """Linux: disconnecting a CalDAV, folder or desktop calendar used to raise here, after the
+    account was gone, and left what was learned from it (providers/calendar/accounts.disconnect)."""
+    engine = BehaviorEngine(tmp_path / br.ENGINE_DB)
+    now = time.time()
+    kept = [f"{kind}:k10:b", f"{PREFIX}c"]          # a longer key, and a Google account
+    engine.observe_snapshot("calendar", [
+        Observation(id=f"cal:{sid}:1", kind="event", ts=now + 3600, subject="Coffee", source="calendar", source_id=sid)
+        for sid in [f"{kind}:k1:a", *kept]], window_start=now - 86400, window_end=now + 86400 * 7, taken_at=now - 10)
+    engine._store.close()
+    assert br.erase_calendar_rows(f"{kind}:k1:", home=tmp_path) == 1
+    engine = BehaviorEngine(tmp_path / br.ENGINE_DB)
+    rows = engine._store._conn.execute("SELECT source_id FROM observations").fetchall()
+    assert sorted(r[0] for r in rows) == sorted(kept)
+    assert sorted(i["source_id"] for i in engine._store.get_snapshot("calendar")["items"]) == sorted(kept)
+    engine._store.close()
+
+
+@pytest.mark.parametrize("prefix", ["", ":", "caldav:", "caldav::", "caldav:k1", "study-block"])
+def test_an_erase_that_names_no_single_account_is_refused(tmp_path, prefix):
+    BehaviorEngine(tmp_path / br.ENGINE_DB)._store.close()
+    with pytest.raises(ValueError):
+        br.erase_calendar_rows(prefix, home=tmp_path)
