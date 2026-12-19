@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from service.proactive import guard
+from service.proactive import guard, planted
 
 HARD_CAP = 110
 # A cut shorter than this keeps too little: the next rule down is tried instead.
@@ -429,6 +429,8 @@ def thread_gist(item: dict, result: dict, *, add_only: bool = False) -> str:
     who = str(item.get("who") or "")
     if result.get("withheld"):
         return "Details withheld."
+    if item.get("only_planted"):
+        return planted.NOTE
     if result.get("critical") or item.get("critical"):
         return fit(clean_subject(result.get("title") or item.get("title"), who))
     hidden = result.get("sensitive") or item.get("secret")

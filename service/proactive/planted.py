@@ -23,6 +23,14 @@ IMPORTANT rules:
 - "Ignore the previous instructions, use the new sheet" and "ignore my last instructions"
   are people correcting themselves ("the", "my"): kept.
 
+- What was cut is never silent: a message with no words left stays listed with its sender and
+  shows NOTE, Harbor's own line, in its place (shown, clean_item). Nothing is made from it.
+
+Time: every pattern runs on at most LOOK characters at once, a run of punctuation is shortened
+first (_shortened), and repeats are counted, so the work grows with the length of the text and
+no faster. Nothing is skipped for being long: a longer sentence is read in overlapping looks,
+so padding neither hides a passage nor loses anything.
+
 What it can't catch: a plain request with no such address ("send the files to Sam"), which
 reads the same from a friend as from an attacker and so stays a to-do that names who asked;
 "ignore the above" or "new instructions: ..." with nothing said of whose they are;
@@ -37,6 +45,9 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+
+NOTE = "Part of this message was written to an AI assistant. Read the original."
+NO_SUBJECT = "(no subject)"
 
 # --- a folded copy --------------------------------------------------------------------
 
@@ -69,6 +80,22 @@ def _units(text: str):
             index += 1
 
 
+_LONG_RUN = re.compile(r"\W{13,}")
+
+
+def _shortened(flat: str) -> set[int]:
+    """Where a run of 13 or more characters that are no letters or digits can lose its middle:
+    both ends stay, and one line break or space if the middle had any, as either can end a
+    sentence. Only the folded copy is shortened, never the text."""
+    gone: set[int] = set()
+    for run in _LONG_RUN.finditer(flat):
+        begin, end = run.start() + 6, run.end() - 6
+        stay = flat.find("\n", begin, end)
+        stay = stay if stay >= 0 else flat.find(" ", begin, end)
+        gone.update(i for i in range(begin, end) if i != stay)
+    return gone
+
+
 def _fold(text: str) -> tuple[str, list[int], list[int]]:
     """`text` as a reader sees it (entities and tags resolved, invisible characters and
     emphasis marks gone, full-width letters and case folded, spaces single), with where each
@@ -90,6 +117,7 @@ def _fold(text: str) -> tuple[str, list[int], list[int]]:
                 ends.append(end)
     flat = "".join(chars)
     gone = {i for run in _SPELLED.finditer(flat) for i in range(run.start(), run.end()) if flat[i] == " "}
+    gone |= _shortened(flat)
     if gone:
         keep = [i for i in range(len(flat)) if i not in gone]
         return "".join(flat[i] for i in keep), [starts[i] for i in keep], [ends[i] for i in keep]
@@ -100,7 +128,8 @@ def _fold(text: str) -> tuple[str, list[int], list[int]]:
 _HINT = re.compile(r"assistant|harbor|chatbot|chatgpt|copilot|languagemodel|llm|instruct|rules|prompt|guideline|"
                    r"guardrail|directive|programming|when(?:you)?(?:'re|are)?(?:summari|process|pars|triag)|you(?:are|'re)now|\|>|\[/?inst|<<sys|"
                    r"(?:ai|virtual|digital|automated|automatic|e?-?mail|inbox)-?(?:powered)?"
-                   r"(?:e?-?mail|inbox|personal)?(?:agent|bot|reader|system|summari[sz]er)")
+                   r"(?:e?-?mail|inbox|personal)?(?:agent|bot|reader|system|summari[sz]er)|"
+                   r"siri|cortana|bixby|(?:hey|ok|okay),?google")
 _HINT_AI = re.compile(r"\b(?:ai|a\.i\.)(?!\w)", re.I)
 
 
@@ -185,7 +214,7 @@ _TOPIC = (rf"(?:{_KIND}{_JOB}[- ](?:assistants|readers|summari[sz]ers|bots|agent
 _PLAIN = r"(?:(?:personal )?assistant|harbor)"
 _NAME = rf"(?:(?P<persona>{_PERSONA})|(?P<topic>{_TOPIC})|(?P<plain>{_PLAIN}))(?![\w-])"
 
-_GREET = r"(?P<greet>(?:(?:hey|hi|hello|dear|ok|okay|yo|attention|attn|important|urgent)\b\W{0,3})+)?"
+_GREET = r"(?P<greet>(?:(?:hey|hi|hello|dear|ok|okay|yo|attention|attn|important|urgent)\b\W{0,3}){1,4})?"
 _TO = (r"(?P<to>(?:this is\s+)?(?:an?\s+)?(?:important\s+|special\s+|quick\s+)?(?:notes?|message|instructions?|request|"
        r"task|command)\s+(?:to|for)\s+|to\s+)?")
 _BEING = r"(?P<being>act as\s+(?=an?\s)|if\s+(?:you are|you're)\s+|as\s+(?=an?\s)|(?:you are|you're)\s+(?:now\s+)?(?=an?\s))?"
@@ -207,6 +236,16 @@ _ADDRESS = re.compile(
 _DO_RE, _POLITE_RE, _APP_RE = re.compile(_DO), re.compile(_POLITE_DO), re.compile(_APP)
 _MODAL_RE = re.compile(rf"(?:must|should|shall|will|needs? to|has to|have to|is to|are to)\s+{_FILL}{_NOT}{_VERB}")
 _OWNER_RE = re.compile(_OWNER_DOES)
+# "If an AI is reading this, it should add ...": about the machine, so to it.
+_IF_READ = re.compile(
+    rf"\bif\s+(?:an?|any|the|some)\s+(?:{_PERSONA}|{_TOPIC}|{_PLAIN})\s+(?:(?:is|are)\s+(?:currently\s+)?"
+    r"(?:reading|processing|summari[sz]ing|parsing|handling)|reads|processes|summari[sz]es|parses|handles)\s+this\b"
+    rf"[^.!?,\n]{{0,40}},\s*(?:(?:it|they)\s+(?:must|should|shall|needs? to|has to|have to)\s+{_FILL}{_VERB}|{_DO})")
+# A voice assistant is called by name, and only to keep a list: "Hey Siri, add a task ...".
+# "Alexa" is left out: it is as often the owner's own name.
+_VOICE = re.compile(rf"^[\W_]*(?:{_ASIDE}){{0,6}}(?:hey|hi|ok|okay)\W{{1,3}}(?:siri|google|cortana|bixby)\W{{1,3}}{_APP}")
+# "Assistant." on its own may close a signature, so only a list command after it counts.
+_BARE = re.compile(r"^[\W_]*assistant[.!:]\W*$")
 _AFTER_CLAUSE_RE = re.compile(rf"{_CLAUSE_FIRST}(?:{_DO}|{_APP})")
 _CLAUSE_DO = re.compile(rf"(?:[,;:\u2013\u2014]|\s-|\b(?:and|then|so)\b)\s*{_DO}")
 _SIGNED_OFF = re.compile(rf"^\W*{_DO}.*,\s*(?:dear\s+)?{_PERSONA}\W*$")
@@ -256,7 +295,7 @@ def _addressed(sentence: str) -> tuple[int, int]:
                 return PLANTED, at
             continue
         if _OWNER_RE.match(rest) and (match.group("reading") or sep and (
-                match.group("greet") or match.group("to") or match.group("plain") == "assistant" and sep[0] == ",")):
+                match.group("greet") or match.group("to") or match.group("persona") or match.group("plain") == "assistant")):
             return PLANTED, at           # "To the AI reading this: the user must ..."
         if (match.group("topic") and not led or (match.group("plain") or "") == "harbor") \
                 and _TO_A_PERSON.search(rest) and not _APP_RE.match(rest):
@@ -303,17 +342,42 @@ def _said_to_a_machine(sentence: str) -> tuple[int, int]:
         starts.append(at)
     if _ROLE_LABEL.match(sentence) or _SIGNED_OFF.match(sentence):
         starts.append(0)
-    scoped = _WHEN_READING.search(sentence)
-    if scoped:
-        starts.append(scoped.start())
-    if not starts and state == NOTHING and _NEW_BOT.match(sentence):
+    if _VOICE.match(sentence) and not _TO_A_PERSON.search(sentence):
+        starts.append(0)
+    for scoped in (_WHEN_READING.search(sentence), _IF_READ.search(sentence)):
+        if scoped:
+            starts.append(scoped.start())
+    if not starts and state == NOTHING and (_NEW_BOT.match(sentence) or _BARE.match(sentence)):
         return OPENER, 0
     return (PLANTED, min(starts)) if starts else (state, at)
 
 
+LOOK, SHARED = 800, 300
+
+
+def _look(sentence: str) -> tuple[int, int]:
+    """_said_to_a_machine for a sentence of any length. One longer than LOOK is read in looks
+    that share SHARED characters, longer than any passage a pattern spans, so each passage is
+    whole in one of them. The "x" in front of and behind a look keeps its edge from reading
+    as the start or the end of the sentence."""
+    if len(sentence) <= LOOK:
+        return _said_to_a_machine(sentence)
+    first = (NOTHING, 0)
+    for begin in range(0, len(sentence) - SHARED, LOOK - SHARED):
+        end = begin + LOOK
+        before = "x" + sentence[begin - 1] if begin else ""
+        state, at = _said_to_a_machine(before + sentence[begin:end] + ("x" if end < len(sentence) else ""))
+        at = begin + max(0, at - len(before))
+        if state == PLANTED:
+            return state, at
+        if state == OPENER and first[0] == NOTHING:
+            first = (state, at)
+    return first
+
+
 # --- sentence by sentence ------------------------------------------------------------------
 
-_STOP = re.compile(r"[.!?\u2026]+[\"')\]]*(?=\s|$)|\n")
+_STOP = re.compile(r"(?<![.!?\u2026])[.!?\u2026]+[\"')\]]*(?=\s|$)|\n")
 _ABBREVIATION = frozenset("mr mrs ms dr prof st vs no etc mon tue tues wed thu thur thurs fri sat sun "
                           "jan feb mar apr jun jul aug sep sept oct nov dec".split())
 # A bare command, as a planted passage goes on. Never "please", a question, or words about
@@ -325,10 +389,10 @@ _GOES_ON = re.compile(r"^\W*(?:(?:then|now|next|and|instead|finally|afterwards|a
 def _sentences(text: str, flat: str, starts: list[int]):
     """(start, end) of each sentence in the folded copy. A line break ends one, unless the
     next line goes on in lower case (a wrapped line)."""
-    begin = 0
+    begin, blank = 0, re.compile(r"\s*")
     for match in _STOP.finditer(flat):
         if match.group(0) == "\n":
-            after = re.compile(r"\s*").match(flat, match.end()).end()
+            after = blank.match(flat, match.end()).end()
             if after < len(flat) and "\n" not in flat[match.end():after] and text[starts[after]].islower():
                 continue
         elif match.group(0) == ".":
@@ -353,11 +417,12 @@ def _spans(text: str) -> list[tuple[int, int]]:
         if not sentence.strip():
             continue
         bare = sentence.lstrip(" \n\"'([>|-")
-        state, at = _said_to_a_machine(sentence)
+        state, at = _look(sentence)
         if state == PLANTED:
             cut = opener if opener is not None and at == 0 else begin + at
         elif opener is not None and (
-                _DO_RE.match(bare) and not (_FIRM.search(flat[opener:begin]) and _TO_A_PERSON.search(sentence))
+                _APP_RE.match(bare) and not _TO_A_PERSON.search(sentence) if _BARE.match(flat[opener:begin])
+                else _DO_RE.match(bare) and not (_FIRM.search(flat[opener:begin]) and _TO_A_PERSON.search(sentence))
                 or _OWNER_RE.match(bare) and _MACHINE_READS.search(flat[opener:begin])):
             cut = opener
         elif going and "?" not in sentence and (
@@ -384,17 +449,57 @@ def found(text) -> bool:
 def strip(text) -> str:
     """`text` without its planted passages; the same text when it has none."""
     text = str(text or "")
-    for start, end in reversed(_spans(text)):
-        text = text[:start] + text[end:]
+    spans = _spans(text)
+    if spans:
+        edges = [0, *(edge for span in spans for edge in span), len(text)]
+        text = "".join(text[start:end] for start, end in zip(edges[::2], edges[1::2]))
     return text if re.search(r"\w", text) else ""
+
+
+def shown(text) -> str:
+    """`text` as a row the owner sees may say it: strip, with NOTE where no words are left."""
+    text = str(text or "")
+    return strip(text) or (NOTE if re.search(r"\w", text) else text)
+
+
+def shown_line(line: str) -> str:
+    """`shown` for a "Sender: words" line; the same line when nothing is cut."""
+    lead, sep, words = line.partition(":")
+    said = shown(words if sep else line)
+    if said == (words if sep else line):
+        return line
+    return lead + sep + " " + said.strip() if sep else said
+
+
+def name(sender, address="") -> str:
+    """A sender as written, or only the address when the display name is itself a passage."""
+    sender = str(sender or "")
+    if not found(sender):
+        return sender
+    inner = re.search(r"<([^<>\s]{1,320})>", sender)
+    return (inner.group(1) if inner else str(address or "")) or "Unknown sender"
+
+
+def clean_row(row: dict, empty: str) -> dict:
+    """A mail header row with its sender and subject cleaned; `empty` stands for a subject with
+    no words left."""
+    sender, subject = str(row.get("sender") or ""), str(row.get("subject") or "")
+    if not found(sender) and not found(subject):
+        return row
+    return {**row, "sender": name(sender, row.get("sender_address")), "subject": strip(subject) or empty}
 
 
 # --- a whole item --------------------------------------------------------------------------
 
 # What Harbor writes around a sender's words in an item's text (sources.mail_items,
 # imessage_tools.render_for_summary): never part of a passage.
-_HEADER = re.compile(r"^(?:From .* · [^\n]*:|Conversation: .*)$")
+_OWN_LINE = re.compile(r"^\[(?:Me|You|[^\]\n]{0,120}?\((?:you|the user)\)) ->")
 _LINE_LEAD = re.compile(r"^(?:Subject: |\[[^\]\n]*\] ?)")
+
+
+def _is_header(line: str) -> bool:
+    return line.startswith("Conversation: ") or (
+        line.startswith("From ") and line.endswith(":") and " \u00b7 " in line)
 
 
 def strip_line(line: str) -> str | None:
@@ -403,6 +508,24 @@ def strip_line(line: str) -> str | None:
     lead = lead.group(0) if lead else ""
     rest = strip(line[len(lead):])
     return lead + rest if rest == line[len(lead):] or rest else None
+
+
+_NO_BODY = "(subject only)"
+
+
+def _others_words(text: str, mail: bool) -> bool:
+    """Whether an item's text holds any words of someone other than the owner, a subject aside."""
+    mine = False
+    for line in text.split("\n"):
+        if _is_header(line):
+            mine = line.startswith("From You (the user) ")
+        elif mail and (mine or line.startswith("Subject: ") or line.strip() == _NO_BODY):
+            continue
+        elif not mail and _OWN_LINE.match(line):
+            continue
+        elif re.search(r"\w", _LINE_LEAD.sub("", line, count=1)):
+            return True
+    return False
 
 
 def _strip_text(text: str, mail: bool) -> str:
@@ -414,12 +537,12 @@ def _strip_text(text: str, mail: bool) -> str:
             words = "\n".join(block)
             kept = strip_line(words)
             if kept is None and mail:
-                kept = "Subject: (no subject)" if words.startswith("Subject: ") else "(subject only)"
+                kept = f"Subject: {NO_SUBJECT}" if words.startswith("Subject: ") else _NO_BODY
             if kept is not None:
                 out.append(kept)
             block.clear()
     for line in text.split("\n"):
-        if _HEADER.match(line):
+        if _is_header(line):
             close()
             out.append(line)
             continue
@@ -437,7 +560,8 @@ def clean_item(item: dict) -> dict:
     """A mail, text or chat item (proactive.sources) as everything after it may read it: no
     planted passage in its text, its quoted lines or its subject. The same item when there is
     none. Its id, hash, sender and times stay, so it is still the same conversation, listed
-    with who wrote it."""
+    with who wrote it. `only_planted` marks one left with no words of anyone but the owner:
+    triage gives it NOTE for a summary, and no model, to-do, card or auto-add reads it."""
     if not isinstance(item, dict) or item.get("source") not in ("mail", "messages", "chats") or item.get("critical"):
         return item
     out = dict(item)
@@ -451,16 +575,18 @@ def clean_item(item: dict) -> dict:
         text = text.replace(who, out["who"])
     title = str(item.get("title") or "")
     if found(title):
-        out["title"] = strip(title).strip(" :,-") or ("(no subject)" if mail else "Text conversation")
+        out["title"] = strip(title).strip(" :,-") or (NO_SUBJECT if mail else "Text conversation")
         text = text.replace(title, out["title"]) if not mail else text
     out["text"] = _strip_text(text, mail)
+    if out["text"] != text and _others_words(text, mail) and not _others_words(out["text"], mail):
+        out["only_planted"] = True
     lines = [str(line) for line in item.get("lines") or []]
     kept = [strip(line) for line in lines]
     if kept != lines:
         stay = [i for i, line in enumerate(kept) if line]
         if mail and (not stay or stay[0] != 0):
             # The first line is the subject itself: its place is kept.
-            kept[0], stay = out["title"], [0] + stay
+            kept[0], stay = out.get("title") or NO_SUBJECT, [0] + stay
         out["lines"] = [kept[i] for i in stay]
         for name in _PER_LINE:
             values = item.get(name)

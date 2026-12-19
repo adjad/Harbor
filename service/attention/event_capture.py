@@ -337,7 +337,7 @@ def mail_items(rows: list[dict]) -> tuple[list[Item], set[str]]:
             # address, never a name dressed up as an address.
             address = real_address(raw_sender, raw_address)
             odd = is_odd(raw_sender, raw_address)
-            sender = shown(raw_sender, raw_address)
+            sender = planted.name(shown(raw_sender, raw_address), address)
             if not address:
                 continue        # no address to trust: never offered from this adapter
             domain = address.rpartition('@')[2]

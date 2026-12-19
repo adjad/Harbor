@@ -400,6 +400,7 @@ def _speaker(message: dict) -> str:
     if message.get("mine"):
         return "You (the user)"
     name, address = parseaddr(str(message.get("sender") or ""))
+    name = planted.name(name, address)
     return guard.clean(name or (address.partition("@")[0] if address else message.get("sender")), 60) or "Them"
 
 
