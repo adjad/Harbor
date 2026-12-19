@@ -10,6 +10,7 @@ All notable changes to Harbor are documented here.
 - **Harbor's action log and problem reports say where each approval was answered:** the notch, the chat window, Linux or the phone, or that it timed out, and how long the card waited.
 
 ### Fixed
+- **Store ads no longer get a drafted reply.** Harbor doesn't draft a reply to mail with an unsubscribe option or from a store's own mailing address, unless you know the sender or have written in the conversation. The Brief also leaves out mail your mail app filed under Promotions, unless a school or government office sent it, you flagged it, or its subject or opening points to something like a bill, deadline, application, order or appointment. Other mail with an unsubscribe option stays.
 - **Lines in emails and texts written to an AI assistant are ignored.** They no longer become to-dos, reminders or calendar events, or shape summaries and reply drafts. A person's own request still becomes a to-do with their name on it, and a message with nothing else in it stays listed with a note to read the original. Harbor can't recognize every such line.
 - **A Calendar event that moves keeps its place in Harbor,** with fresh alerts for the new time, and shows again in the Brief if you had checked it off.
 - **A date from a text or email is no longer added twice** after your Mac changes time zone.

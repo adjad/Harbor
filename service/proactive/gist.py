@@ -61,6 +61,7 @@ _BOILERPLATE = re.compile(
     r"\bmanage (?:your )?(?:email |notification )?(?:preferences|settings|subscriptions?)\b|"
     r"\bto stop receiving\b|\bprivacy policy\b|\bclick here\b|\bsent from my (?:iphone|ipad|android|phone)\b|"
     r"\bif you (?:no longer|did not|didn't) (?:wish|want|request|sign)\b|\ball rights reserved\b|"
+    + guard.PICTURES_FOOTER + r"|"
     r"^\s*(?:\[forwarded\]|-{2,}\s*forwarded)", re.I)
 _GREETING_ONLY = re.compile(
     r"^(?:hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening)|hiya|howdy)\b[^.!?]{0,40}[,!.:]?$", re.I)
