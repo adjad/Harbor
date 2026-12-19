@@ -139,13 +139,19 @@ def brief_block(now: float, *, start: float | None = None, end: float | None = N
         return ""
 
 
+def _waits_on_user(thread: dict) -> bool:
+    """Someone is waiting on the user: a thread Harbor may draft a reply to, or one it may not
+    (an unsubscribe option, a company's own address) that asks them something all the same."""
+    return bool(thread.get("needs_reply") or (thread.get("asks_you") and not thread.get("replied")))
+
+
 def brief_pointer(snap: dict, *, now: float, day: str) -> str:
     """One line for a schedule answer: what the Brief holds outside its dates."""
     today = datetime.fromtimestamp(now).date()
     overdue = sum(1 for t in snap.get("todos") or [] if not t.get("done") and t.get("source") != "calendar"
                   and isinstance(t.get("due_ts"), (int, float)) and t["due_ts"] < now
                   and datetime.fromtimestamp(t["due_ts"]).date() < today)
-    waiting = sum(1 for t in snap.get("threads") or [] if t.get("needs_reply"))
+    waiting = sum(1 for t in snap.get("threads") or [] if _waits_on_user(t))
     parts = [f"{n} {what}{'' if n == 1 else plural}" for n, what, plural in
              ((overdue, "overdue item", "s"), (waiting, "person waiting on a reply", "")) if n]
     if not parts:
@@ -345,7 +351,7 @@ def render_day_plan(snap: dict, *, now: float, tz: str, day: str | date = "today
     later = [t for t in todos if t not in timed and t not in overdue and t.get("source") not in ("calendar", "day")
              and not (tomorrow and t.get("due_ts") is not None and t["due_ts"] >= now - 3600
                       and today <= datetime.fromtimestamp(t["due_ts"], zone).date() < target)]
-    waiting = [t for t in snap.get("threads") or [] if t.get("needs_reply")]
+    waiting = [t for t in snap.get("threads") or [] if _waits_on_user(t)]
 
     def card_fits(card):
         # A suggested time block belongs to the day its slot is on.
@@ -411,7 +417,7 @@ def render_range_plan(snap: dict, *, now: float, tz: str, start: float, end: flo
     *dated, overdue, waiting, cards, undated = _once_each(
         [*(sorted(days[day], key=lambda t: (not _timed(t), t["due_ts"])) for day in order),
          _overdue(todos, now, zone, today),
-         [t for t in snap.get("threads") or [] if t.get("needs_reply")],
+         [t for t in snap.get("threads") or [] if _waits_on_user(t)],
          cards,
          [t for t in todos if t.get("due_ts") is None and t.get("source") != "calendar"]], zone)
 

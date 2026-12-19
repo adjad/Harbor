@@ -13,7 +13,8 @@ import pytest
 
 from service.proactive import cycle, gist, guard, judge, mail_known, prepare, sources, stable, triage
 from service.proactive.store import ProactiveStore
-from service.tools import email_tools as E
+from service import model_only
+from service.tools import email_tools as E, proactive_tools
 
 ME = "me@home.example"
 NOW = time.time()
@@ -349,3 +350,18 @@ def test_the_whole_brief_loses_only_the_reply(tmp_path, name, address, marked, a
     assert all(c["action"]["method"] != "email_reply" for c in now_["cards"])
     assert not any(t["title"].startswith("Reply to") for t in now_["todos"])
     assert not any(t.get("needs_reply") or t["attention"] == "reply" for t in now_["threads"])
+
+
+@pytest.mark.parametrize("name, address, marked", SOFT)
+def test_ask_names_it_when_asked_which_emails_need_a_reply(tmp_path, name, address, marked):
+    ask = "Can you send me the notes?"
+    [item] = items([soft(name, address, marked, "Hello", ask)])
+    shown = brief(tmp_path, item, ask, judged=True)
+    day = proactive_tools.render_day_plan(shown, now=NOW, tz="UTC")
+    week = proactive_tools.render_range_plan(shown, now=NOW, tz="UTC", start=NOW, end=NOW + 7 * 86400, label="this week")
+    for plan in (day, week):
+        waiting = plan.split(model_only._PLAN_WAITING_HEAD)[1].splitlines()[1]
+        assert waiting.startswith(f"- {name} (")
+    assert "1 person waiting on a reply" in proactive_tools.brief_pointer(shown, now=NOW, day="today")
+    answered = {**shown, "todos": [], "cards": [], "threads": [{**t, "replied": True} for t in shown["threads"]]}
+    assert model_only._PLAN_WAITING_HEAD not in proactive_tools.render_day_plan(answered, now=NOW, tz="UTC")
