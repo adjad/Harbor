@@ -727,6 +727,10 @@ def test_a_bare_media_word_as_a_new_message_is_instant(endpoint, word):
 
 def test_app_control_instant_commands_refuse_a_phone_turn(endpoint, monkeypatch):
     from service.screen import settings as app_control
+    # Recorded before save() moves it, so teardown puts back the real "off" reason
+    # (recorded after, monkeypatch restored "" and use_app stayed offered for every
+    # later test in the same run: tests/test_toolbench.py's off case).
+    monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", REGISTRY["use_app"].unavailable_reason)
     app_control.save(enabled=True)
     try:
         monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", "")
@@ -777,6 +781,8 @@ def test_app_control_runs_use_app_with_the_whole_task(endpoint, monkeypatch):
     endpoint.request("click Export")
     assert endpoint.model_turns == ["click Export"] and not endpoint.ran
     endpoint.model_turns.clear()
+    # Recorded before save() moves it (see the phone-turn test above).
+    monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", REGISTRY["use_app"].unavailable_reason)
     app_control.save(enabled=True)
     try:
         # The tool is Mac-only; this test is about the routing, on any host.

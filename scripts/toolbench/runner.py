@@ -1244,6 +1244,7 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
                                              literal_envelope=literal_envelope,
                                              pending_effects=bool(pending_effects),
                                              unresolved=unresolved_block),
+        app_turn_before=M._digest_names(last_tools, "use_app"),
         private_shell_history=private_shell_history,
         fresh_personal_scope=fresh_scope,
         claim_effect=claim_model_action,
