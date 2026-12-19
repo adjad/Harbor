@@ -244,13 +244,13 @@ struct OnboardingAskMock: View {
                 .font(.harbor(size: 11, weight: .medium)).foregroundStyle(Theme.textMuted)
             // Ask's box, as it waits for the next question.
             HStack(spacing: 8) {
-                Text("Ask anything…").font(.harbor(.reading)).foregroundStyle(Theme.textMuted)
-                Spacer(minLength: 4)
                 Image(systemName: "mic").font(.harbor(size: 12, weight: .medium)).foregroundStyle(Theme.textMuted)
+                Text("Ask anything…").font(.harbor(.reading)).foregroundStyle(Theme.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.chipFill))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.chipStroke, lineWidth: 1))
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.chipFill))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.chipStroke, lineWidth: 1))
             .padding(.top, 2)
         }
     }
