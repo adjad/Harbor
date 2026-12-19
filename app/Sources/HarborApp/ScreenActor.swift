@@ -3,43 +3,6 @@ import ApplicationServices
 import Carbon
 import Foundation
 
-/// One `screen_act` request, as the backend sent it (contract.py Action.to_wire
-/// plus `observe` and `max_nodes`).
-struct ScreenActRequest: Sendable {
-    var kind: String
-    var id: Int?
-    var fp: String
-    var text: String
-    var combo: String
-    var path: [String]
-    var direction: String
-    var amount: Int
-    var app: String
-    var observe: Bool
-    var maxNodes: Int?
-
-    init(_ payload: [String: Any]) {
-        kind = payload["kind"] as? String ?? ""
-        id = ScreenActRequest.int(payload["id"])
-        fp = payload["fp"] as? String ?? ""
-        text = payload["text"] as? String ?? ""
-        combo = payload["combo"] as? String ?? ""
-        path = (payload["path"] as? [Any] ?? []).compactMap { $0 as? String }
-        direction = (payload["direction"] as? String ?? "").lowercased()
-        amount = ScreenActRequest.int(payload["amount"]) ?? 1
-        app = payload["app"] as? String ?? ""
-        observe = payload["observe"] as? Bool ?? false
-        maxNodes = ScreenActRequest.int(payload["max_nodes"])
-    }
-
-    static func int(_ value: Any?) -> Int? {
-        if value is Bool { return nil }
-        if let i = value as? Int { return i }
-        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
-        return nil
-    }
-}
-
 // App control's actions (docs/plans/2026-12-18-app-control.md). Runs on
 // ScreenBridge's serial queue. Every action checks, in order: Accessibility,
 // that the person isn't using the Mac, the never list, and that the element is

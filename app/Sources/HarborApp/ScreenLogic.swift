@@ -862,3 +862,44 @@ enum ScreenLogic {
         }
     }
 }
+
+/// One `screen_act` request, as the backend sent it (contract.py Action.to_wire
+/// plus `observe` and `max_nodes`).
+struct ScreenActRequest: Sendable {
+    var kind: String
+    var id: Int?
+    var fp: String
+    var text: String
+    var combo: String
+    var path: [String]
+    var direction: String
+    var amount: Int
+    var app: String
+    var observe: Bool
+    var maxNodes: Int?
+
+    init(_ payload: [String: Any]) {
+        kind = payload["kind"] as? String ?? ""
+        id = ScreenActRequest.int(payload["id"])
+        fp = payload["fp"] as? String ?? ""
+        text = payload["text"] as? String ?? ""
+        combo = payload["combo"] as? String ?? ""
+        path = (payload["path"] as? [Any] ?? []).compactMap { $0 as? String }
+        direction = (payload["direction"] as? String ?? "").lowercased()
+        amount = ScreenActRequest.int(payload["amount"]) ?? 1
+        app = payload["app"] as? String ?? ""
+        observe = payload["observe"] as? Bool ?? false
+        maxNodes = ScreenActRequest.int(payload["max_nodes"])
+    }
+
+    /// A whole number from a JSON payload. JSONSerialization hands numbers back as
+    /// NSNumber, and Swift's `is Bool` is true for the numbers 0 and 1, so the
+    /// real boolean is told apart by its CoreFoundation type instead.
+    static func int(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        if let i = value as? Int { return i }
+        let d = n.doubleValue
+        guard d == d.rounded(), abs(d) < 9e15 else { return nil }
+        return Int(d)
+    }
+}

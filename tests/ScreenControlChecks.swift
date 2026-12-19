@@ -453,6 +453,31 @@ struct ScreenControlChecks {
         check(L.wheelDeltas(direction: "sideways", amount: 1, size: .zero) == nil, "bad direction")
         check(L.pageAction("up") == "AXScrollUpByPage", "page actions")
 
-        print("ScreenControlChecks: \(count) checks passed")
+        // Wire numbers go through JSONSerialization, as the real payload does: a
+        // JSON 0 or 1 must stay a number, a JSON true or false must not become one.
+        func json(_ text: String) -> [String: Any] {
+            let data = Data(text.utf8)
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        for (text, want) in [("0", 0), ("1", 1), ("2", 2), ("21", 21)] {
+            check(ScreenActRequest.int(json("{\"v\": \(text)}")["v"]) == want, "JSON \(text) is an element number")
+        }
+        check(ScreenActRequest.int(json("{\"v\": true}")["v"]) == nil, "JSON true is not a number")
+        check(ScreenActRequest.int(json("{\"v\": false}")["v"]) == nil, "JSON false is not a number")
+        check(ScreenActRequest.int(json("{\"v\": 2.0}")["v"]) == 2, "an integral double is a number")
+        check(ScreenActRequest.int(json("{\"v\": 2.5}")["v"]) == nil, "a fractional number is not a whole number")
+        check(ScreenActRequest.int(json("{\"v\": \"3\"}")["v"]) == nil, "a string is not a number")
+        check(ScreenActRequest.int(json("{\"v\": null}")["v"]) == nil, "null is not a number")
+        check(ScreenActRequest.int(json("{\"v\": [1]}")["v"]) == nil, "an array is not a number")
+        check(ScreenActRequest.int(nil) == nil, "missing is not a number")
+        let act = ScreenActRequest(json("{\"kind\": \"set\", \"id\": 1, \"fp\": \"ab\", \"text\": \"hi\", \"amount\": 1, \"max_nodes\": 1, \"observe\": true}"))
+        check(act.id == 1, "a screen_act payload with id 1 keeps id 1")
+        check(act.amount == 1 && act.maxNodes == 1, "amount 1 and max_nodes 1 parse")
+        check(act.observe && act.kind == "set" && act.text == "hi", "the rest of the payload parses")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": 0}")).id == 0, "id 0 parses")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": true}")).id == nil, "id true is no element")
+        check(ScreenActRequest(json("{\"kind\": \"scroll\", \"amount\": false}")).amount == 1, "amount false falls back to 1")
+
+        print("ScreenControlChecks:\(count) checks passed")
     }
 }
