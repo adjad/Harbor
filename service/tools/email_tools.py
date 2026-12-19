@@ -2568,6 +2568,43 @@ def folder_rows(*, since_ts: float | None = None) -> list[dict]:
     return sorted(rows, key=lambda r: r["ts"], reverse=True)
 
 
+# How far apart Mail and Google may put one message's arrival.
+_MARK_SLACK_S = 300
+
+
+def mark_unsubscribe(rows: list[dict]) -> list[dict]:
+    """`rows`, with `unsubscribe` set on each message that its mail app recorded as having an
+    unsubscribe option, and `promotions` when it also filed it there: the "B2 epoch address
+    kind" lines that follow the folder rows
+    (MailDBReader.readUnsubscribeMarks, gmail_source._sync_folders). Matched by sender address
+    and arrival time, because the copies of one message carry different ids. A mark never
+    expires with the folder rows: what a message carries does not change."""
+    marks: dict[str, list[tuple[float, bool]]] = {}
+    for text in [_swift_folders, *(str(item.get("folders") or "") for item in list(_external_accounts.values()))]:
+        for line in text.split("\n"):
+            if not line.startswith("B2\x01"):
+                continue
+            parts = line.rstrip("\r").split("\x01")
+            try:
+                marks.setdefault(_normalized_address(parts[2]), []).append(
+                    (float(parts[1]), parts[3:4] == ["P"]))
+            except (IndexError, ValueError):
+                continue
+    marks.pop("", None)
+    if not marks:
+        return rows
+    for row in rows:
+        address = _normalized_address(str(row.get("sender_address") or row.get("sender") or ""))
+        stamp = row.get("ts")
+        found = [promotion for at, promotion in marks.get(address, ())
+                 if isinstance(stamp, (int, float)) and abs(stamp - at) <= _MARK_SLACK_S]
+        if found:
+            row["unsubscribe"] = True
+            if all(found):
+                row["promotions"] = True
+    return rows
+
+
 def folder_cuts() -> list[tuple[str, str, int]]:
     """(account label, account id, count) for each account whose unread mail outside
     the Inbox was more than its source reads: how many it left out."""

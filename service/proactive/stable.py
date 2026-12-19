@@ -18,6 +18,8 @@ Two problems this module answers, both code only (no model, no source read):
 """
 from __future__ import annotations
 
+from service.proactive import guard
+
 # A card whose source dropped out of one read (a mail fetch that failed, a
 # sync in progress) is kept this long before it is given up on.
 MISSING_GRACE_S = 2 * 3600
@@ -169,6 +171,8 @@ def carry(previous: list[dict], fresh: list[dict], *, items: dict[str, dict], wi
         ask = card_ask(old)
         if ask is not None and ask_key(item) != ask:
             continue                     # someone wrote again: a new ask, a new card
+        if item is not None and method in _REPLY_METHODS and guard.no_reply_expected(item):
+            continue                     # found to be mass mail since: nobody to answer
         if item.get("replied") and method in _REPLY_METHODS + ("read",) and item.get("source") in ("mail", "messages"):
             continue                     # answered elsewhere
         new = fresh_by_ref.get(ref)

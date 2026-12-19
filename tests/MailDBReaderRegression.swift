@@ -453,7 +453,30 @@ enum MailDBReaderRegression {
             precondition(capped.filter { $0[0] == "H2" && $0[4] == "acct-a" }.count == 60
                          && capped.contains { $0.count == 4 && $0[0] == "F2" && $0[2] == "acct-a" && $0[3] == "6" },
                          "At most 60 per account, and the cut is reported")
+            precondition(folders.readUnsubscribeMarks() == "", "An index without the column has no marks")
+            fsql("ALTER TABLE messages ADD COLUMN unsubscribe_type INTEGER")
+            fsql("INSERT INTO addresses VALUES ('store@email.store.example', 'Store')")
+            fsql("INSERT INTO messages VALUES (\(now - 40), 1, 2, 2, 1, 7), (\(now - 45), 1, 2, 2, 1, 0), " +
+                 "(\(now - 50), 1, 2, NULL, 1, 7), (\(now - 40 * 86400), 1, 2, 2, 1, 7)")
+            let marks = folders.readUnsubscribeMarks()!
+            precondition(marks == "B2\u{01}\(Int64(now - 40))\u{01}store@email.store.example\u{01}\n",
+                         "Only recent mail Mail marked with an unsubscribe option, as time and address alone")
+            fsql("ALTER TABLE messages ADD COLUMN global_message_id INTEGER")
+            fsql("CREATE TABLE message_global_data (model_category INTEGER)")
+            fsql("INSERT INTO message_global_data VALUES (3), (1)")
+            fsql("UPDATE messages SET global_message_id = 1 WHERE unsubscribe_type = 7")
+            precondition(folders.readUnsubscribeMarks()! == marks.replacingOccurrences(of: "\u{01}\n", with: "\u{01}P\n"),
+                         "A message Mail filed under Promotions says so")
+            fsql("ALTER TABLE messages ADD COLUMN flagged INTEGER")
+            fsql("UPDATE messages SET flagged = 1 WHERE unsubscribe_type = 7")
+            precondition(folders.readUnsubscribeMarks()! == marks, "Mail the person flagged is no promotion")
+            fsql("UPDATE messages SET flagged = 0, global_message_id = 2 WHERE unsubscribe_type = 7")
+            precondition(folders.readUnsubscribeMarks()! == marks, "A receipt is no promotion")
+            precondition(folders.readFolderHeadersAndMarks() == folders.readFolderHeaders()! + marks,
+                         "The marks follow the folder rows")
             fsql("BEGIN EXCLUSIVE")
+            precondition(folders.readUnsubscribeMarks() == nil, "A locked read gives no marks")
+            precondition(folders.readFolderHeadersAndMarks() == nil, "Nothing is posted from a locked index")
             precondition(folders.readFolderHeaders() == nil, "A locked read is a failure, never an empty read")
             fsql("ROLLBACK")
         }

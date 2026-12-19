@@ -507,7 +507,7 @@ def mail_rows(now: float, linked: set[str] | None = None, window: float = MAIL_W
     except Exception:  # noqa: BLE001 — Junk is an addition: everything else stands
         pass
     rows = [r for r in rows if _finite(r.get("ts")) and now - window <= r["ts"] <= now + 300]
-    return dedupe_copies(rows, linked)
+    return dedupe_copies(mail.mark_unsubscribe(rows), linked)
 
 
 def known_junk_sender(row: dict, *, sent, contacts, mine) -> bool:
@@ -572,6 +572,14 @@ _SIGN_FAMILY = {"sender_local": "sender", "sender_domain": "sender", "sender_nam
 # alone is one sign of content and nothing else).
 _BODY_PROMO = re.compile(r"\b(?:\d+% off|save \d+%?|shop now|new arrivals|limited time|coupon|promo code|"
                          r"job alerts?|jobs? (?:for you|near you|matching)|new jobs?)\b", re.I)
+# Words in a subject that can mean something the user owes, waits for or could lose. Mail
+# carrying one is never hidden for being filed under Promotions.
+_MATTERS = re.compile(
+    r"\b(?:bill|invoice|statement|payment|paid|past due|due|overdue|balance|refund|renew\w*|expir\w*|cancel\w*|"
+    r"lease|rent|appointment|reservation|booking|itinerary|flight|tax(?:es)?|tuition|financial aid|fafsa|scholarships?|"
+    r"grants?|enrol\w*|registration|deadlines?|applications?|admissions?|interview|offer letter|order(?:ed|s)?|"
+    r"shipped|shipment|deliver(?:y|ed)|insurance|policy|claim|security|password|verif\w*|sign[- ]in|account|"
+    r"exam|class(?:es)?|jury|court|prescription|results?|recall)\b", re.I)
 # A mailing list's own subject tag: lowercase, no spaces ("[psychugrads]", "[cs-101]").
 # A person's tag ("[URGENT]", "[Draft]") is not one.
 _LIST_TAG = re.compile(r"^\s*(?:(?i:re|fwd?)\s*:\s*)*\[(?=[^\]]*[a-z])[a-z0-9._-]{3,40}\]")
@@ -581,6 +589,12 @@ def bulk_signals(row: dict) -> set[str]:
     """The independent signs that a row is mass mail, each counted once however
     many rules find it:
     "list_header" a List-Unsubscribe or List-Id header on the row;
+    "unsubscribe" the mail app recorded an unsubscribe option (email_tools.mark_unsubscribe).
+                  Receipts, class lists and application updates carry one too, so it stops a
+                  reply and never hides mail: is_bulk does not count it;
+    "promotions"  the mail app also filed it under Promotions, no school or agency sent it, and its
+                  subject names nothing the user could owe or lose (_MATTERS);
+    "sender_brand" a company writing as itself from its mailing host (guard.brand_mailbox);
     "no_reply"    a no-reply mailbox (guard.no_reply_mailbox);
     "list_mailbox" a machine's or a list's own mailbox (guard.list_mailbox: notifications@, alerts@);
     "list_platform" a platform that sends only lists (guard.list_platform);
@@ -596,7 +610,8 @@ def bulk_signals(row: dict) -> set[str]:
     from service.assistant.daily_workspace import (_DIGEST_SUBJECT, _PROMO_SENDER, _PROMO_SUBJECT, _QUOTED_HISTORY,
                                                    _SUBSCRIBED_SUBJECT, _WITHHELD_AUTH_SUBJECT, display_name)
     from service.assistant.mail_gists import _list_footer
-    from service.proactive.guard import list_mailbox, list_platform, no_reply_mailbox, sender_signs
+    from service.proactive.guard import (PICTURES_FOOTER, brand_mailbox, list_mailbox, list_platform,
+                                         no_reply_mailbox, sender_signs)
     from service.tools.email_tools import (_BROADCAST_LOCAL, _ESP_MESSAGE_ID, _MARKETING_SUBJECT, _NEWSLETTER_RE,
                                            digest_category, is_broadcast, is_machine_sender)
     from service.tools.imessage_tools import redact_summary_codes
@@ -606,6 +621,13 @@ def bulk_signals(row: dict) -> set[str]:
     signs = set()
     if any(str(row.get(key) or "").strip() for key in ("list_unsubscribe", "list_id")):
         signs.add("list_header")
+    if row.get("unsubscribe"):
+        signs.add("unsubscribe")
+        if row.get("promotions") and not _school_sender(row) and not address.endswith((".edu", ".gov")) \
+                and not _MATTERS.search(subject):
+            signs.add("promotions")
+    if brand_mailbox(name, address):
+        signs.add("sender_brand")
     if no_reply_mailbox(address):
         signs.add("no_reply")
     if list_platform(address):
@@ -642,7 +664,7 @@ def bulk_signals(row: dict) -> set[str]:
     # quotes a newsletter ("Count me in!" above its "Unsubscribe") is not bulk.
     own = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0]
     if re.search(r"\bunsubscribe\b|manage (?:your )?(?:email )?preferences|"
-                 r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this", own, re.I) \
+                 r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this|" + PICTURES_FOOTER, own, re.I) \
             or _list_footer(row):
         signs.add("footer")
     # A [tag] subject is no mark of a list by itself (_LIST_TAG): people write
@@ -656,12 +678,15 @@ def bulk_signals(row: dict) -> set[str]:
 
 
 def is_bulk(signs: set[str]) -> bool:
-    """Dropped as mass mail: a decisive sign, or signs of two independent kinds
+    """Dropped as mass mail: a decisive sign, the mail app's own Promotions filing (which,
+    unlike a decisive sign, leaves the user's own threads and people they know alone), or
+    signs of two independent kinds
     (_SIGN_FAMILY: who sent it, what it says, whom it went to, a marketing
     service's Message-ID). One kind alone (a role mailbox at a brand's domain, a
     blind copy, a pasted footer) is not enough: a false positive costs a glance,
     a dropped person costs trust."""
-    return bool(signs & DECISIVE_BULK) or len({_SIGN_FAMILY.get(s, s) for s in signs}) >= 2
+    return bool(signs & DECISIVE_BULK) or "promotions" in signs \
+        or len({_SIGN_FAMILY.get(s, s) for s in signs - {"unsubscribe"}}) >= 2
 
 
 def bulk_mail(row: dict) -> bool:
@@ -1246,6 +1271,10 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         # Any row of the thread, the ones posing as the user included; a row with no
         # real address at all is as untrustworthy as one dressed up.
         odd = any(odd_sender(m) or not _address(m) for m in messages)
+        shown_signs = sorted(signs_of[id(people[-1])]) if people else []
+        if "unsubscribe" in shown_signs and known(people[-1]):
+            # Someone the user knows, writing through a list or a mailing tool, can be answered.
+            shown_signs = [sign for sign in shown_signs if sign not in ("unsubscribe", "promotions")]
         if reason == "doc_comment":
             who = _DOC_APP.sub("", who).strip() or who
         subject = shown_title(raw_subject, who, school=reason == "school" or school_mail(last_in)) or NO_SUBJECT
@@ -1360,8 +1389,7 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
                           **({"recall": reason} if reason else {}),
                           # The one sign of mass mail the newest person's message carries (a
                           # role mailbox, a brand's domain, a blind copy): kept, ranked lower.
-                          **({"bulk_signs": sorted(signs_of[id(people[-1])])}
-                             if people and signs_of[id(people[-1])] else {}),
+                          **({"bulk_signs": shown_signs} if shown_signs else {}),
                           hash=_digest(text, replied)))
         made = items[-1]
         if made["person"] and reason != "doc_comment":

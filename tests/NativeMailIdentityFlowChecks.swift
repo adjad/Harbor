@@ -67,7 +67,7 @@ final class FakeDB {
     init(_ which: String) { self.which = which }
     func readHeadersAndHistory() -> (String, String)? { which == "closed_failed_index" ? nil : ("", "") }
     // No personal folders in these flows: the folder read is an addition and may be absent.
-    func readFolderHeaders(accounts: Set<String>? = nil) -> String? { nil }
+    func readFolderHeadersAndMarks(accounts: Set<String>? = nil) -> String? { nil }
     func readJunkHeaders(accounts: Set<String>? = nil) -> String? { nil }
     func closedReadFailure() -> (kind: String, reason: String) { ("full_disk_access", "synthetic closed-read reason") }
 }
