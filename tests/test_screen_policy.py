@@ -161,7 +161,7 @@ def test_excluded_from_remote_models_and_never_a_cloud_tool():
     # A turn whose model is not this Mac's own engine is never offered it.
     source = inspect.getsource(loop.run_agent)
     at = source.index("def _admit(")
-    assert 'if not _meeting_local_client(client):' in source[at:at + 1500]
+    assert 'if not _meeting_local_client(client) or not _screen_on_this_mac():' in source[at:at + 1500]
     assert '!= "use_app"' in source[at:at + 1500]
 
 

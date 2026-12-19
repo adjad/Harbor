@@ -50,7 +50,8 @@ one time, then forgotten).
 
 Built-in behaviour without an effect: `set` writes the text into the node's value;
 pressing a node with `checked` on/off flips it; an id that does not exist answers
-"stale"; a menu path or app not in "menus"/"apps" (when given) answers "not_found".
+"stale"; a menu path or app not in "menus"/"apps" (when given) answers "not_found"; a one-title
+path (["Format"]) is found when a listed path starts with that title.
 """
 from __future__ import annotations
 
@@ -227,7 +228,11 @@ class FakeDriver:
         if action.id is not None and self._raw(action.id) is None:
             return self._result(False, observe, max_nodes, ERR_STALE, "no such element")
         if action.kind == "menu" and "menus" in self.world \
-                and " > ".join(action.path) not in self.world["menus"]:
+                and " > ".join(action.path) not in self.world["menus"] \
+                and not (len(action.path) == 1
+                         and any(m.split(" > ")[0] == action.path[0] for m in self.world["menus"])):
+            # A one-title path opens that menu-bar menu, as the app does when the
+            # title is on the bar.
             return self._result(False, observe, max_nodes, ERR_NOT_FOUND, "no such menu item")
         if action.kind == "open" and "apps" in self.world and action.app not in self.world["apps"]:
             return self._result(False, observe, max_nodes, ERR_NOT_FOUND, "no such app")

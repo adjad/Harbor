@@ -8,7 +8,9 @@ Shapes:
 
 - menu:   "[open|choose|pick|select|click|go to] A > B" (also ▸ → ->),
           "A menu, B", "in/from the A menu choose B", "choose B from/in the A menu",
-          "open A, B" when A is a standard menu title (MENU_TITLES) or the app's name.
+          "open A, B" when A is a standard menu title (MENU_TITLES) or the app's name;
+          "open/show/go to/pull down/click the A menu" alone: the one-title path (A,),
+          which opens that menu-bar menu, for the same A only.
 - keys:   "press/hit/tap/push [the] COMBO [key]" when COMBO has a modifier or is a
           named key (return, escape, tab, …). A bare named key that is also the
           exact label of a pressable element ("press Delete" with a Delete button)
@@ -198,7 +200,29 @@ def _menu_shape(req: str, snap: Snapshot):
     m = re.match(r"^(?:open|choose|pick|go to)\s+(\w+),\s*(?:then\s+)?(.+)$", req, re.I)
     if m and (m.group(1).lower() in MENU_TITLES or m.group(1).lower() == snap.app_name.lower()):
         return [Action("menu", path=(_menu_item(m.group(1)), _menu_item(m.group(2))))]
+    title = _bar_title(req, snap)
+    if title:
+        return [Action("menu", path=(title,))]
     return None
+
+
+_BAR_MENU = re.compile(r"^(?:open|show|pull\s+down|go\s+to|click(?:\s+on)?)\s+(?:the\s+)?(.+?)\s+menu$", re.I)
+
+
+def _bar_title(req: str, snap: Snapshot) -> str:
+    """'open the Format menu', 'go to the View menu', 'show the TextEdit menu': the
+    menu-bar title alone, opened and left open. The window reading does not carry the
+    menu bar's titles, so only a standard title (MENU_TITLES) or the app's own name
+    counts; anything else is left to the model."""
+    m = _BAR_MENU.match(req)
+    if not m:
+        return ""
+    name = _unquote(m.group(1).strip())
+    if name.lower() in MENU_TITLES:
+        return name[:1].upper() + name[1:].lower()
+    if snap.app_name and name.lower() == snap.app_name.lower():
+        return snap.app_name
+    return ""
 
 
 def _key_shape(req: str, snap: Snapshot):

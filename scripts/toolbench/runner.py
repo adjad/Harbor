@@ -893,6 +893,29 @@ def engine_mismatches(candidate: dict, profile: dict) -> dict[str, tuple]:
 
 # --------------------------------------------------------------- access mode
 
+@contextmanager
+def app_control(on: bool):
+    """App control as production has it for one /agent turn on this Mac: the switch
+    (service/screen/settings.py, read as off in the isolated home unless patched
+    here), use_app's availability (settings.sync_availability) and the turn's
+    "asked on this Mac" binding (service/screen/turn.started_here). Restored after."""
+    from service.screen import settings
+    from service.screen.turn import started_here
+    from service.tools.registry import REGISTRY
+    tool = REGISTRY.get("use_app")
+    before_enabled, before_reason = settings.enabled, (tool.unavailable_reason if tool else None)
+    settings.enabled = (lambda: True) if on else (lambda: False)
+    if tool is not None:
+        tool.unavailable_reason = "" if on else settings.OFF_REASON
+    try:
+        with started_here(True):
+            yield
+    finally:
+        settings.enabled = before_enabled
+        if tool is not None:
+            tool.unavailable_reason = before_reason
+
+
 # The app's three modes, as POST /mode sets them: (read_only, full_access).
 ACCESS_MODES = {"full": (False, True), "default": (False, False), "view": (True, False)}
 
@@ -1280,7 +1303,7 @@ async def run_case(client, model: str, case, world, *, timeout: float, max_steps
     forget_sessions()
     t0 = time.monotonic()
     try:
-        with access_mode(access):
+        with access_mode(access), app_control(bool(getattr(case, "app_control", False))):
             req_id = uuid.uuid4().hex
             turn = prepare_turn(client, case.prompt, case.history, req_id=req_id)
             traj["route"] = turn.route

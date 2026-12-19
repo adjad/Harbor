@@ -40,8 +40,8 @@ _LANGUAGE: dict[str, Any] = {}
 _clock = time.monotonic
 
 TOOL = "use_app"
-DESCRIPTION = ("Press buttons, type into fields and choose menu items in the app in front of the user "
-               "(\"click Export\"). task: what to do, in the user's words.")
+DESCRIPTION = ("Do something in the app in front of the user: choose menu items (\"File > New\"), "
+               "press buttons, type into fields, sort, play or skip. task: the request in the user's own words.")
 _MAX_TASK = 500
 
 
@@ -75,7 +75,7 @@ def _audit(task_id: str, request: str, outcome: Outcome) -> None:
           model_calls=outcome.model_calls, prompt_tokens=outcome.prompt_tokens,
           cached_tokens=outcome.cached_tokens, output_tokens=outcome.output_tokens, ms=outcome.ms,
           steps=[{"line": step_line(s.action), "outcome": s.outcome, "risk": s.risk,
-                  "by_model": s.by_model} for s in outcome.steps])
+                  "by_model": s.by_model, "error": s.error} for s in outcome.steps])
 
 
 def _acted(steps: list[Step]) -> int:
@@ -89,26 +89,53 @@ def _acted(steps: list[Step]) -> int:
 STEP_LEAD = "One step taken: "
 
 
+_LEADS = {"stopped": "Stopped", "unavailable": "Could not use the app", "failed": "Could not finish"}
+
+
+# Harbor's own first words of a reason, the only ones lowered after a colon. Any
+# other first word may be a control's or an app's name ("Bold is already on").
+_OWN_FIRST_WORDS = frozenset({"You", "Typing", "Pressing", "Turning", "Scrolling", "Opening", "Choosing",
+                              "There's", "Nothing", "That", "The", "This", "Another", "It"})
+
+
+def _clause(text: str) -> str:
+    """A reason made to follow a colon: "You said no to…" -> "you said no to…"."""
+    text = text.strip()
+    first = text.split(" ", 1)[0] if text else ""
+    return text[:1].lower() + text[1:] if first in _OWN_FIRST_WORDS else text
+
+
+def _ran(n: int) -> str:
+    return "One step ran" if n == 1 else f"{n} steps ran"
+
+
+def _with_app(body: str, app: str) -> str:
+    """`body` naming the app it happened in, once."""
+    if app and app.lower() not in body.lower():
+        return f"{body} in {app}"
+    return body
+
+
 def result_text(outcome: Outcome) -> str:
-    """The short line the main model reads. "Done: " and "Needs an answer: " are the
-    only successes (registry.classify_tool_outcome); everything else is a failure in
-    parentheses, marked not-done when nothing reached the app."""
+    """The short line the main model reads, one plain sentence. "Done: ", "One step
+    taken: " and "Needs an answer: " are the only successes
+    (registry.classify_tool_outcome); everything else is a failure in parentheses,
+    marked not-done when nothing reached the app."""
     app = _one_line(outcome.app_name, 60)
     summary = _one_line(outcome.summary, 200).rstrip(".")
+    # say.summary already leads a finished task with "Done: "; it is said once.
+    for lead in ("Done: ", "Done"):
+        if summary.startswith(lead) and (lead.endswith(" ") or summary == lead):
+            summary = summary[len(lead):].strip()
     acted = _acted(outcome.steps)
     if outcome.status == "done" and outcome.ended_by_code:
         # Code ended the task after one step: never "Done", so the main model can't
         # read it as the request being finished (registry.classify_tool_outcome).
-        body = summary or "I took one step"
-        if app and app.lower() not in body.lower():
-            body += f" in {app}"
+        body = _with_app(summary or "I took one step", app)
         return f"{STEP_LEAD}{body}. I have not checked that the request is finished."
     if outcome.status == "done":
         body = summary or "; ".join(_one_line(s.said, 60) for s in outcome.steps if s.outcome == "ok")
-        body = body or "nothing needed doing"
-        if app and app.lower() not in body.lower():
-            body += f" in {app}"
-        return f"Done: {body}."
+        return f"Done: {_with_app(body or 'nothing needed doing', app)}."
     if outcome.status == "ask":
         # The inner model wrote the question after reading the window: one safe line,
         # marked as its own. "Needs an answer: " stays first (registry.classify_tool_outcome).
@@ -116,18 +143,24 @@ def result_text(outcome: Outcome) -> str:
         question = safe_question(outcome.summary) if outcome.summary.strip() else "What should Harbor do next?"
         said = f"Needs an answer: {ASKED_BY_HELPER} {question}"
         if acted:
-            return f"{said} ({acted} step(s) already ran.)"
+            return f"{said} ({_ran(acted)} already.)"
         return not_done(said, question=question)
-    where = f" in {app}" if app else ""
-    if outcome.status == "stopped":
-        text = f"stopped{where}: {summary or 'you stopped it'}"
-    elif outcome.status == "unavailable":
-        text = f"could not use the app{where}: {summary or 'nothing was tried'}"
+    lead = _LEADS.get(outcome.status, "Could not finish")
+    # "Stopped" alone (the person pressed Stop) needs no second word for it.
+    reason = "" if summary.lower() in ("stopped", lead.lower()) else summary
+    if reason and app and app.lower() in reason.lower():
+        text = f"{lead}: {_clause(reason)}."
+    elif reason:
+        text = f"{_with_app(lead, app)}: {_clause(reason)}."
     else:
-        text = f"could not finish{where}: {summary or 'it did not work'}"
+        text = f"{_with_app(lead, app)}."
+    if not any(s.outcome == "ok" for s in outcome.steps):
+        # say.summary names every step that worked ("I pressed Export first."); with
+        # none, the sentence says how much reached the app.
+        text += " No step went through." if acted else " Nothing was changed."
     if acted:
-        return f"({text}; {acted} step(s) ran first.)"
-    return not_done(f"({text}.)")
+        return f"({text})"
+    return not_done(f"({text})")
 
 
 def _refusal() -> str:
@@ -236,7 +269,8 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
           {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
           "screen_control",
           ["click the export button", "press the button in this app", "pick a menu item in this app",
-           "type hello in the search field"],
+           "type hello in the search field", "File > New", "make a new document in this app",
+           "sort this by date", "export this as PDF"],
           unavailable_reason=settings.unavailable_reason())
 async def use_app(task: str) -> str:
     return await run(task)

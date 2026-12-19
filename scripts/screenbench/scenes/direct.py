@@ -142,4 +142,27 @@ def scenes():
     out.append(scene("direct-escape", "direct", "press Escape", w.world(
         effects={"key escape": {"modal": False, "window": "Notes", "remove": [ok, can]}}),
         [status("done"), calls(0), did("key escape"), window("Notes")]))
+    # 14-18. the menu bar. The window reading carries none of the bar's titles, so a
+    #    request that names a menu goes to the bar by its words alone. The TextEdit
+    #    window holds an unnamed button: the measured wrong turn on 2026-12-19 was
+    #    `press` on it for "open the Format menu".
+    bar = ["File > New", "File > Open…", "File > Export as PDF…", "Format > Font > Bold",
+           "Format > Make Plain Text", "View > Actual Size", "TextEdit > Settings…"]
+    for sid, words, path in (("direct-open-format-menu", "open the Format menu", "Format"),
+                             ("direct-go-to-view-menu", "go to the View menu", "View"),
+                             ("direct-show-app-menu", "show the TextEdit menu", "TextEdit")):
+        w = W.textedit_doc()
+        w.add("button", "")
+        out.append(scene(sid, "direct", words, w.world(menus=bar),
+                         [status("done"), calls(0), did(f'menu "{path}"'), {"kind": "acts", "max": 1}],
+                         note="One title: the menu opens and stays open; no window element is pressed."))
+    for sid, words in (("direct-click-file-new", "click File > New"),
+                       ("direct-new-from-file-menu", "choose New from the File menu")):
+        w = W.textedit_doc()
+        w.add("button", "")
+        new = Win("TextEdit", "com.apple.TextEdit", "Untitled", first_id=w.next_id + 100)
+        new.area("Text", key="body")
+        out.append(scene(sid, "direct", words, w.world(
+            menus=bar, effects={'menu "File > New"': {"window": "Untitled", "add": new.nodes}}),
+            [status("done"), calls(0), did('menu "File > New"'), window("Untitled")]))
     return out

@@ -351,6 +351,10 @@ class Step:
     risk: Risk = "allow"
     detail: str = ""
     by_model: bool = True           # False when the request named the target and no model was asked
+    # Which failure it was, as a fixed code and never window text: an ERR_* code the app
+    # answered with, or "not_on_screen" when Harbor itself refused an element number
+    # that was not in the reading. "" for a step that did not fail.
+    error: str = ""
 
 
 TaskStatus = Literal[

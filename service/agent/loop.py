@@ -2284,6 +2284,37 @@ def _meeting_local_client(client):
         return False
 
 
+# App control's one line, added to the system prompt only on a turn that offers
+# use_app's full schema (app control on, asked on this Mac, this Mac's engine:
+# app_control_offered). Not a SYSTEM block: a block whose tool is not registered would
+# read as cross-cutting and ride on every turn. Real-app run 2026-12-19: with use_app a
+# name-only stub, the model said it could not choose menu items ("File > New").
+APP_CONTROL_RULE = ("- `use_app` works inside the app in front: menu items (\"File > New\"), buttons, "
+                    "fields, sorting, playback. To do something in an app, call it with the user's own "
+                    "words as task; you can use menus and buttons.")
+
+
+def _screen_on_this_mac() -> bool:
+    """The turn running now was asked on this Mac (service/screen/turn.py). Any doubt is no."""
+    try:
+        from service.screen.turn import on_this_mac
+        return on_this_mac()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def app_control_offered(client) -> bool:
+    """use_app is offered to this turn in full: its switch is on and the tool available
+    (instant.app_control_enabled, which also requires a turn asked on this Mac), and
+    the model is the engine on this Mac. Off, nothing about app control reaches the
+    prompt. Any doubt is no."""
+    try:
+        from service.router.instant import app_control_enabled
+        return _meeting_local_client(client) and app_control_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _meeting_redacted_return(function):
     @wraps(function)
     async def wrapped(*args, **kwargs):
@@ -2660,7 +2691,12 @@ async def run_agent(
             style = compose_style_block() if wants else ""
         except Exception:  # noqa: BLE001 — a style must never fail the turn
             style = ""
-        return build_system(offered, planner=planner) + style
+        base = build_system(offered, planner=planner)
+        if "use_app" in offered and app_control_offered(client):
+            # With use_app's real schema only (APP_CONTROL_RULE), before the style,
+            # which must stay last (style_sent).
+            base += "\n" + APP_CONTROL_RULE
+        return base + style
 
     def _sys_extra(sent: set[str], offered: set[str]) -> str:
         """Rules (and compose style) `offered` needs beyond what `sent` already
@@ -3491,8 +3527,10 @@ async def run_agent(
             # order is relevance order; measured menus stay well under it).
             admitted = [s for s in admitted if remote_tool_allowed(s["function"]["name"])]
             admitted = admitted[:remote_only_profile().tools]
-        if not _meeting_local_client(client):
-            # App control reads the screen: only the engine on this Mac is offered it.
+        if not _meeting_local_client(client) or not _screen_on_this_mac():
+            # App control reads the screen: only the engine on this Mac is offered it,
+            # and only for a turn asked on this Mac (a paired phone's turn, or anything
+            # outside an /agent request, would only be refused by the tool itself).
             admitted = [s for s in admitted if s["function"]["name"] != "use_app"]
         return admitted
 
@@ -3536,9 +3574,13 @@ async def run_agent(
                 shell_blocked = {t.name for t in REGISTRY.values()
                                  if private_shell_target(t)
                                  and not private_shell_implementation(t)}
+            # use_app is not even named in the index where _admit would drop it.
+            screen_blocked = (set() if _meeting_local_client(client) and _screen_on_this_mac()
+                              else {"use_app"})
             return CapabilityCatalog.build(
                 registry_specs(REGISTRY),
-                blocked=frozenset(forbidden_tools) | _skill_boundary_names() | shell_blocked)
+                blocked=frozenset(forbidden_tools) | _skill_boundary_names() | shell_blocked
+                | screen_blocked)
 
         stub_allow = None
         if ask_quality and model_led_stub_rank is not None:
@@ -3579,6 +3621,20 @@ async def run_agent(
                     [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
                     <= _model_led.max_schema_bytes()):
                 tools.append("forget")
+                discovery.selected = picked
+        if (app_control_offered(client) and "use_app" in capability_catalog.tools
+                and "use_app" not in tools):
+            # App control is on and this turn was asked on this Mac: the model gets
+            # use_app's full schema from the first step, outside the lexical preload,
+            # so a request to act in the app in front never waits on a discovery step
+            # (real-app run 2026-12-19: as a name-only stub it was never called). Same
+            # budgets as forget above; past them it stays a stub.
+            from service.router import model_led as _model_led
+            picked = (*discovery.selected, "use_app")
+            if (len(picked) <= _model_led.max_schemas() and len(json.dumps(
+                    [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
+                    <= _model_led.max_schema_bytes()):
+                tools.append("use_app")
                 discovery.selected = picked
         schemas, stub_names = model_led_offer(capability_catalog, tools)
     else:

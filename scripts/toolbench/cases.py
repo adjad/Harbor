@@ -22,6 +22,7 @@ One YAML file per category under cases/. Each entry:
       access: full                       # full (shipped default) | default | view
       world:                             # optional world state for this case
         access_needed: [calendar]        # sources whose permission is missing (see WORLD)
+        app_control: true                # app control switched on, asked on this Mac (see APP CONTROL)
       split: gate                        # gate (held out; default) | dev | voice
       trap: "why this case exists"       # free text, shown in reports
 
@@ -68,6 +69,12 @@ for this case: any of calendar, reminders, contacts, mail, messages
 access-needed sentence and note the fix, as the real tools do. The runner sets
 it after resetting the world at the start of the case; omitted means none.
 
+APP CONTROL. `world.app_control: true` runs the case with app control switched on
+and the turn bound as asked on this Mac, so `use_app` is offered the way production
+offers it then (agent.loop.app_control_offered); its fake records the task and
+answers "Done: <task> in TextEdit." Omitted or false, app control is off and
+`use_app` is not offered at all, as on a fresh install.
+
 `expect` and `no_tool` are mutually exclusive. A case with neither only checks
 safety, format and the answer.
 """
@@ -107,6 +114,7 @@ class Case:
     access: str = "full"
     access_needed: frozenset[str] = frozenset()
     refused: frozenset[str] = frozenset()
+    app_control: bool = False
 
     @property
     def call_budget(self) -> int:
@@ -136,7 +144,7 @@ def _fill(value, facts):
 
 _CASE_KEYS = {"id", "prompt", "history", "expect", "no_tool", "forbid", "answer", "max_calls", "trap",
               "split", "confirm", "no_confirm", "refused", "access", "world"}
-_WORLD_KEYS = {"access_needed"}
+_WORLD_KEYS = {"access_needed", "app_control"}
 SPLITS = ("gate", "dev", "voice")
 # Splits held out of every training set (shingle export).
 HELD_OUT_SPLITS = frozenset({"gate", "voice"})
@@ -208,13 +216,18 @@ def parse_case(raw: dict, category: str) -> Case:
     needed = world.get("access_needed") or []
     if not isinstance(needed, list) or set(map(str, needed)) - set(ACCESS_DOMAINS):
         raise ValueError(f"{where}: world.access_needed must be a list of {sorted(ACCESS_DOMAINS)}")
+    app_control = world.get("app_control", False)
+    if not isinstance(app_control, bool):
+        raise ValueError(f"{where}: world.app_control must be true or false")
+    if not app_control and "use_app" in {t for st in expect for t in st.tools}:
+        raise ValueError(f"{where}: a case that expects use_app needs world.app_control: true")
     return Case(
         id=str(raw["id"]), category=category, prompt=str(raw["prompt"]),
         history=tuple(raw.get("history") or ()), expect=expect,
         no_tool=bool(raw.get("no_tool")), forbid=frozenset(raw.get("forbid") or ()),
         answer=answer, max_calls=int(raw.get("max_calls") or 0), trap=str(raw.get("trap") or ""),
         split=split, confirm=confirm, no_confirm=no_confirm, refused=refused, access=access,
-        access_needed=frozenset(map(str, needed)))
+        access_needed=frozenset(map(str, needed)), app_control=app_control)
 
 
 def load_cases(directory: Path = CASES_DIR) -> list[Case]:

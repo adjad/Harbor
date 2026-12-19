@@ -457,3 +457,40 @@ def test_round5_note4_a_text_area_whose_text_could_not_be_read_is_not_replaced()
     assert match("type buy milk", focused) is None
     assert match("type buy milk into the note", make_snapshot("Notes", [textarea(1, "Note")])) == \
         [Action("set", id=1, text="buy milk")]
+
+
+# ---------------------------------------------------------------------------
+# the menu bar by its title alone (real-app run 2026-12-19: "open the Format menu"
+# went to the model, which pressed an unnamed button)
+# ---------------------------------------------------------------------------
+
+def textedit():
+    return make_snapshot("TextEdit", [button(1, "Bold"), button(2, ""), field(3, "Title:")], title="Letter")
+
+
+@pytest.mark.parametrize("request_, title", [
+    ("open the Format menu", "Format"), ("go to the View menu", "View"), ("show the file menu", "File"),
+    ("pull down the Edit menu", "Edit"), ("click the Window menu", "Window"),
+    ("open the TextEdit menu", "TextEdit"), ("show the textedit menu", "TextEdit"),
+    ("open Format menu", "Format"),
+])
+def test_a_menu_bar_title_alone_opens_that_menu(request_, title):
+    assert match(request_, textedit()) == [Action("menu", path=(title,))]
+
+
+@pytest.mark.parametrize("request_", [
+    "open the Recent menu",          # not a bar title Harbor knows, nor the app's name
+    "open the context menu", "open the Format menu and choose Bold", "what's in the Format menu",
+    "don't open the Format menu",
+])
+def test_other_menu_words_are_left_to_the_model(request_):
+    assert match(request_, textedit()) is None
+
+
+@pytest.mark.parametrize("request_, path", [
+    ("click File > New", ("File", "New")), ("go to File > New", ("File", "New")),
+    ("File -> Export…", ("File", "Export…")), ("choose New from the File menu", ("File", "New")),
+    ("in the File menu choose New", ("File", "New")),
+])
+def test_menu_paths_the_instant_route_sends_resolve_here(request_, path):
+    assert match(request_, textedit()) == [Action("menu", path=path)]
