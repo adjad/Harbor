@@ -42,7 +42,7 @@ def app_tool(synthetic, monkeypatch):
 def turn(prompt, *, here=True, on=True, client_cls=LocalClient, monkeypatch=None, **kwargs):
     if monkeypatch is not None and not on:
         monkeypatch.setattr(settings, "enabled", lambda: False)
-        registry.REGISTRY["use_app"].unavailable_reason = settings.OFF_REASON
+        monkeypatch.setattr(registry.REGISTRY["use_app"], "unavailable_reason", settings.OFF_REASON)
     client = client_cls(["Synthetic answer."])
 
     async def emit(event):

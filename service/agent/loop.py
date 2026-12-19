@@ -2519,6 +2519,10 @@ async def run_agent(
     # this message, so app control's claim floor may run an instant-shaped use_app
     # order the model only claimed (service/screen/claim.py). Never from the body.
     instant_turn_open: bool = False,
+    # Host-only: the stored tool digest of Harbor's last turn in this chat names
+    # use_app, so that turn was an app-control receipt and a bare "this" now means
+    # what is open in the app, not Harbor's answer. Never from the body.
+    app_turn_before: bool = False,
     # This turn's access notes, from _access_notes_scoped; never passed by callers.
     _access_noted: list[dict] | None = None,
 ) -> str:
@@ -5644,10 +5648,15 @@ async def run_agent(
                 from service.model_only import strip_think as _strip_think
                 from service.router import instant as _instant
                 from service.screen import claim as _claim
+                # As the instant route matched this turn (conversation once Harbor
+                # has spoken), except right after an app-control turn: there "this"
+                # is what is open in the app (review 10: after Harbor listed tasks,
+                # "sort this by date" must never sort the front app).
                 order = (None if _instant.asked_something(guard_last_assistant) else _claim.instant_order(
                     guard_prompt, tools=[n for n, t in _registry().items()
                                          if not t.unavailable_reason and n not in forbidden_tools],
-                    known_apps=_instant.installed_app_names))
+                    known_apps=_instant.installed_app_names,
+                    conversation=bool(guard_last_assistant) and not app_turn_before))
                 if order is not None and _claim.says_done(_strip_think(msg.get("content") or "")):
                     app_host_ran = True
                     app_args = dict(order.args)

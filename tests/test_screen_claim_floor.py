@@ -37,17 +37,18 @@ MANY_APPS = frozenset({
     "Safari", "System Settings", "Xcode", "Figma", "Slack", "Notion", "Dropbox"})
 TOOLS = {"use_app", "open_app", "mac_media", "set_volume"}
 HISTORY_ONE = [
-    {"role": "user", "content": 'type "Harbor test one"'}, {"role": "assistant", "content": "Typed in TextEdit."},
-    {"role": "user", "content": "File > New"}, {"role": "assistant", "content": "Chose File > New in TextEdit."},
+    {"role": "user", "content": 'type "Harbor test one"'}, {"role": "assistant", "content": "Typed in TextEdit.", "tools": "use_app"},
+    {"role": "user", "content": "File > New"}, {"role": "assistant", "content": "Chose File > New in TextEdit.", "tools": "use_app"},
     {"role": "user", "content": "open the Format menu"},
-    {"role": "assistant", "content": "Opened the Format menu in TextEdit."},
+    {"role": "assistant", "content": "Opened the Format menu in TextEdit.", "tools": "use_app"},
 ]
 HISTORY_TWO = [
-    {"role": "user", "content": 'type "Bold me"'}, {"role": "assistant", "content": "Typed in TextEdit."},
-    {"role": "user", "content": "Edit > Select All"}, {"role": "assistant", "content": "Chose Edit > Select All in TextEdit."},
+    {"role": "user", "content": 'type "Bold me"'}, {"role": "assistant", "content": "Typed in TextEdit.", "tools": "use_app"},
+    {"role": "user", "content": "Edit > Select All"}, {"role": "assistant", "content": "Chose Edit > Select All in TextEdit.", "tools": "use_app"},
 ]
 ASKED = [{"role": "user", "content": 'type "Bold me"'},
-         {"role": "assistant", "content": "Typed in TextEdit. Want me to make it bold?"}]
+         {"role": "assistant", "content": "Typed in TextEdit. Want me to make it bold?",
+          "tools": "use_app"}]
 NEW_DOC = "make a new document in TextEdit using the File menu"
 CALLED_TEXT = f'Called use_app with "{NEW_DOC}".'
 BOLD_TEXT = "Made the selected text bold in TextEdit."
@@ -136,8 +137,13 @@ def call(task):
 
 def ask(prompt, script, *, history=(), here=True, gate=True, **kwargs):
     """One model-led turn. `gate` is what service/main.py passes: the instant route's
-    own turn_allows for this message."""
+    own turn_allows for this message. A history turn's "tools" is its stored tool
+    digest (store.last_assistant_tools); main.py passes app_turn_before when the last
+    one names use_app."""
     events = []
+    said = [m for m in history if m.get("role") == "assistant"]
+    kwargs.setdefault("app_turn_before", bool(said) and "use_app" in str(said[-1].get("tools") or ""))
+    history = [{k: v for k, v in m.items() if k != "tools"} for m in history]
     client = LocalClient(list(script))
 
     async def emit(event):
@@ -311,7 +317,7 @@ def test_a_host_calculator_run_this_turn_stops_the_floor(app, synthetic, monkeyp
 
 def test_app_control_off_changes_nothing(app, monkeypatch):
     monkeypatch.setattr(settings, "enabled", lambda: False)
-    registry.REGISTRY["use_app"].unavailable_reason = settings.OFF_REASON
+    monkeypatch.setattr(registry.REGISTRY["use_app"], "unavailable_reason", settings.OFF_REASON)
     text, _, _ = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE)
     assert app == [] and text == BOLD_TEXT
 
@@ -328,4 +334,48 @@ def test_a_forbidden_use_app_changes_nothing(app):
 
 def test_test_mode_changes_nothing(app):
     ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE, test_mode=True)
+    assert app == []
+
+
+# -- review 10: a bare "this" after Harbor's own answer ------------------------------------------------
+
+ANSWERED = [{"role": "user", "content": "list my three tasks for today"},
+            {"role": "assistant", "content": "1. Call the bank (Wed)\n2. Pay rent (Mon)\n3. Send slides (Tue)"}]
+AFTER_AN_ANSWER = [
+    ("sort this by date", "Sorted by date:\n1. Pay rent (Mon)\n2. Send slides (Tue)\n3. Call the bank (Wed)"),
+    ("print this", "Done! Here's a clean version you can print:\n1. Call the bank"),
+    ("export this as a PDF", "Here's the list. It is now formatted for a PDF:\n1. Call the bank"),
+    ("make this bold", "**1. Call the bank (Wed)**\n**2. Pay rent (Mon)**\nAll three are now bold."),
+    ("duplicate this", "Sure, here it is again:\n1. Call the bank (Wed)"),
+]
+
+
+@pytest.mark.parametrize("prompt,reply", AFTER_AN_ANSWER)
+def test_a_bare_this_after_harbors_own_answer_keeps_the_answer(app, prompt, reply):
+    # Harbor listed tasks (no app-control turn), so "this" is its list: the instant
+    # route keeps these away and so does the floor.
+    text, events, _ = ask(prompt, [reply], history=ANSWERED)
+    assert app == [] and text == reply
+    assert not any(e.get("type") == "tool_call" for e in events)
+
+
+@pytest.mark.parametrize("prompt,reply", AFTER_AN_ANSWER[:4])
+def test_a_bare_this_right_after_an_app_turn_still_acts(app, prompt, reply):
+    # Right after "Edit > Select All" ran in the app, "this" is what is open there.
+    # ("Sure, here it is again:" claims nothing, so "duplicate this" is not here.)
+    text, _, _ = ask(prompt, [reply], history=HISTORY_TWO)
+    assert app == [prompt] and text == f"Did {prompt} in TextEdit."
+
+
+def test_after_an_answer_a_named_text_order_still_acts_as_the_instant_route_would(app):
+    # The instant route takes "make this text bold" in a conversation; so may the floor.
+    text, _, _ = ask("make this text bold", ["All three are now bold."], history=ANSWERED)
+    assert app == ["make this text bold"]
+
+
+def test_the_digest_decides_not_the_receipt_wording(app):
+    # The same receipt text with no use_app in its stored digest is not an app turn.
+    plain = [{"role": "user", "content": "say something"},
+             {"role": "assistant", "content": "Chose Edit > Select All in TextEdit."}]
+    ask("make this bold", ["All three are now bold."], history=plain)
     assert app == []

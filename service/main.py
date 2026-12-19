@@ -389,6 +389,11 @@ def _linux_host() -> bool:
     return hostplatform.IS_LINUX
 
 
+def _digest_names(digest: str | None, tool: str) -> bool:
+    """A stored turn's tool digest ("use_app, open_app") names `tool`."""
+    return tool in {part.strip() for part in str(digest or "").split(",")}
+
+
 def _fresh_personal_scope(prompt: str, last_tools: str) -> dict | None:
     """What personal source this answer must be read from, or None where this computer has
     no such source to read (a Linux Harbor with no calendar, say; never a Mac)."""
@@ -4620,6 +4625,7 @@ async def agent(body: dict[str, Any], request: Request = None):
                                                              and _earlier_effects(sid)),
                                         instant_turn_open=bool(instant_turn_open and model_led_turn
                                                                and not test_mode),
+                                        app_turn_before=_digest_names(last_tools, "use_app"),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
                                         fresh_personal_scope=(_fresh_personal_scope(prompt, last_tools or "")
                                                               if model_led_turn else None),

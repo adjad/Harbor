@@ -500,7 +500,11 @@ class Loop:
 
 
 @pytest.fixture
-def switched_on():
+def switched_on(monkeypatch):
+    # save() offers use_app in the shared registry; put its reason back after the
+    # test, or use_app stays offered for every later test in the same run (it left
+    # tests/test_toolbench.py's app-control-off case with an empty reason).
+    monkeypatch.setattr(REGISTRY["use_app"], "unavailable_reason", REGISTRY["use_app"].unavailable_reason)
     settings.save(enabled=True)
     assert grants.grant("use_app", {"bundle_id": PREVIEW}, decision="allow")["ok"]
 

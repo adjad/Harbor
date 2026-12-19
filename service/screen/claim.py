@@ -10,8 +10,9 @@ Review 9 narrowed what the host does about it (service/agent/loop.py):
 
 - The host runs use_app only for `instant_order`: a message that would itself take
   the instant route to use_app if Harbor had not spoken yet (the real
-  `instant.match` with `conversation=False`, on a turn the instant route's own
-  `turn_allows` gate admits). It runs exactly that match (its task text, its app
+  `instant.match`, on a turn the instant route's own `turn_allows` gate admits,
+  with the instant route's own `conversation`, or `conversation=False` only when
+  Harbor's last turn was an app-control turn: its stored tool digest names use_app). It runs exactly that match (its task text, its app
   binding, its reply), and only when the reply `says_done` and neither asks back nor
   says it can't.
 - For every other message the host never acts and no receipt check replaces the
@@ -37,14 +38,16 @@ def names_the_tool(text: str) -> bool:
 
 
 def instant_order(prompt: str, *, tools: Iterable[str],
-                  known_apps: Callable[[], Iterable[str]] | Iterable[str] | None):
-    """The instant route's own use_app match for `prompt` as if Harbor had not spoken
-    yet (`conversation=False`), or None. `tools` are the tools this turn may use; a
+                  known_apps: Callable[[], Iterable[str]] | Iterable[str] | None,
+                  conversation: bool = False):
+    """The instant route's own use_app match for `prompt`, or None. `conversation` is
+    the instant route's own: Harbor has spoken in this chat. The caller passes False
+    only right after an app-control turn (its stored tool digest names use_app). `tools` are the tools this turn may use; a
     message the instant route gives another tool ("mute", "open Safari") is None.
     The caller checks the instant route's turn gate (instant.turn_allows)."""
     from service.router import instant
     found = instant.match(prompt, tools=set(tools), app_control=True, known_apps=known_apps,
-                          conversation=False)
+                          conversation=conversation)
     if found is None or found.tool != "use_app" or found.then is not None:
         return None
     if not str((found.args or {}).get("task") or "").strip():
