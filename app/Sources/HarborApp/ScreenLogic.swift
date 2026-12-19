@@ -771,7 +771,8 @@ enum ScreenLogic {
     /// Whether Harbor must keep the front because the person is typing in it.
     /// With Harbor frontmost and a text input of Harbor's holding the keyboard,
     /// a key press after Harbor's last answer for this task or its last own
-    /// posted event (plus the grace), whichever is later, and not followed by a
+    /// posted event (plus the grace), whichever is later (only once the task
+    /// has an answer: `lastPostedAt` is app-wide), and not followed by a
     /// click, means they are typing there: giving another app the front would
     /// send their next keys into it. A click after the key (a card's button)
     /// goes ahead, as does a key press on a focused button rather than in a text
@@ -781,11 +782,13 @@ enum ScreenLogic {
     static func typingInHarbor(secondsSince: [InputKind: Double], now: Double, harborFrontmost: Bool,
                                harborTextHasKeyboard: Bool, lastPostedAt: Double?, lastAnswerAt: Double?) -> Bool {
         guard harborFrontmost, harborTextHasKeyboard else { return false }
-        var reference: Double?
-        if let posted = lastPostedAt { reference = posted + ownEventGrace }
-        if let answered = lastAnswerAt { reference = max(reference ?? answered, answered) }
-        guard let reference,
-              let keySeconds = secondsSince[.key], keySeconds.isFinite, keySeconds >= 0 else { return false }
+        // The task's first event has no answer yet: it goes ahead, whatever
+        // Harbor posted in an earlier task. Harbor's own last event only ever
+        // moves a task's answer time later.
+        guard let answered = lastAnswerAt else { return false }
+        var reference = answered
+        if let posted = lastPostedAt { reference = max(reference, posted + ownEventGrace) }
+        guard let keySeconds = secondsSince[.key], keySeconds.isFinite, keySeconds >= 0 else { return false }
         let keyAt = now - keySeconds
         guard keyAt > reference else { return false }
         if let clickSeconds = secondsSince[.click], clickSeconds.isFinite, clickSeconds >= 0,
