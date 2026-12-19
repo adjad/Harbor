@@ -41,7 +41,8 @@ _clock = time.monotonic
 
 TOOL = "use_app"
 DESCRIPTION = ("Do something in the app in front of the user: choose menu items (\"File > New\"), "
-               "press buttons, type into fields, sort, play or skip. task: the request in the user's own words.")
+               "press buttons, type into fields, sort, shuffle. \"this\" or \"the document\" means what is "
+               "open there. task: the request in the user's own words.")
 _MAX_TASK = 500
 
 

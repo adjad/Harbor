@@ -2290,8 +2290,11 @@ def _meeting_local_client(client):
 # read as cross-cutting and ride on every turn. Real-app run 2026-12-19: with use_app a
 # name-only stub, the model said it could not choose menu items ("File > New").
 APP_CONTROL_RULE = ("- `use_app` works inside the app in front: menu items (\"File > New\"), buttons, "
-                    "fields, sorting, playback. To do something in an app, call it with the user's own "
-                    "words as task; you can use menus and buttons.")
+                    "fields, sorting, shuffle. To do something in an app, call it with the user's own "
+                    "words as task. \"this\", \"here\", \"this app\", \"the document\", \"the window\", "
+                    "\"the selection\" or \"this song\", with nothing earlier to explain it, means what is "
+                    "open in the app in front: call `use_app`, never ask which one. Answer a how-to "
+                    "question in words; don't act on it.")
 
 
 def _screen_on_this_mac() -> bool:
