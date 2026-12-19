@@ -214,3 +214,33 @@ def test_the_state_of_my_things_stays_personal(prompt):
     "Does my dog love me?", "Are my expectations realistic?", "Has my taste in music gotten worse?"])
 def test_judging_my_things_is_not_personal(prompt):
     assert not mo.asks_personal_data(prompt)
+
+
+# "what is up for today" was the user's own day, but "what is up for this week"
+# was not: the pattern took one word between "up" and the day.
+@pytest.mark.parametrize("prompt", [
+    "what is up for today", "what is up for this week", "What is planned for this week?",
+    "what is up for next weekend", "what\u2019s planned for this week", "whats planned for this month",
+    "what is scheduled for next month", "what is planned for the weekend", "what is coming up next month",
+    "what is planned for next friday", "what is up for the rest of the week", "what is planned for this afternoon",
+    "what is up for today and tomorrow", "anything planned for this week", "is anything happening for next weekend",
+    "what is the plan for this week", "what is up for tday", "what is planned tmrow",
+    "tell me what is planned for this week",
+    "what is up for this week, and am I missing anything?",
+    "what should I be doing today", "what should i be doing tday?"])
+def test_whole_day_and_week_questions_are_personal(prompt):
+    assert mo.asks_personal_data(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "what is going on in ukraine", "what is on tv this week", "what is happening in Santa Cruz this week",
+    "what is up with the stock market this week", "what is the news today", "what is in the news this week",
+    "what is up for auction this week", "what is up for debate in congress this week",
+    "what is planned for this week in congress", "what is planned for this week's Zorvia launch",
+    "search the web for what is planned for this week",
+    "what is the plan for this week's episode", "what is up for next month at the box office",
+    # advice and ideas, not a record of the day
+    "what should I be doing to learn guitar", "what should I be doing differently",
+    "what should I wear today", "what should I cook this weekend"])
+def test_public_subjects_and_advice_about_a_day_are_not_personal(prompt):
+    assert not mo.asks_personal_data(prompt)
