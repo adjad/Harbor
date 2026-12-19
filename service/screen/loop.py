@@ -135,6 +135,28 @@ UNAVAILABLE = {
     ERR_BLOCKED: "Harbor doesn't use this app.",
     ERR_NOT_FOUND: "I couldn't find the app in front.",
 }
+# Sentences the person may read word for word when a reading fails, because their
+# words are fixed: the Harbor app's own for `no_window` (it names an app, never
+# window text), and service/screen/host.py's first-use refusals. Any other detail
+# is replaced by the fixed UNAVAILABLE sentence for its code.
+_APP = r"[^\n.]{1,60}"
+_OWN_SENTENCES = {
+    ERR_NO_WINDOW: re.compile(r"Harbor doesn't know which app you were using\. Click in it, then ask again\."
+                              rf"|{_APP} has quit\.|{_APP} is hidden\. Show it, then ask again\."
+                              rf"|{_APP} didn't come to the front\."),
+    ERR_BLOCKED: re.compile(rf"You didn't allow Harbor to use {_APP}\.|{_APP} came to the front, so I stopped\."),
+}
+
+
+def unavailable_text(exc: ScreenError) -> str:
+    """What the person reads for a reading that failed with `exc`."""
+    detail = " ".join(str(exc.detail or "").split())
+    own = _OWN_SENTENCES.get(exc.code)
+    if own is not None and own.fullmatch(detail) and not any(c in detail for c in "\"“”<>"):
+        return detail
+    return UNAVAILABLE.get(exc.code, "I couldn't read the window in front.")
+
+
 ACT_ERRORS = {
     ERR_STALE: "that element changed or is gone",
     ERR_NOT_FOUND: "not found",
@@ -144,6 +166,18 @@ ACT_ERRORS = {
     ERR_NO_WINDOW: "no window in front",
 }
 
+# The same failures in the words the person reads when a step the request named
+# outright did not work (the direct path). Fixed sentences: no window text.
+NOT_ON_SCREEN = "not_on_screen"
+PERSON_ERRORS = {
+    ERR_STALE: "it changed or went away before Harbor could use it",
+    ERR_NOT_FOUND: "the app could not find it",
+    NOT_ON_SCREEN: "it was not in the window Harbor read",
+    ERR_FAILED: "the app refused it",
+    ERR_TIMEOUT: "the app did not answer",
+    ERR_BLOCKED: "Harbor can't use that",
+    ERR_NO_WINDOW: "there was no window in front",
+}
 
 # Closes every look after a step: the request again, and the two ways on.
 NEXT_LINE = "If that is finished, reply done. If not, reply with the next step."
@@ -336,11 +370,11 @@ class _Task:
         return self.end("failed", say.summary("failed", self.outcome.steps, reason=reason), error=error)
 
     def record(self, action: Action, line: str, outcome: str, *, by_model: bool, risk_: str = "allow",
-               detail: str = "", said: str = "") -> None:
+               detail: str = "", said: str = "", error: str = "") -> None:
         if not said:
             said = say.say(action, self.snap)
         self.outcome.steps.append(Step(action=action, line=line, said=said, outcome=outcome,  # type: ignore[arg-type]
-                                       risk=risk_, detail=detail, by_model=by_model))
+                                       risk=risk_, detail=detail, by_model=by_model, error=error))
 
     def check_time(self) -> None:
         if self.clock() - self.t0 >= self.limits.max_seconds:
@@ -357,11 +391,10 @@ class _Task:
         try:
             return await self.driver.snapshot(self.task_id, max_nodes=self.limits.max_nodes)
         except ScreenError as exc:
+            said = unavailable_text(exc)
             if self.outcome.steps:
-                raise self.end_failed(UNAVAILABLE.get(exc.code, "I couldn't read the window in front")
-                                      .rstrip("."), error=exc.code)
-            raise self.end("unavailable", UNAVAILABLE.get(exc.code, "I couldn't read the window in front."),
-                           error=exc.code)
+                raise self.end_failed(said.rstrip("."), error=exc.code)
+            raise self.end("unavailable", said, error=exc.code)
 
     # -- one action --------------------------------------------------------
 
@@ -380,7 +413,8 @@ class _Task:
         if action.id is not None:
             node = snap.node(action.id)
             if node is None or action.id not in self.shown:
-                self.record(action, line, "failed", by_model=by_model, detail="not on screen")
+                self.record(action, line, "failed", by_model=by_model, detail="not on screen",
+                            error=NOT_ON_SCREEN)
                 self.problem = "not found on screen"
                 return False, f"failed: {action.id} is not on screen"
 
@@ -401,7 +435,7 @@ class _Task:
             if not await self.gate.confirm(card):
                 self.record(action, line, "declined", by_model=by_model, risk_="confirm")
                 raise self.end("stopped", say.summary(
-                    "stopped", self.outcome.steps, reason=f"Stopped: you said no to {verdict.title}"))
+                    "stopped", self.outcome.steps, reason=say.declined(verdict.title)))
             # The yes may have taken a while. The step runs only on the window as it
             # is now: one that moved on while the card was up is read again and the
             # step is not sent, because the yes was for what the card showed.
@@ -424,21 +458,22 @@ class _Task:
         self.lines[line] += 1
         code = "" if result.ok else (result.error or ERR_FAILED)
         if code == ERR_USER_ACTIVE:
-            self.record(action, line, "skipped", by_model=by_model, detail=code, said=said)
+            self.record(action, line, "skipped", by_model=by_model, detail=code, said=said, error=code)
             raise self.end("stopped", say.summary("stopped", self.outcome.steps,
                                                   reason="I stopped because you took over"), error=code)
         if code in (ERR_NOT_PERMITTED, ERR_DISCONNECTED):
-            self.record(action, line, "failed", by_model=by_model, detail=code, said=said)
+            self.record(action, line, "failed", by_model=by_model, detail=code, said=said, error=code)
             raise self.end_failed(UNAVAILABLE[code].rstrip("."), error=code)
         # The step is written down first: whatever comes next, it was sent to the app.
         if result.ok:
             self.record(action, line, "ok", by_model=by_model, risk_=verdict.risk, said=said)
         elif code == ERR_BLOCKED:
             self.denials += 1
-            self.record(action, line, "denied", by_model=by_model, risk_="never", detail="Harbor can't use that.")
+            self.record(action, line, "denied", by_model=by_model, risk_="never", detail="Harbor can't use that.",
+                        error=code)
         else:
             self.record(action, line, "failed", by_model=by_model, risk_=verdict.risk,
-                        detail=result.detail or code, said=said)
+                        detail=result.detail or code, said=said, error=code)
             if code in (ERR_STALE, ERR_NOT_FOUND):
                 self.problem = "not found on screen"
         # Nothing is judged and the model is not asked again on a window older than
@@ -476,7 +511,7 @@ class _Task:
                         app_name=fresh.app_name, bundle_id=fresh.bundle_id, action=action, request=self.request)
             if not await self.gate.confirm(card):
                 raise self.end("stopped", say.summary(
-                    "stopped", self.outcome.steps, reason=f"Stopped: you said no to {title}"))
+                    "stopped", self.outcome.steps, reason=say.declined(title)))
         self.snap = fresh
 
     def deny(self, action: Action, line: str, reason: str, *, by_model: bool) -> tuple[bool, str]:
@@ -530,7 +565,9 @@ class _Task:
             said = say.say(action, self.snap)
             ok, result = await self.act(action, by_model=False, first=True)
             if not ok:
-                raise self.end_failed(f"{said} didn't work: {result.split(': ', 1)[-1]}")
+                last = self.outcome.steps[-1] if self.outcome.steps else None
+                why = PERSON_ERRORS.get(last.error if last is not None else "", result.split(": ", 1)[-1])
+                raise self.end_failed(f"{said} didn't work: {why}", error=last.error if last is not None else "")
         raise self.end("done", say.summary("done", self.outcome.steps))
 
     async def run_model(self) -> None:

@@ -106,7 +106,7 @@ def test_direct_two_steps():
 def test_direct_confirm_declined_stops_without_acting():
     outcome, driver, complete, gate = run("click Send", mail_world(), answers=[False])
     assert outcome.status == "stopped"
-    assert 'Press "Send" in Mail' in outcome.summary
+    assert outcome.summary == 'You said no to pressing "Send" in Mail.'
     assert driver.acts == [] and complete.calls == []
     assert gate.cards[0].title == 'Press "Send" in Mail'
     assert gate.cards[0].request == "click Send"
@@ -287,7 +287,7 @@ def test_model_confirm_approved_and_declined():
 
     outcome, driver, complete, gate = run("get rid of this note", notes_world(), ["press 2\ndone"], answers=[False])
     assert outcome.status == "stopped" and driver.acts == []
-    assert "you said no" in outcome.summary and len(complete.calls) == 1
+    assert "You said no" in outcome.summary and len(complete.calls) == 1
     assert outcome.steps[-1].outcome == "declined"
 
 
@@ -1043,3 +1043,61 @@ def test_round5_note1_the_models_own_done_still_reads_done():
     outcome, _, _, _ = run("make a note called Groceries", notes_world(), ["press 1", 'set 7 "Groceries"', "done"])
     assert not outcome.ended_by_code
     assert tools.result_text(outcome).startswith("Done: ")
+
+
+# ---------------------------------------------------------------------------
+# what the person reads (real-app run 2026-12-19: "Done: Done: …", "Stopped in TextEdit:
+# Stopped: you said no to Press …", "Typing didn't work: not found; 1 step(s) ran first")
+# ---------------------------------------------------------------------------
+
+def test_a_direct_menu_title_opens_the_menu_and_says_so():
+    from service.screen import tools
+    world = {"app": "TextEdit", "bundle_id": "com.apple.TextEdit", "window": "Letter",
+             "nodes": [B(1, "Bold"), B(2, "")], "menus": ["Format > Font > Bold", "File > New"]}
+    outcome, driver, complete, gate = run("open the Format menu", world)
+    assert driver.acts == [Action("menu", path=("Format",))] and complete.calls == []
+    assert outcome.status == "done"
+    assert tools.result_text(outcome) == "Done: opened the Format menu in TextEdit."
+
+
+def test_done_is_said_once():
+    from service.screen import tools
+    outcome, *_ = run("click New Note", notes_world())
+    text = tools.result_text(outcome)
+    assert text == "Done: pressed New Note in Notes." and "Done: Done" not in text
+
+
+def test_a_no_reads_as_one_sentence():
+    from service.screen import tools
+    outcome, *_ = run("click Send", mail_world(), answers=[False])
+    assert tools.result_text(outcome) == '(Stopped: you said no to pressing "Send" in Mail. Nothing was changed.)'
+
+
+def test_a_failed_direct_step_says_which_failure_and_keeps_its_code():
+    from service.screen import tools
+    world = notes_world(effects={"press 1": {"error": "not_found"}})
+    outcome, *_ = run("click New Note", world)
+    assert outcome.status == "failed" and outcome.error == "not_found"
+    assert outcome.steps[-1].error == "not_found"
+    text = tools.result_text(outcome)
+    assert text == "(Could not finish in Notes: pressing New Note didn't work: the app could not find it. " \
+                   "No step went through.)"
+    assert "step(s)" not in text
+
+
+def test_a_step_on_an_element_not_in_the_reading_is_coded_apart_from_one_the_app_lost():
+    outcome, *_ = run("make a note", notes_world(), ["press 99", "fail"])
+    assert outcome.steps[0].error == loop.NOT_ON_SCREEN
+
+
+def test_the_audit_line_carries_each_steps_code_and_no_window_text(monkeypatch):
+    import importlib
+    from service.screen import tools
+    audit_mod = importlib.import_module("service.safety.audit")
+    lines = []
+    monkeypatch.setattr(audit_mod, "audit", lambda event, **f: lines.append(f))
+    outcome, *_ = run("click New Note", notes_world(effects={"press 1": {"error": "stale", "detail": "Secret"}}))
+    tools._audit("t", "click New Note", outcome)
+    [line] = lines
+    assert [s["error"] for s in line["steps"]] == ["stale"]
+    assert "Secret" not in repr(line)

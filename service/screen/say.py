@@ -64,6 +64,8 @@ def say(action: Action, snapshot: Snapshot | None) -> str:
     if k == "key":
         return f"Pressing {combo_text(action.combo)}"
     if k == "menu":
+        if len(action.path) == 1:
+            return f"Opening the {action.path[0]} menu"
         return f"Opening {menu_text(action.path)}"
     if k == "scroll":
         return f"Scrolling {name} {action.direction}" if name else f"Scrolling {action.direction}"
@@ -86,9 +88,25 @@ def past(step: Step, snapshot: Snapshot | None = None) -> str:
         if said.startswith(now):
             rest = said[len(now):]
             if then == "opened " and step.action.kind == "menu":
+                if len(step.action.path) == 1:
+                    return "opened " + rest          # "opened the Format menu"
                 return "chose " + rest
             return then + rest
     return said[:1].lower() + said[1:]
+
+
+_GERUNDS = (("Press ", "pressing "), ("Type ", "typing "), ("Replace ", "replacing "),
+            ("Choose ", "choosing "), ("Switch to ", "switching to "), ("Open ", "opening "))
+
+
+def declined(title: str) -> str:
+    """The reason a task stopped at a card the person said no to:
+    'Press an unnamed button in TextEdit' -> 'You said no to pressing an unnamed button in TextEdit'."""
+    text = " ".join(str(title or "").split()).rstrip("?").strip()
+    for card, doing in _GERUNDS:
+        if text.startswith(card):
+            return f"You said no to {doing}{text[len(card):]}"
+    return f"You said no to {text[:1].lower() + text[1:]}" if text else "You said no"
 
 
 def _join(items: list[str]) -> str:

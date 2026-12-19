@@ -235,10 +235,22 @@ def _open_reply(result: str, status: str) -> str:
 def _app_reply(result: str, status: str) -> str:
     """use_app's own result, lightly cleaned: it already says what it did."""
     text = str(result or "").strip()
-    if status != "succeeded" or not text or text.startswith("("):
+    if status not in ("succeeded", "needs_input") or not text or text.startswith("("):
         return failure_text(result, status)
     text = " ".join(text.split())[:300]
-    return text if text.endswith((".", "!", "?")) else text + "."
+    # The leads are for the main model (registry.classify_tool_outcome); the person
+    # reads one plain sentence: "Done: turned on Bold in TextEdit." -> "Turned on
+    # Bold in TextEdit." "One step taken: " keeps the rest of its sentence, which says
+    # the request was not checked as finished.
+    for lead in ("Done: ", "One step taken: ", "Needs an answer: "):
+        if text.startswith(lead):
+            text = text[len(lead):].strip()
+            break
+    text = text.replace("[asked by app control, not by the user]", "").strip()
+    if not text:
+        return failure_text(result, status)
+    text = text[0].upper() + text[1:]
+    return text if text.endswith((".", "!", "?", ")")) else text + "."
 
 
 def _current_level(result: str) -> int | None:
@@ -468,14 +480,85 @@ _APP_CONTROL_LEAD = re.compile(
 
 
 def _app_control(original: str, tools: set[str], app_control: bool) -> Instant | None:
-    if not app_control or "use_app" not in tools or not _APP_CONTROL_LEAD.match(original):
+    if not app_control or "use_app" not in tools:
         return None
     masked = _mask_quotes(original)
-    if _NOT_A_CONTROL.search(masked) or _TASTE.match(masked) or _IDIOM.match(masked):
+    if _NOT_A_CONTROL.search(masked):
+        return None
+    if _MENU_PATH.fullmatch(original) or any(rx.fullmatch(original) for rx in _MENU_BY_NAME):
+        return Instant("app", "use_app", {"task": original}, _app_reply)
+    if not _APP_CONTROL_LEAD.match(original) or _TASTE.match(masked) or _IDIOM.match(masked):
         return None
     if any(rx.fullmatch(original) for rx in _APP_CONTROL):
         return Instant("app", "use_app", {"task": original}, _app_reply)
     return None
+
+
+# --- a menu path -------------------------------------------------------------
+# "File > New", "File ▸ New", "File -> Export…", "click File > New", "go to
+# Format > Font > Bold", "choose New from the File menu", "in the File menu
+# choose New". service/screen/direct.py resolves every one of these with no model.
+# A bare path must start at a standard menu-bar title (or say "menu"), so "Boston ->
+# New York" or "price > 100" is not one; after a verb any Title Case first part counts
+# ("click TextEdit > Settings…", the app's own menu). Must NOT match: "5 > 3",
+# "cats > dogs", "home -> work", "Boston -> New York", "is File > New greyed out".
+
+_BAR_TITLES = (r"(?i:apple|file|edit|view|format|window|help|insert|go|history|bookmarks|tools|mailbox|"
+               r"message|image|table|arrange|share|controls|song|account|develop)")
+_SEP = r"\s*(?:>|▸|→|->)\s*"
+_ITEM = r"[A-Za-z0-9][\w.&'’…-]*(?:\s+[\w.&'’…-]+){0,4}"
+_MENU_VERB = _i(r"(?:click|choose|select|pick|open|go\s+to|use)(?:\s+on)?")
+_MENU_PATH = re.compile(
+    rf"(?:{_MENU_VERB}\s+(?:{_THE})?(?:{_BAR_TITLES}|[A-Z][\w.&'’-]*)(?:\s+{_i('menu')})?|"
+    rf"(?:{_THE})?{_BAR_TITLES}(?:\s+{_i('menu')})?|"
+    rf"(?:{_THE})?[A-Z][\w.&'’-]*\s+{_i('menu')})"
+    rf"(?:{_SEP}{_ITEM}){{1,3}}")
+_MENU_BY_NAME = [re.compile(p) for p in (
+    rf"{_i(r'(?:choose|select|pick|click)')}\s+(?:{_THE})?{_ITEM}\s+{_i(r'(?:from|in)\s+the')}\s+"
+    rf"(?:{_BAR_TITLES}|[A-Z][\w.&'’-]*)\s+{_i('menu')}",
+    rf"{_i(r'(?:in|from)\s+the')}\s+(?:{_BAR_TITLES}|[A-Z][\w.&'’-]*)\s+{_i('menu')}\s+"
+    rf"{_i(r'(?:choose|select|pick|click)')}\s+(?:{_THE})?{_ITEM}",
+)]
+
+
+# --- a request that names the app it is for -----------------------------------
+# "make a new document in TextEdit", "sort this by date in Numbers", "export this
+# as PDF in Preview": a plain order to do something inside an installed app that has
+# no Harbor tool of its own. The app must be installed (the name is checked against
+# the app folders, read only for a request of this shape), and Harbor's own tools keep
+# their apps: Mail, Messages, Calendar, Reminders, Notes, Contacts, Clock, Finder, the
+# web browsers, System Settings, Terminal and Harbor itself never match here. The
+# verbs are ones that need no writing from Harbor ("write", "draft", "send", "set"
+# and "open" are not among them). Must NOT match: "start a new note called Packing in
+# Notes", "add lunch in Calendar", "make a reservation in OpenTable" when it is not
+# installed, "create a meeting in Zoom" (a meeting), "make a list in English".
+
+_IN_APP = re.compile(
+    r"(?i:make|create|start|add|insert|sort|export|print|duplicate|rename|undo|redo|bold|italicize|"
+    r"underline|indent|outdent|align|center|centre|zoom|show|hide|switch|change)\s+.{1,120}?"
+    r"\s+(?i:in)\s+(?:(?i:the)\s+)?(?P<app>[A-Z][\w.+&-]*(?:\s+[A-Z0-9][\w.+&-]*){0,2})(?:\s+(?i:app))?")
+TOOL_APPS = frozenset({
+    "mail", "messages", "calendar", "reminders", "notes", "contacts", "clock", "finder", "safari",
+    "google chrome", "chrome", "firefox", "arc", "microsoft edge", "edge", "brave browser", "brave",
+    "opera", "orion", "system settings", "system preferences", "terminal", "iterm", "harbor",
+    "facetime", "phone", "maps", "weather", "stocks", "shortcuts", "app store",
+})
+
+
+def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps) -> Instant | None:
+    if not app_control or "use_app" not in tools or known_apps is None:
+        return None
+    m = _IN_APP.fullmatch(original)
+    if not m or _NOT_A_CONTROL.search(_mask_quotes(original)) or _IDIOM.match(original):
+        return None
+    spoken = m.group("app")
+    if " ".join(spoken.split()).casefold() in TOOL_APPS:
+        return None
+    known_apps = known_apps() if callable(known_apps) else known_apps
+    name = _resolve_app(spoken, known_apps or ())
+    if name is None or name.casefold() in TOOL_APPS:
+        return None
+    return Instant("app", "use_app", {"task": original}, _app_reply)
 
 
 # --- the entry point ---------------------------------------------------------
@@ -501,7 +584,9 @@ def match(text: str, *, tools: set[str] | frozenset[str], app_control: bool,
             return found
     if (found := _open(core, tools, known_apps)) is not None:
         return found
-    return _app_control(core, tools, app_control)
+    if (found := _app_control(core, tools, app_control)) is not None:
+        return found
+    return _in_named_app(core, tools, app_control, known_apps)
 
 
 # --- the turn's state --------------------------------------------------------

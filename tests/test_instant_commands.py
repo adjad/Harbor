@@ -803,3 +803,97 @@ def test_the_trace_marks_the_turn_instant(endpoint, monkeypatch):
     monkeypatch.setattr(diagnostics.Trace, "event", event)
     endpoint.request("mute")
     assert ("routed", "instant") in seen
+
+
+# --- app control: menu paths and a request that names its app ------------------
+# Real-app run of 2026-12-19: "File > New" and "make a new document in TextEdit" went
+# to the main model, which refused. These reach use_app with the person's words.
+
+EDIT_APPS = APPS | {"TextEdit", "Numbers", "Pages", "Keynote", "Mail", "Messages", "Reminders", "Finder",
+                    "Contacts", "Clock", "Terminal", "Zoom", "Slack", "Microsoft Word"}
+
+APP_TASKS = [
+    "File > New", "File ▸ New", "File -> Export…", "File → Export as PDF…", "file > new",
+    "Format > Font > Bold", "the File menu > New", "click File > New", "go to File > New",
+    "choose Edit > Select All", "click TextEdit > Settings…", "File > Save As…",
+    "choose New from the File menu", "select Export as PDF… from the File menu",
+    "pick Show Ruler in the Format menu", "in the File menu choose New",
+    "from the Format menu pick Make Plain Text",
+    "make a new document in TextEdit", "create a new spreadsheet in Numbers",
+    "sort this by date in Numbers", "export this as PDF in Pages", "add a slide in Keynote",
+    "insert a table in Microsoft Word", "make a new document in TextEdit please",
+    "can you make a new document in TextEdit", "add a heading in the Pages app",
+    "show the ruler in TextEdit", "change the font size in Pages",
+]
+
+
+@pytest.mark.parametrize("text", APP_TASKS)
+def test_menu_paths_and_named_apps_reach_use_app_with_the_words(text):
+    found = match(text, tools=ALL, app_control=True, known_apps=EDIT_APPS)
+    assert found is not None and found.tool == "use_app", text
+    assert found.args["task"] in text
+    # Off, or without the tool, nothing here is instant.
+    assert match(text, tools=ALL, app_control=False, known_apps=EDIT_APPS) is None
+    assert match(text, tools=ALL - {"use_app"}, app_control=True, known_apps=EDIT_APPS) is None
+
+
+APP_NOT_INSTANT = [
+    # arithmetic, comparisons, routes: not menu paths
+    "5 > 3", "x > y", "cats > dogs", "home -> work", "Boston -> New York", "price > 100",
+    "is File > New greyed out", "what does File > New do", "File > New and then type hello",
+    "don't click File > New", "File > New in 5 minutes", "File > New, then save",
+    # Harbor's own tools keep their apps, whatever the verb
+    "start a new note called Packing in Notes", "add lunch with Sam in Calendar",
+    "add milk in Reminders", "make a new folder in Finder", "add Sam in Contacts",
+    "start a timer in Clock", "make a new mailbox in Mail", "create a group in Messages",
+    "make a new window in Terminal", "add a bookmark in Safari",
+    # not an installed app, or not an app at all
+    "make a list in English", "create a budget in March", "add a slide in Canva",
+    "make a new document in textedit",
+    # shapes that need writing, sending or a person, not app control
+    "write a poem in Pages", "draft a letter in TextEdit", "send a message in Slack",
+    "create a meeting in Zoom", "make a reminder in Slack", "check my email in Mail",
+    "set an alarm in Clock", "open the report in Preview",
+    # the other tools' everyday requests
+    "send an email to Sam", "what's on my calendar", "remind me to call Mom", "text Sam I'm late",
+    "find the tax PDF", "what's the capital of Peru", "open Safari", "check my email",
+    "press release for the launch",
+]
+
+
+@pytest.mark.parametrize("text", APP_NOT_INSTANT)
+def test_near_misses_of_app_control_are_not_instant(text):
+    found = match(text, tools=ALL, app_control=True, known_apps=EDIT_APPS)
+    assert found is None or found.tool != "use_app", text
+
+
+def test_a_named_app_reads_the_app_folders_only_for_that_shape():
+    calls = []
+
+    def apps():
+        calls.append(1)
+        return EDIT_APPS
+    assert match("what's the weather", tools=ALL, app_control=True, known_apps=apps) is None
+    assert match("File > New", tools=ALL, app_control=True, known_apps=apps) is not None
+    assert calls == []
+    assert match("make a new document in TextEdit", tools=ALL, app_control=True, known_apps=apps) is not None
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("result,status,expected", [
+    ("Done: turned on Bold in TextEdit.", "succeeded", "Turned on Bold in TextEdit."),
+    ("One step taken: I chose File ▸ New in TextEdit. I have not checked that the request is finished.",
+     "succeeded", "I chose File ▸ New in TextEdit. I have not checked that the request is finished."),
+    ("Needs an answer: [asked by app control, not by the user] Which document?", "needs_input",
+     "Which document?"),
+    ("(Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed.)", "failed",
+     "Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed."),
+    ("(Could not finish in TextEdit: typing in Title didn't work: the app could not find it. "
+     "No step went through.)", "failed",
+     "Could not finish in TextEdit: typing in Title didn't work: the app could not find it. "
+     "No step went through."),
+])
+def test_app_control_replies_say_one_thing_once(result, status, expected):
+    said = reply_of("click Bold", result, status)
+    assert said == expected
+    assert "Done: Done" not in said and "Stopped: Stopped" not in said and "step(s)" not in said

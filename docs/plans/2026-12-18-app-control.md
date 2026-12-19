@@ -8,6 +8,12 @@ You ask, by voice or by typing, and Harbor presses the button, fills the field o
 picks the menu item in whatever app is in front: "click Export", "type hello in the
 search field", "open File, Export as PDF", "turn on Show Sidebar".
 
+"The app in front" means the app you are using. When you ask from Harbor's own panel
+or window, Harbor itself is in front, so it is the app you were using just before
+Harbor; the Harbor app brings that app back to the front before each reading and
+each step. If it cannot tell which app that was, or the app has quit, is hidden or
+will not come forward, you are told so in one plain sentence and nothing is done.
+
 Harbor reads the front window through macOS Accessibility as a list of elements. It
 never looks at pixels for this, so it needs no Screen Recording permission. The local
 model plans one small action at a time; nothing read from the screen leaves the Mac.
@@ -63,7 +69,40 @@ stopped."), unless an `open` or a switch key brought it there and either the req
 names that app or a card ("Switch to Mail?") was answered yes. When an action comes
 back without a new reading (it timed out, or the app said no after doing it), Harbor
 reads the window again before it judges anything or asks the model again; if that
-reading fails, the task ends.
+reading fails, the task ends. An app that comes to the front by itself mid-task is
+not asked about with a first-use card: the task stops there ("Notes came to the
+front, so I stopped."). Only a step meant to switch apps (`open`, a switch key) can
+raise a first-use card for the app it brings up.
+
+## How a request reaches app control
+
+Every place in Harbor that carries a person's words (the notch Ask box typed or by
+voice, the Harbor window's chat, and a prompt Brief or Day prefill into Ask) sends
+them to `/agent`. From there a request reaches `use_app` one of two ways, and only
+for a turn asked on this Mac, with app control on and this Mac's engine as the
+model:
+
+1. **Instant, no main model** (`service/router/instant.py`): a verb aimed at the
+   screen ("click Export", "type hello in the search field"), a menu path ("File >
+   New", "click File > New", "choose New from the File menu", "in the File menu
+   choose New"), a menu by its name ("open the Format menu"), or a plain order that
+   names an installed app without a Harbor tool of its own ("make a new document in
+   TextEdit"). The whole utterance must be the command; Mail, Messages, Calendar,
+   Reminders, Notes, Contacts, Clock, Finder, the browsers, Terminal, System
+   Settings and Harbor keep their own tools.
+2. **The main model**: on every such turn it gets `use_app`'s full schema from the
+   first step (not a name-only stub) and one rule line saying it can use menus and
+   buttons in the app in front. That adds about 130 prompt tokens (estimated at four
+   characters a token) and nothing at all when app control is off. Measured
+   2026-12-19: as a stub, the model refused "File > New" in 5-13 s.
+
+A paired phone's turn, a remote or cloud model, view-only mode and the off switch
+never see `use_app` at all; the tool refuses if it is called anyway.
+
+A menu named alone ("open the Format menu", "go to the View menu") is a `menu`
+action with one title: the app opens that menu-bar menu and leaves it open. The
+window reading carries no menu-bar titles, so only the standard titles and the app's
+own name are sent this way; anything else is left to the model.
 
 ## The action lines
 

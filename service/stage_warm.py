@@ -431,9 +431,15 @@ async def _warm() -> str | None:
     inner = _turn_client()
     capture = _CaptureClient(inner)
     try:
+        # Warmed as a turn asked on this Mac, so that with app control on the warmed
+        # prefix holds use_app's schema and rule as a real Ask turn does
+        # (agent.loop.app_control_offered). Nothing runs: the loop ends at its first
+        # model request, before any tool.
+        from service.screen.turn import started_here
         try:
-            await run_agent(capture, model, [{"role": "user", "content": WARM_PROMPT}],
-                            _discard, _NoApproval(), **kwargs)
+            with started_here(True):
+                await run_agent(capture, model, [{"role": "user", "content": WARM_PROMPT}],
+                                _discard, _NoApproval(), **kwargs)
         except _Sent:
             pass
     except asyncio.CancelledError:

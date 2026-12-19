@@ -137,6 +137,10 @@ class FirstUseDriver:
         self._ask = ask
         self._allowed: set[str] = set()
         self._refused: set[str] = set()
+        # The app of the task's first accepted reading, and whether the last action was
+        # meant to change the app in front (`open`, cmd+tab and the like).
+        self._first: str | None = None
+        self._switching = False
 
     async def _refusal(self, snap: Snapshot) -> str | None:
         from service.screen import risk, settings
@@ -148,15 +152,23 @@ class FirstUseDriver:
         name = _one_line(snap.app_name or snap.bundle_id or "this app", 60)
         said = f"You didn't allow Harbor to use {name}."
         if key in self._allowed:
+            self._first = self._first or key
             return None
         if not key or key in self._refused:
             return said
         verdict = settings.app_verdict(snap.bundle_id) if snap.bundle_id else None
         if verdict == "allow":
             self._allowed.add(key)
+            self._first = self._first or key
             return None
+        if self._first is not None and key != self._first and not self._switching:
+            # Another app came to the front by itself mid-task and is not allowed for good: the task stops there
+            # (the loop's own stop, in its words), with no first-use card for an app
+            # the person did not ask about. A step meant to switch apps still asks.
+            return f"{name} came to the front, so I stopped."
         if verdict != "deny" and await self._ask(snap):
             self._allowed.add(key)
+            self._first = self._first or key
             if snap.bundle_id and settings.app_verdict(snap.bundle_id) == "allow":
                 settings.remember_name(snap.bundle_id, name)    # "Always allow" was chosen
             return None
@@ -171,6 +183,8 @@ class FirstUseDriver:
 
     async def act(self, task_id: str, action: Action, node: Node | None, *,
                   observe: bool, max_nodes: int) -> ActResult:
+        from service.screen.loop import _switches_app
+        self._switching = _switches_app(action)
         result = await self._inner.act(task_id, action, node, observe=observe, max_nodes=max_nodes)
         if result.snapshot is not None and await self._refusal(result.snapshot) is not None:
             # The action ran: its own result stands. Only the window it left behind is
