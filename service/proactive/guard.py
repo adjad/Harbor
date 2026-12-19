@@ -490,17 +490,21 @@ def no_reply_mailbox(address: str) -> bool:
     return bool(sep and local and _NO_REPLY_LOCAL.search(local))
 
 
+_BRAND_TAIL = re.compile(r"(?:deals|offers|rewards|store|shop|news|team|support|official|inc|co)$")
+
+
 def brand_mailbox(name: str, address: str) -> bool:
     """A company writing as itself from its mailing host: the mailbox, the domain and the
-    display name are one word ("Pixel Barn" <pixelbarn@email.pixelbarn.com>). No person's
-    address is shaped like that, so it is evidence of its own beside the sending host."""
+    display name are one word ("Pixel Barn" <pixelbarn@email.pixelbarn.com>), but for a
+    sales word after the name ("Pixel Barn Deals"). It stops a drafted reply and, as one
+    more fact about the sender, never hides mail: the same address sends bills."""
     local, sep, domain = (address or "").strip().casefold().partition("@")
     if not sep or not (_ROLE_PLATFORM.search(domain) or _BULK_PLATFORM.search(domain)) or domain.endswith(".gov"):
         return False
     squash = lambda s: re.sub(r"[^a-z0-9]", "", str(s or "").casefold())
     mailbox = squash(local)
     return bool(len(mailbox) >= 3 and mailbox in {squash(label) for label in domain.split(".")[1:-1]}
-                and squash(name).startswith(mailbox))
+                and _BRAND_TAIL.sub("", squash(name)) == mailbox)
 
 
 def bulk_sender(name: str, address: str) -> bool:
@@ -569,13 +573,14 @@ _UNANSWERED_LOCAL = re.compile(
 # A sales or welcome mailbox: answered by nobody when the mail is a promotion.
 _SALES_LOCAL = re.compile(r"^(?:hello|hi|info|news|offers?|deals?|team|updates?|welcome|store|shop|members?|"
                           r"community|founders?|marketing|rewards?|events?)(?:$|[-_.+0-9])", re.I)
-# The line a designed mailing opens with for a reader whose app blocks pictures. Its question
-# mark asks the reader nothing, so it is never a request either (gist).
-PICTURES_FOOTER = (r"\b(?:unable to|can(?:'|’)?t|cannot|not able to|trouble|having trouble|problems?) "
-                   r"(?:see(?:ing)?|view(?:ing)?|load(?:ing)?|display(?:ing)?) "
-                   r"(?:the |these |this |any |our )?(?:images?|pictures|e-?mail|message|newsletter)\s*(?:\?|[|,:]?\s*(?:click|view|tap|read)\b)|"
-                   r"\b(?:images?|pictures) not (?:displaying|showing|loading)\b|"
-                   r"\bview (?:it |this (?:e-?mail |message )?)?(?:online|as a web ?page)\b")
+# The line a designed mailing opens with for a reader whose app blocks pictures: at the start
+# of a line, and followed by nothing or by "view online". Its question mark asks the reader
+# nothing, so it is never a request (gist) and never answered. It never hides mail: a person
+# can write "Can't see the images? Let me know". Every gap is bounded, so it costs no time.
+PICTURES_FOOTER = (r"(?:(?<=\n)|(?<![\s\S]))[ \t]{0,4}(?:unable to|can(?:'|’)?t|cannot|(?:having )?trouble) "
+                   r"(?:see(?:ing)?|view(?:ing)?|load(?:ing)?) (?:the |these |this |our )?"
+                   r"(?:images?|pictures|e-?mail|message|newsletter) ?\?"
+                   r"(?:[ \t]{0,4}(?:click|view|tap|open|read it) |[ \t]{0,4}(?:\n|$))")
 # A list's or a campaign's own footer, or a machine saying it is one.
 _BULK_FOOTER = re.compile(
     r"\bunsubscribe\b|\bview (?:this (?:e-?mail|message) )?in (?:your |a |the )?browser\b|"

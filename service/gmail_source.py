@@ -1906,7 +1906,8 @@ async def _sync_folders(http, account: str) -> None:
         rows.append(_FS.join(["F2", account, account, str(len(ids) - len(kept))]))
     # Which of this account's messages carry an unsubscribe option (email_tools.mark_unsubscribe).
     rows += [_FS.join(["B2", str(int(meta["ts"])), meta["sender_address"],
-                        "P" if "CATEGORY_PROMOTIONS" in (meta.get("labels") or ()) else ""])
+                        "P" if "CATEGORY_PROMOTIONS" in (meta.get("labels") or ())
+                        and "STARRED" not in (meta.get("labels") or ()) else "", meta["subject"]])
              for (owner, _id), meta in list(_meta.items())
              if owner == account and meta.get("unsubscribe") and meta.get("sender_address")]
     await _publish_mail(account, folders="\n".join(rows))

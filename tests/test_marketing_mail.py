@@ -1,6 +1,6 @@
 """Store ads never become a card or a drafted reply, and mail that matters still shows.
 
-A mailing's unsubscribe option reaches the service as "B2 epoch address kind" lines after the
+A mailing's unsubscribe option reaches the service as "B2 epoch address kind subject" lines after the
 folder rows. Every sender and message here is invented."""
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ def items(rows, **extra):
     return sources.mail_items(rows, mine={ME}, now=NOW, tz="America/Los_Angeles", linked=set(), own=ME, sent=[], **extra)
 
 
-def mark(*pairs, kind="P"):
-    return "".join(f"B2\x01{int(NOW - ago)}\x01{address}\x01{kind}\n" for address, ago in pairs)
+def mark(*messages, kind="P"):
+    return "".join(f"B2\x01{int(NOW - ago)}\x01{address}\x01{kind}\x01{subject}\n" for address, ago, subject in messages)
 
 
 @pytest.fixture(autouse=True)
@@ -39,43 +39,85 @@ def clean(monkeypatch):
 
 
 @pytest.mark.parametrize("body", ["", AD, "Our best laptop yet. Can you believe the price?"])
-def test_a_store_writing_as_itself_is_never_an_item(body):
-    assert items([row("Pixel Barn", STORE, 'Laptop 16" w/ 48GB memory $3499', body)]) == []
+def test_a_store_writing_as_itself_is_never_answered_and_its_promotions_are_left_out(body):
+    ad = row("Pixel Barn", STORE, 'Laptop 16" w/ 48GB memory $3499', body)
+    assert all(guard.no_reply_expected(i) and not i["person"] for i in items([ad]))
+    assert items([{**ad, "unsubscribe": True, "promotions": True}]) == []
+
+
+@pytest.mark.parametrize("subject", ["Your bill is due Friday", "Your invoice", "Your order is ready for pickup",
+                                     "Application deadline Friday", "Interview times", "Appointment confirmed for Tuesday"])
+@pytest.mark.parametrize("marks", [{}, {"unsubscribe": True}, {"unsubscribe": True, "promotions": True}])
+def test_a_companys_own_address_still_brings_its_bills(subject, marks):
+    assert len(items([row("Pixel Barn", STORE, subject, **marks)])) == 1
 
 
 def test_a_persons_address_is_not_a_brand():
     for name, address in (("Kim Lee", "kim@mail.pixelbarn.com"), ("Pixel Barn", "pixelbarn@pixelbarn.com"),
-                          ("Sam Smith", "smith@mail.smith.com"), ("Pat", "pat@mail.agency.gov"), ("", "")):
+                          ("Sam Smith", "smith@mail.smith.com"), ("Pat Lee", "pat@mail.pat.org"), ("Pat", "pat@mail.agency.gov"), ("", "")):
         assert not guard.brand_mailbox(name, address), address
     assert guard.brand_mailbox("Pixel Barn Deals", STORE)
 
 
-def test_the_pictures_line_is_a_footer_and_no_question():
-    for line in ("Unable to see images?", "Can't view this email? Click here", "Images not displaying?", "View online"):
+def test_the_pictures_line_is_no_question():
+    for line in ("Unable to see images?", "Can't view this email? Click here", AD, "Hello\nTrouble viewing this email?\nSale"):
         assert guard._BULK_FOOTER.search(line) and gist._BOILERPLATE.search(line), line
-    for line in ("I can't see the images in your deck, can you resend?", "Are you unable to view the report?",
-                 "Can you see the images I sent?", "I'm having trouble viewing the message board"):
-        assert not guard._BULK_FOOTER.search(line), line
 
 
-def test_marks_reach_every_copy_by_address_and_time(monkeypatch):
-    monkeypatch.setattr(E, "_swift_folders", mark((STORE, 3600)) + "B2\x01bad\x01x\nB2\x01\nB2\n")
-    rows = [row("Pixel Barn", STORE, "A"), row("Pixel Barn", STORE, "B", ago=3600 + 200),
-            row("Pixel Barn", STORE, "C", ago=90000), row("Kim", "kim@work.example", "D")]
-    assert [bool(r.get("unsubscribe")) for r in E.mark_unsubscribe(rows)] == [True, True, False, False]
-    assert rows[0]["promotions"] and rows[1]["promotions"]
-    E.cache_folder_headers(mark((STORE, 3600), kind=""))
+@pytest.mark.parametrize("name, address, body", [
+    ("Dana Reyes, Program Manager", "dana@acme.example", "The agenda is ready, you can view it online. Can you approve it by Friday?"),
+    ("Jane Roe", "jane@apple.com", "You can view it online. Can you send comments today?"),
+    ("Jane Roe", "jane@mail.acme.example", "The images not loading on your page are mine. Can you swap them today?"),
+    ("Jane Roe", "jane@apple.com", "Can't see the images? Let me know and I'll send them again."),
+    ("Jane Roe", "jane@mail.acme.example", "I can't see the images in your deck, can you resend?"),
+])
+def test_a_person_writing_about_pictures_is_a_person(name, address, body):
+    found = items([row(name, address, "Agenda", body)])
+    assert len(found) == 1 and found[0]["person"] and not guard.no_reply_expected(found[0])
+
+
+@pytest.mark.parametrize("gap", [" ", "\n", "\t", "\u00a0"])
+def test_the_pictures_line_costs_no_time(gap):
+    began = time.process_time()
+    for text in ("can't view this email" + gap * 20_000 + "x", gap * 20_000, ("unable to see images" + gap) * 1_000):
+        sources.bulk_signals(row("Kim", "kim@work.example", "Hi", text))
+        gist._BOILERPLATE.search(text)
+    assert time.process_time() - began < 1.5
+
+
+def test_a_footer_after_blank_lines_is_still_found():
+    for text in ("See you.\n\n  \nUnsubscribe", "Hi\n\n\nunsubscribe here", "Done.  Manage your preferences", "unsubscribe",
+                 "Hi \t\n\t\n you are subscribed to this"):
+        assert E._LIST_FOOTER.search(E._QUOTED_MAIL_HISTORY.split(text)[0]), repr(text)
+    for text in ("Please unsubscribe me", "Hi\n\n\nOn Monday Kim wrote:\nunsubscribe", "Hi\n\n > unsubscribe"):
+        assert not E._LIST_FOOTER.search(E._QUOTED_MAIL_HISTORY.split(text)[0]), repr(text)
+
+
+def test_a_mark_is_one_messages(monkeypatch):
+    monkeypatch.setattr(E, "_swift_folders", mark((STORE, 3600, "Big  sale")) + "B2\x01bad\x01x\x01P\x01s\nB2\x01\nB2\n")
+    rows = [row("Pixel Barn", STORE, "Big sale"), row("Pixel Barn", STORE, "RE: big sale", ago=3600 + 60),
+            row("Pixel Barn", STORE, "Big sale", ago=3600 + 200), row("Pixel Barn", STORE, "Your ticket"),
+            row("Kim", "kim@work.example", "Big sale")]
+    assert [bool(r.get("promotions")) for r in E.mark_unsubscribe(rows)] == [True, True, False, False, False]
+    E.cache_folder_headers(mark((STORE, 3600, "A"), kind=""))
     receipt = E.mark_unsubscribe([row("Pixel Barn", STORE, "A")])[0]
     assert receipt["unsubscribe"] and "promotions" not in receipt
 
 
+@pytest.mark.parametrize("subject", ["Hello", ""])
+def test_an_ad_never_hides_a_later_message_of_the_same_subject(subject):
+    ad = row("Nadia Cole", "nadia@growth.example", subject, "Big sale", ago=4 * 86400, unsubscribe=True, promotions=True)
+    found = items([ad, row("Nadia Cole", "nadia@growth.example", subject, "Can you meet Tuesday?")])
+    assert len(found) == 1 and "Tuesday" in found[0]["text"] and not guard.no_reply_expected(found[0])
+
+
 def test_a_google_accounts_marks_count_too(monkeypatch):
-    monkeypatch.setattr(E, "_external_accounts", {"g": {"folders": mark(("deals@shop.example", 3600))}})
+    monkeypatch.setattr(E, "_external_accounts", {"g": {"folders": mark(("deals@shop.example", 3600, "A"))}})
     assert E.mark_unsubscribe([row("Shop", "deals@shop.example", "A")])[0]["unsubscribe"] is True
 
 
 def test_marks_are_no_folder_mail(monkeypatch):
-    E.cache_folder_headers(mark((STORE, 3600)))
+    E.cache_folder_headers(mark((STORE, 3600, "A")))
     assert E.folder_rows() == [] and E.folder_cuts() == []
 
 
@@ -88,7 +130,11 @@ def test_an_unsubscribe_option_stops_a_reply_but_never_hides_mail():
 
 
 @pytest.mark.parametrize("subject", ["Scholarship deadline Friday", "Your application", "Your order shipped",
-                                     "Lease renewal", "Class registration opens", "Your refund", "RSVP by Monday"])
+                                     "Lease renewal", "Class registration opens", "Your refund", "RSVP by Monday",
+                                     "Your appointments this week", "Your bills for October", "New invoices",
+                                     "Your statements are ready", "Two interviews to confirm", "Your prescriptions are ready",
+                                     "Your trial ends tomorrow", "Here are your tickets",
+                                     "Action required: confirm your attendance"])
 def test_promotions_naming_something_that_matters_still_show(subject):
     found = items([row("Nadia Cole", "nadia@growth.example", subject, "Details inside.", unsubscribe=True, promotions=True)])
     assert len(found) == 1 and guard.no_reply_expected(found[0])
@@ -100,6 +146,10 @@ def test_promotions_naming_something_that_matters_still_show(subject):
     ("Acme Careers", "careers@acme.example", "Your application status has changed", "Sign in to see it."),
     ("My Bank", "service@mybank.example", "Suspicious activity on your card", "Did you make this purchase?"),
     ("Biology 10", "staff@biology.university.edu", "Quiz 2 due Friday", "Please submit by 5pm Friday."),
+    ("Landlord", "office@homes.example", "An update", "Your deposit of $300 is due Friday."),
+    ("Council", "parks@city.gov.uk", "Trail closures this week", "Two trails close on Monday."),
+    ("Base Office", "news@navy.mil", "Gate hours", "The gate closes at 6."),
+    ("State Office", "desk@dept.state.ca.us", "Office hours", "We close at 4."),
     ("Parks Office", "parks@city.gov", "Trail closures this week", "Two trails close on Monday."),
 ])
 def test_important_mail_with_an_unsubscribe_option_still_shows_without_a_reply(name, address, subject, body):
@@ -110,6 +160,13 @@ def test_important_mail_with_an_unsubscribe_option_still_shows_without_a_reply(n
 def test_a_class_list_stays_listed_without_a_reply():
     found = items([row("Prof Larkin", "larkin@university.edu", "Room change tomorrow", "We meet in Hall 4.", unsubscribe=True, promotions=True)])
     assert len(found) == 1 and guard.no_reply_expected(found[0])
+
+
+def test_the_day_is_not_cut_by_an_unsubscribe_option(monkeypatch):
+    from service.assistant import daily_workspace
+    ask = row("Oak Street Office", "support@oakst.example", "Form", "Can you send us the signed form by Friday?")
+    monkeypatch.setattr(E, "_swift_folders", mark(("support@oakst.example", 3600, "Form")))
+    assert len(daily_workspace.important_email_rows([ask])) == 1
 
 
 def test_someone_the_user_knows_or_wrote_to_is_untouched():
@@ -130,3 +187,9 @@ def test_a_reply_card_goes_once_its_mail_is_found_to_be_mass_mail():
                             done_todos={}, now=NOW, since=NOW - 60, limit=5)
     assert len(kept(item)) == 1
     assert kept({**item, "bulk_signs": ["unsubscribe"]}) == [] and kept({**item, "person": False}) == []
+
+
+def test_a_saved_contact_at_their_own_domain_can_be_answered(monkeypatch):
+    monkeypatch.setattr(mail_known, "read_contact_addresses", lambda: {"kim@mail.kim.org"})
+    found = items([row("Kim", "kim@mail.kim.org", "Saturday", "Can you come at 5?")])
+    assert found and found[0]["person"] and not guard.no_reply_expected(found[0])

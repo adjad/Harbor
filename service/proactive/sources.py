@@ -566,20 +566,38 @@ DECISIVE_BULK = frozenset({"list_header", "list_platform", "no_reply", "list_mai
 # is an Apple employee, not two signs. Footer, sales words and a list's tag are the
 # content's one fact. The recipients' shape and a marketing service's Message-ID
 # are each their own.
-_SIGN_FAMILY = {"sender_local": "sender", "sender_domain": "sender", "sender_name": "sender",
+_SIGN_FAMILY = {"sender_local": "sender", "sender_domain": "sender", "sender_name": "sender", "sender_brand": "sender",
                 "footer": "content", "promo": "content", "list_tag": "content"}
 # Sales wording in the message's own opening (narrow: a friend's "garage sale?"
 # alone is one sign of content and nothing else).
 _BODY_PROMO = re.compile(r"\b(?:\d+% off|save \d+%?|shop now|new arrivals|limited time|coupon|promo code|"
                          r"job alerts?|jobs? (?:for you|near you|matching)|new jobs?)\b", re.I)
+# The mail app's marks are about one message, never shared with a copy or a later one of the
+# same subject: each copy is marked on its own (email_tools.mark_unsubscribe).
+_OWN_SIGNS = frozenset({"unsubscribe", "promotions"})
+# What never counts against someone the user knows.
+_KNOWN_IGNORES = _OWN_SIGNS | {"sender_brand"}
 # Words in a subject that can mean something the user owes, waits for or could lose. Mail
 # carrying one is never hidden for being filed under Promotions.
 _MATTERS = re.compile(
-    r"\b(?:bill|invoice|statement|payment|paid|past due|due|overdue|balance|refund|renew\w*|expir\w*|cancel\w*|"
-    r"lease|rent|appointment|reservation|booking|itinerary|flight|tax(?:es)?|tuition|financial aid|fafsa|scholarships?|"
-    r"grants?|enrol\w*|registration|deadlines?|applications?|admissions?|interview|offer letter|order(?:ed|s)?|"
-    r"shipped|shipment|deliver(?:y|ed)|insurance|policy|claim|security|password|verif\w*|sign[- ]in|account|"
-    r"rsvp|exam|class(?:es)?|jury|court|prescription|results?|recall)\b", re.I)
+    r"\b(?:bills?|billing|invoices?|statements?|payments?|paid|deposits?|due|overdue|balances?|refunds?|fees?|fines?|"
+    r"renew\w*|expir\w*|cancel\w*|reschedul\w*|postpone\w*|leases?|rent|housing|contracts?|trials?|"
+    r"appointments?|reservations?|bookings?|itinerar\w*|flights?|tickets?|check[- ]?in|"
+    r"tax(?:es)?|tuition|financial aid|fafsa|scholarships?|grants?|"
+    r"enrol\w*|regist\w*|deadlines?|appl(?:y|ied|ications?)|admissions?|admitted|accepted|interviews?|offer letter|"
+    r"hired|hiring|assessments?|orders?|ordered|receipts?|shipped|shipments?|shipping update|deliver(?:y|ies|ed)|packages?|"
+    r"insurance|polic(?:y|ies)|claims?|benefits?|security|passwords?|passcodes?|verif\w*|sign[- ]?in|log[- ]?in|accounts?|"
+    r"rsvps?|invit\w*|meetings?|attend\w*|confirm\w*|exams?|class(?:es)?|courses?|jury|court|legal|settlement|"
+    r"prescriptions?|results?|doctors?|clinic|health|vaccin\w*|recalls?|outages?|urgent|important|action (?:required|needed)|"
+    r"required|requires|respond|response|reply)\b", re.I)
+# The same in a message's opening, where every ad says "order" or "account": only wording
+# that is about the reader's own business.
+_OWED = re.compile(
+    r"\b(?:past|amount|payment|balance|now) due\b|\b(?:is|are|was) (?:now |over)?due\b|\boverdue\b|"
+    r"\baction (?:is )?(?:required|needed)\b|\byour (?:\w{1,20} )?(?:appointment|reservation|deposit|application|claim|"
+    r"prescription|refund|interview|payment|invoice|bill|lease|flight|tickets?|enrollment|registration|policy)\b", re.I)
+# A government, military or school address, in the US or elsewhere.
+_AGENCY = re.compile(r"[.@](?:(?:edu|gov|mil|gob|gouv|gc|ac|nhs)(?:\.[a-z]{2,3})?|nhs\.uk|(?:state|k12)\.[a-z.]{2,8})$", re.I)
 # A mailing list's own subject tag: lowercase, no spaces ("[psychugrads]", "[cs-101]").
 # A person's tag ("[URGENT]", "[Draft]") is not one.
 _LIST_TAG = re.compile(r"^\s*(?:(?i:re|fwd?)\s*:\s*)*\[(?=[^\]]*[a-z])[a-z0-9._-]{3,40}\]")
@@ -593,7 +611,8 @@ def bulk_signals(row: dict) -> set[str]:
                   Receipts, class lists and application updates carry one too, so it stops a
                   reply and never hides mail: is_bulk does not count it;
     "promotions"  the mail app also filed it under Promotions, no school or agency sent it, and its
-                  subject names nothing the user could owe or lose (_MATTERS);
+                  subject and opening name nothing the user could owe or lose
+                  (_MATTERS, _OWED);
     "sender_brand" a company writing as itself from its mailing host (guard.brand_mailbox);
     "no_reply"    a no-reply mailbox (guard.no_reply_mailbox);
     "list_mailbox" a machine's or a list's own mailbox (guard.list_mailbox: notifications@, alerts@);
@@ -610,8 +629,8 @@ def bulk_signals(row: dict) -> set[str]:
     from service.assistant.daily_workspace import (_DIGEST_SUBJECT, _PROMO_SENDER, _PROMO_SUBJECT, _QUOTED_HISTORY,
                                                    _SUBSCRIBED_SUBJECT, _WITHHELD_AUTH_SUBJECT, display_name)
     from service.assistant.mail_gists import _list_footer
-    from service.proactive.guard import (PICTURES_FOOTER, brand_mailbox, list_mailbox, list_platform,
-                                         no_reply_mailbox, sender_signs)
+    from service.proactive.guard import (brand_mailbox, list_mailbox, list_platform, no_reply_mailbox,
+                                         sender_signs)
     from service.tools.email_tools import (_BROADCAST_LOCAL, _ESP_MESSAGE_ID, _MARKETING_SUBJECT, _NEWSLETTER_RE,
                                            digest_category, is_broadcast, is_machine_sender)
     from service.tools.imessage_tools import redact_summary_codes
@@ -623,8 +642,8 @@ def bulk_signals(row: dict) -> set[str]:
         signs.add("list_header")
     if row.get("unsubscribe"):
         signs.add("unsubscribe")
-        if row.get("promotions") and not _school_sender(row) and not address.endswith((".edu", ".gov")) \
-                and not _MATTERS.search(subject):
+        if row.get("promotions") and not _school_sender(row) and not _AGENCY.search(address) \
+                and not _MATTERS.search(subject) and not _OWED.search(str(row.get("body") or "")[:1500]):
             signs.add("promotions")
     if brand_mailbox(name, address):
         signs.add("sender_brand")
@@ -664,7 +683,7 @@ def bulk_signals(row: dict) -> set[str]:
     # quotes a newsletter ("Count me in!" above its "Unsubscribe") is not bulk.
     own = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0]
     if re.search(r"\bunsubscribe\b|manage (?:your )?(?:email )?preferences|"
-                 r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this|" + PICTURES_FOOTER, own, re.I) \
+                 r"view (?:this email )?in (?:your )?browser|you(?:'|’)re receiving this", own, re.I) \
             or _list_footer(row):
         signs.add("footer")
     # A [tag] subject is no mark of a list by itself (_LIST_TAG): people write
@@ -1160,7 +1179,7 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
     by_copy: dict[tuple, set[str]] = {}
     for row in rows:
         if copy(row) != ("", ""):
-            by_copy.setdefault(copy(row), set()).update(signs_of[id(row)])
+            by_copy.setdefault(copy(row), set()).update(signs_of[id(row)] - _OWN_SIGNS)
     for row in rows:
         signs_of[id(row)] |= by_copy.get(copy(row), set())
     # Whom the user already knows: a saved contact, or someone their own Sent mail
@@ -1272,9 +1291,9 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         # real address at all is as untrustworthy as one dressed up.
         odd = any(odd_sender(m) or not _address(m) for m in messages)
         shown_signs = sorted(signs_of[id(people[-1])]) if people else []
-        if "unsubscribe" in shown_signs and known(people[-1]):
+        if _KNOWN_IGNORES & set(shown_signs) and known(people[-1]):
             # Someone the user knows, writing through a list or a mailing tool, can be answered.
-            shown_signs = [sign for sign in shown_signs if sign not in ("unsubscribe", "promotions")]
+            shown_signs = [sign for sign in shown_signs if sign not in _KNOWN_IGNORES]
         if reason == "doc_comment":
             who = _DOC_APP.sub("", who).strip() or who
         subject = shown_title(raw_subject, who, school=reason == "school" or school_mail(last_in)) or NO_SUBJECT

@@ -246,7 +246,7 @@ def important_email_rows(snapshot, *, now=None):
     """
     import time
     from service.tools.email_tools import (_MARKETING_SUBJECT, _NEWSLETTER_RE, RawEmailSnapshot, attention_mail_rows,
-                                           critical_account_mail, digest_category, mark_unsubscribe)
+                                           critical_account_mail, digest_category)
     from service.proactive import planted
     from service.tools.imessage_tools import important_message_reason
     out = []
@@ -256,9 +256,6 @@ def important_email_rows(snapshot, *, now=None):
         source = getattr(snapshot, "rows", snapshot)
     rows = sorted(source, key=lambda r: r["ts"], reverse=True)[:200]
     skip = mass_mail_filter(rows)
-    # What the mail app says carries an unsubscribe option, read from copies: rows stay as given.
-    unsubscribable = {id(row) for row, copy in zip(rows, mark_unsubscribe([dict(r) for r in rows]))
-                      if copy.get("unsubscribe")}
     pending = []         # (row, category, body or None when bulk), in order
     for row in rows:
         if critical_account_mail(row):
@@ -270,8 +267,7 @@ def important_email_rows(snapshot, *, now=None):
         category = digest_category(row)
         identity = f"{row.get('sender', '') or ''} {row.get('sender_address', '') or ''}"
         bulk = (category == "social" or bool(_MARKETING_SUBJECT.search(row.get("subject", "") or ""))
-                or bool(_NEWSLETTER_RE.search(identity)) or bool(_BULK_BODY.search(body))
-                or id(row) in unsubscribable)
+                or bool(_NEWSLETTER_RE.search(identity)) or bool(_BULK_BODY.search(body)))
         pending.append((row, category, None if bulk else body))
     requests = iter(_request_lines([body for _row, category, body in pending
                                     if category is not None and body is not None]))
