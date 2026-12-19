@@ -452,7 +452,8 @@ def store_events(account: str, items: list[dict], store=None, *, covered_until: 
     """Replace this account's Google rows with `items` (an account-scoped
     replace-set: other accounts and EventKit rows are untouched). Upserts by
     (source_id, when_ts) like AssistantStore.sync_source, so a row keeps its id
-    and notify_log across refreshes.
+    and notify_log across refreshes, and its id when the event moves (store.moved_events;
+    here every occurrence has a source_id of its own).
 
     ``covered_until``: the fetch stopped at its cap, so only rows starting before it that were
     not fetched are gone; later rows were never read and are kept."""
@@ -467,10 +468,12 @@ def store_events(account: str, items: list[dict], store=None, *, covered_until: 
         native = {_dupe_key(r["title"], r["when_ts"]) for r in db.execute(
             "SELECT title, when_ts FROM commitments WHERE source='calendar' AND status='active' "
             "AND (source_id IS NULL OR substr(source_id,1,?)<>?)", (len(PREFIX), PREFIX))}
-        existing = {(r["source_id"], r["when_ts"]): r["id"] for r in db.execute(
-            "SELECT id, source_id, when_ts FROM commitments WHERE source='calendar' "
-            "AND substr(source_id,1,?)=?", (len(prefix), prefix))}
-        seen = set()
+        rows = db.execute(
+            "SELECT id, source_id, when_ts, status, updated_at, context, account FROM commitments "
+            "WHERE source='calendar' AND substr(source_id,1,?)=?", (len(prefix), prefix)).fetchall()
+        existing = {(r["source_id"], r["when_ts"]): r["id"] for r in rows}
+        seen: set[tuple] = set()
+        accepted = []
         for it in items:
             sid = str(it.get("source_id") or "")
             if not sid.startswith(prefix) or it.get("when_ts") is None:
@@ -481,6 +484,13 @@ def store_events(account: str, items: list[dict], store=None, *, covered_until: 
             if key in seen:
                 continue
             seen.add(key)
+            accepted.append((it, sid, key))
+        from service.assistant.store import keep_moved_row, moved_events
+        for key, cid in moved_events(rows, seen, {"coverage_end": covered_until}, now).items():
+            keep_moved_row(db, cid, key[1], now)
+            existing = {k: v for k, v in existing.items() if v != cid}
+            existing[key] = cid
+        for it, sid, key in accepted:
             cid = existing.get(key) or uuid.uuid4().hex
             db.execute(_UPSERT, (cid, sid, it.get("kind", "meeting"), it.get("title") or "(untitled)",
                                  it.get("context"), it.get("organizer"), account.lower(), key[1],

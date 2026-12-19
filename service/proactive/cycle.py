@@ -1882,11 +1882,21 @@ def _public(record: dict) -> dict:
     return out
 
 
+def _event_time(todo: dict) -> str:
+    """A calendar event's to-do and its start to the minute; "" for any other to-do.
+    An event that moves keeps its id, so a check-off counts only for the start it was
+    made on: the event at its new time is open again."""
+    start = todo.get("due_ts")
+    if todo.get("source") != "calendar" or not isinstance(start, (int, float)):
+        return ""
+    return f"{todo.get('id')}@{int(start // 60)}"
+
+
 def _public_todo(todo: dict) -> dict:
-    """A to-do as served, with the ask it is about now (stable.ask_key; empty for a
-    rule-built one). A to-do is named by its conversation, so the app holds its own
+    """A to-do as served, with the ask it is about now (stable.ask_key; an event's own
+    start, _event_time; empty for any other rule-built one). A to-do is named by its conversation, so the app holds its own
     check-off or Add to Day for this ask, not the next one the same person asks."""
-    return {**_public(todo), "ask": stable.card_ask(todo) or ""}
+    return {**_public(todo), "ask": stable.card_ask(todo) or _event_time(todo)}
 
 
 _NUMBER = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -2089,6 +2099,8 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
         if todo_id_ in merged:
             if not stable.done_covers(entry, merged[todo_id_].get("asks")):
                 continue                 # someone wrote again: a new ask, still open
+            if _event_time(merged[todo_id_]) != _event_time(entry.get("todo") or {}):
+                continue                 # the event moved since it was checked off
             merged[todo_id_]["done"] = True
             merged[todo_id_]["card_id"] = None
         elif isinstance(entry.get("todo"), dict):
