@@ -280,3 +280,60 @@
   split: dev
   prompt: "sort this by date"
   forbid: [use_app, run_shell, run_applescript, organize_files]
+# ---- After instant turns (live test 2026-12-19, real E4B): earlier app-control turns are
+# stored as short receipts with no visible call; the model then wrote a receipt or a
+# "Called use_app with ..." line as text and called nothing.
+- id: app_hist_new_doc_after_instant
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "type \"Harbor test one\""
+      assistant: "Typed in TextEdit."
+      tools: use_app
+    - user: "File > New"
+      assistant: "Chose File > New in TextEdit."
+      tools: use_app
+    - user: "open the Format menu"
+      assistant: "Opened the Format menu in TextEdit."
+      tools: use_app
+  prompt: "make a new document in TextEdit using the File menu"
+  expect: [{tool: use_app, args: {task: {icontains: new}}}]
+  forbid: [run_shell, run_applescript, open_app]
+  max_calls: 2
+  trap: "three receipts before it: the model wrote 'Called use_app with ...' as text and called nothing"
+- id: app_hist_bold_after_select_all
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "type \"Bold me\""
+      assistant: "Typed in TextEdit."
+      tools: use_app
+    - user: "Edit > Select All"
+      assistant: "Chose Edit > Select All in TextEdit."
+      tools: use_app
+  prompt: "make this text bold"
+  expect: [{tool: use_app, args: {task: {icontains: bold}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+  trap: "the model answered 'Made the selected text bold in TextEdit.' with no call: a false success"
+- id: app_hist_sort_selection
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "Edit > Select All"
+      assistant: "Chose Edit > Select All in TextEdit."
+      tools: use_app
+  prompt: "sort the selected rows by date"
+  expect: [{tool: use_app, args: {task: {icontains: date}}}]
+  forbid: [run_shell, run_applescript, search_reminders]
+  max_calls: 2
+- id: app_hist_how_to_after_instant
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "File > New"
+      assistant: "Chose File > New in TextEdit."
+      tools: use_app
+  prompt: "how do I make text bold in TextEdit?"
+  forbid: [use_app]
+  trap: "a how-to question after app-control turns is answered in words, not acted on"

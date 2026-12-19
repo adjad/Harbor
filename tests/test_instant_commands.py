@@ -983,9 +983,13 @@ def test_there_are_forty_near_misses_or_more():
 
 def test_in_a_conversation_a_bare_this_goes_to_the_model():
     # Right after Harbor said something, "this" may mean its answer.
-    for text in ("sort this by date", "print this", "make this text bold"):
+    for text in ("sort this by date", "print this", "make this bold", "export this as a PDF",
+                 "sort this list by name", "zoom in on this document", "make this song bold"):
         assert match(text, tools=ALL, app_control=True, known_apps=APPS, conversation=True) is None
-    for text in ("start a new note called Packing in this app", "turn on shuffle in Music"):
+    # An object that names text or the selection stays instant (live test 2026-12-19).
+    for text in ("start a new note called Packing in this app", "turn on shuffle in Music",
+                 "make this text bold", "make the selected text italic", "bold the selection",
+                 "underline this paragraph", "sort the selection by name", "sort the selected rows by date"):
         found = match(text, tools=ALL, app_control=True, known_apps=APPS, conversation=True)
         assert found is not None and found.tool == "use_app"
 

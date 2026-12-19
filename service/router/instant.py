@@ -700,6 +700,18 @@ _DEICTIC = [re.compile(p, re.I) for p in (
     rf"(?:start|make|create|add|open)\s+(?:a\s+|an\s+)?(?:new\s+|blank\s+|empty\s+)?{_NEW_THING}"
     r"(?:\s+(?:called|named|titled)\s+[\w'’ -]{1,40}?)?\s+in\s+this\s+(?:app|window)",
 )]
+# After Harbor has spoken, a bare "this" may mean its answer, but an object that names
+# text or the selection does not: formatting and sorting with one stay instant
+# (live test 2026-12-19: "make this text bold" went to the model, which wrote a
+# receipt and called nothing).
+_NAMED_TEXT = (r"(?:this\s+(?:text|paragraph|line|word|words|sentence|heading|title|cell|cells)|the\s+selection|"
+               r"the\s+selected\s+(?:text|words?|cells?))")
+_NAMED_ROWS = r"(?:the\s+selection|the\s+selected\s+(?:text|words?|cells?|rows?|items?|files?|photos?))"
+_IN_CONVERSATION = [re.compile(p, re.I) for p in (
+    rf"sort\s+{_NAMED_ROWS}(?:\s+by\s+{_SORT_KEY})?(?:\s+(?:ascending|descending))?{_WHERE}?",
+    rf"(?:make|turn|set)\s+{_NAMED_TEXT}\s+{_FORMAT}{_WHERE}?",
+    rf"(?:bold|italicize|italicise|underline|center|centre|strike\s+through)\s+{_NAMED_TEXT}{_WHERE}?",
+)]
 # Shuffle and repeat are controls in the player: mac_media only plays, pauses and skips.
 _SHUFFLE = re.compile(
     r"(?:(?:turn|switch|set)\s+(?:on|off)\s+(?:shuffle|repeat)|(?:turn|switch|set)\s+(?:shuffle|repeat)\s+(?:on|off)|"
@@ -726,6 +738,8 @@ def _deictic(core: str, tools: set[str], app_control: bool, conversation: bool) 
     if _SHUFFLE.fullmatch(core):
         return Instant("app", "use_app", {"task": core}, _app_reply)
     if conversation and not _IN_THIS_APP.search(masked):
+        if any(rx.fullmatch(core) for rx in _IN_CONVERSATION):
+            return Instant("app", "use_app", {"task": core}, _app_reply)
         return None
     if any(rx.fullmatch(core) for rx in _DEICTIC):
         return Instant("app", "use_app", {"task": core}, _app_reply)

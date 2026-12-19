@@ -4953,6 +4953,7 @@ async def run_agent(
     from service.router.common_claims import explicit_calculation
     calc_expression = "" if test_mode else explicit_calculation(memory_query)
     calc_host_ran = False
+    app_host_ran = False
     ask_scale = 1.0
     ask_tool_calls: Counter = Counter()
     ask_blocked: set[str] = set()
@@ -5621,6 +5622,41 @@ async def run_agent(
                 else:
                     failed_tools.add("calculate")
                 continue
+            # A reply that says an app action was done, or use_app called, on a turn
+            # that offered use_app and called no tool (live test 2026-12-19: "Made the
+            # selected text bold in TextEdit." with nothing run). Never shown. An order
+            # in the person's own words runs use_app once, through the same policy,
+            # card and audit path; anything else gets one plain sentence instead.
+            app_claim_tool = (get_tool("use_app") if not test_mode and not app_host_ran and not attempted_tools
+                              and "use_app" in allowed_names and "use_app" not in forbidden_tools
+                              and app_control_offered(client) else None)
+            if app_claim_tool is not None:
+                from service.model_only import strip_think as _strip_think
+                from service.router import instant as _instant
+                from service.screen import claim as _claim
+                if _claim.claims_app_action(_strip_think(msg.get("content") or ""),
+                                            _instant.installed_app_names):
+                    app_host_ran = True
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    app_args = {"task": " ".join(guard_prompt.split())[:500]}
+                    app_dec = tool_policy(app_claim_tool, app_args)
+                    if (_claim.is_order(guard_prompt) and app_args["task"]
+                            and not app_claim_tool.unavailable_reason
+                            and not _skill_boundary("use_app") and app_dec.tier is Tier.ALLOW):
+                        audit("app_claim_host_call", step=_step)
+                        await emit({"type": "tool_call", "id": "host_use_app", "name": "use_app",
+                                    "args": app_args, "decision": app_dec.tier.value, "reason": app_dec.reason})
+                        app_result = await execute_tool(app_claim_tool, app_args)
+                        await emit({"type": "tool_result", "id": "host_use_app", "result": app_result[:20000]})
+                        app_outcome = _record_outcome("use_app", app_result, args=app_args)
+                        text = _instant._app_reply(app_result, app_outcome.status)
+                    else:
+                        audit("app_claim_not_done", step=_step)
+                        text = _claim.NOT_DONE
+                    await emit({"type": "text", "text": text})
+                    await emit({"type": "done"})
+                    return text
             text = msg.get("content") or ""
             # The reply before a call written in it is removed: "Let me call
             # `calculate(expression='0.15*80')`." still names what it announces.
