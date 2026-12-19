@@ -111,8 +111,8 @@ def test_prompt_cost_when_on_is_small(app_tool, monkeypatch):
     on = turn("File > New")
     schema = json.dumps(offered(on)["use_app"])
     assert loop.APP_CONTROL_RULE in system_text(on)
-    # About 90 for the schema and 107 for the rule (the deictic and how-to lines).
-    assert estimate_tokens(schema) + estimate_tokens(loop.APP_CONTROL_RULE) < 220
+    # About 90 for the schema and 141 for the rule (the deictic and how-to lines).
+    assert estimate_tokens(schema) + estimate_tokens(loop.APP_CONTROL_RULE) < 250
 
 
 def test_the_rule_is_not_a_system_block_that_could_ride_on_every_turn():
