@@ -236,6 +236,11 @@ final class ChatStore: ObservableObject {
     /// own cleanup (ChatRootView); the store checks compile without it.
     var spokenText: (String) -> String = { $0 }
 
+    /// An app control card ("Let Harbor use …?", a risky step) is waiting. App
+    /// control gives the app it uses the front, which puts that app over this
+    /// window; the window supplies a way to come forward so the card is seen.
+    var appControlCardShown: () -> Void = {}
+
     /// Tells VoiceOver one line (ChatAnnouncement), as the notch does for its
     /// answers. The store checks record the lines instead.
     var announce: @MainActor (String) -> Void = { line in
@@ -836,6 +841,7 @@ final class ChatStore: ObservableObject {
         // A card is now waiting: VoiceOver says so, since focus is still in the
         // composer and the card is denied by itself if nobody answers.
         if event.type == "confirm", let line = ChatAnnouncement.approval(message) { announce(line) }
+        if event.type == "confirm", event.str("tool") == "use_app" { appControlCardShown() }
         switch outcome {
         case .none:
             conversation.messages[i] = message

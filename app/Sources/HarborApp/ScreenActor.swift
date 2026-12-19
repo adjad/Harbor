@@ -23,6 +23,21 @@ enum ScreenActor {
         if personTookOver(state: state) {
             return ScreenLogic.failure(ScreenLogic.errUserActive, "You're using the Mac")
         }
+        // Harbor in front (the person clicked a card in its panel, or the Harbor
+        // window came forward): the app this task read gets the front again before
+        // the step, so keys and typing land there. Another app the person went to
+        // is never brought forward: the step is refused as stale, and the reading
+        // after it reports that app, so the task stops. `open` brings its own app.
+        if request.kind != "open", state.snapshotPID != nil,
+           case .failure(let failure) = ScreenTree.front(bound: state.lastReadPID, forAction: true) {
+            var answer = failure.wire
+            answer["settled_ms"] = 0
+            let refused = [ScreenLogic.errBlocked, ScreenLogic.errNotPermitted].contains(failure.code)
+            if request.observe, !refused {
+                answer["snapshot"] = ScreenTree.snapshot(state: state, maxNodes: request.maxNodes)
+            }
+            return answer
+        }
         state.actions += 1
 
         let outcome: Outcome
@@ -164,15 +179,15 @@ enum ScreenActor {
     /// The app in front, checked against the never list (for key, menu and
     /// scroll without an element): ScreenTree.front() refuses a front app, or
     /// an app holding the keyboard, that is on it.
-    private static func frontTarget() -> Result<ScreenTree.Front, ScreenFailure> {
-        ScreenTree.front()
+    private static func frontTarget(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
+        ScreenTree.front(bound: state.lastReadPID, forAction: true)
     }
 
     /// The app in front, checked against the never list and bound to the last
     /// snapshot: `stale` unless it, and the app holding the keyboard, are the
     /// app that snapshot was read from (for key, menu and window-level scroll).
     private static func boundFront(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
-        let found = frontTarget()
+        let found = frontTarget(state: state)
         guard case .success(let front) = found else { return found }
         if let problem = ScreenLogic.frontBindingProblem(snapshotPID: state.snapshotPID, frontPID: front.pid,
                                                          keyboardPID: ScreenTree.keyboardPID()) {

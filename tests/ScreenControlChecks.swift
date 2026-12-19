@@ -478,6 +478,46 @@ struct ScreenControlChecks {
         check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": true}")).id == nil, "id true is no element")
         check(ScreenActRequest(json("{\"kind\": \"scroll\", \"amount\": false}")).amount == 1, "amount false falls back to 1")
 
+        // The app a request made in Harbor's own panel or window acts on.
+        let harbor: Int32 = 500
+        func app(_ pid: Int32, _ name: String = "TextEdit", running: Bool = true, hidden: Bool = false) -> L.RememberedApp {
+            L.RememberedApp(pid: pid, name: name, running: running, hidden: hidden)
+        }
+        check(L.targetChoice(frontPID: 42, harborPID: harbor, remembered: app(42), snapshotPID: nil) == .front,
+              "another app in front is used as before")
+        check(L.targetChoice(frontPID: 77, harborPID: harbor, remembered: app(42), snapshotPID: 42) == .front,
+              "another app in front mid-task is left to the usual binding checks")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42), snapshotPID: nil) == .bringBack(42),
+              "asked from Harbor: the app used just before is brought back")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42), snapshotPID: 42) == .bringBack(42),
+              "a card clicked mid-task: the app read is brought back for the next step")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(77, "Notes"), snapshotPID: 42) == .moved(77),
+              "the person went to a third app, then Harbor: never brought forward")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(77, "Notes", hidden: true), snapshotPID: 42)
+              == .moved(77), "a third app is reported as moved even when hidden")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: nil, snapshotPID: nil) == .refuse(L.noEarlierApp),
+              "no earlier app: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(harbor, "Harbor"), snapshotPID: nil)
+              == .refuse(L.noEarlierApp), "Harbor is never its own target")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, running: false), snapshotPID: nil)
+              == .refuse("TextEdit has quit."), "an earlier app that quit: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, running: false), snapshotPID: 42)
+              == .refuse("TextEdit has quit."), "the app read quit mid-task: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, hidden: true), snapshotPID: nil)
+              == .refuse("TextEdit is hidden. Show it, then ask again."), "a hidden earlier app is not brought back")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, "", running: false), snapshotPID: nil)
+              == .refuse("The app you were using has quit."), "an app with no name")
+        check(L.targetChoice(frontPID: nil, harborPID: harbor, remembered: app(42), snapshotPID: nil)
+              == .refuse("No app is in front."), "nothing in front, as before")
+        check(L.remembersAsTarget(isHarbor: false, isRegular: true), "an ordinary app is remembered")
+        check(!L.remembersAsTarget(isHarbor: true, isRegular: true), "Harbor is never remembered")
+        check(!L.remembersAsTarget(isHarbor: false, isRegular: false), "a menu-bar helper or system prompt is not remembered")
+        check(!L.frontChangeMatters(nowPID: harbor, readPID: 42, harborPID: harbor), "Harbor coming forward for a card")
+        check(L.frontChangeMatters(nowPID: 77, readPID: 42, harborPID: harbor), "another app coming forward")
+        check(!L.frontChangeMatters(nowPID: 42, readPID: 42, harborPID: harbor), "the same app")
+        check(!L.frontChangeMatters(nowPID: nil, readPID: 42, harborPID: harbor), "nothing in front")
+        check(L.bringBackWait > 0 && L.bringBackWait + L.bringBackSettle < L.eventCeiling, "bringing back fits in one event")
+
         print("ScreenControlChecks:\(count) checks passed")
     }
 }

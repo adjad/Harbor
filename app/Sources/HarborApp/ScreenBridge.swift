@@ -72,6 +72,7 @@ enum ScreenBridge {
         _ = flagObserver
         _ = terminateObserver
         ScreenActor.installInputMonitor()
+        ScreenFrontTracker.install()  // already done at launch; a second call does nothing
         let actionID = payload["action_id"] as? String ?? ""
         guard !actionID.isEmpty else { return }
         guard firstSight(actionID) else {
