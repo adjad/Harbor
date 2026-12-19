@@ -36,6 +36,7 @@ def mark(*messages, kind="P"):
 def clean(monkeypatch):
     monkeypatch.setattr(E, "_swift_folders", "")
     monkeypatch.setattr(E, "_external_accounts", {})
+    monkeypatch.setattr(sources, "user_addresses", lambda: {ME})
     monkeypatch.setattr(mail_known, "read_contact_addresses", lambda: {"ivy@friends.example"})
 
 
