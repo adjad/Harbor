@@ -16,6 +16,7 @@ extension VoiceInput {
 /// Mic: tap to talk, tap again to finish early. While an answer is read aloud it
 /// becomes a speaker that stops the voice.
 struct VoiceMicButton: View {
+    static let side: CGFloat = 26
     @ObservedObject var voice: VoiceInput
     @ObservedObject var speaker: AnswerSpeaker
     var action: () -> Void
@@ -40,7 +41,7 @@ struct VoiceMicButton: View {
                         .foregroundStyle(voice.state == .listening ? Theme.textPrimary : Theme.textSecondary)
                 }
             }
-            .frame(width: 26, height: 26)
+            .frame(width: Self.side, height: Self.side)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)

@@ -54,6 +54,14 @@ def test_the_header_word_gives_way_instead_of_truncating():
         < fits.index(".layoutPriority(1)") < fits.index("tabStrip")
 
 
+def test_the_mic_sits_left_of_the_ask_box():
+    row = body(swift("OverlayView.swift"), "private func inputRow(_ tab: NotchTab) -> some View {")
+    assert row.count("VoiceMicButton(") == 1
+    assert row.index("VoiceMicButton(") < row.index("TextField(") < row.index('"paperclip"')
+    # Hidden, it keeps its place, so the box doesn't shift when Ask comes back.
+    assert "Color.clear.frame(width: VoiceMicButton.side" in row
+
+
 def test_small_controls_have_a_24_point_hit_area():
     view = swift("OverlayView.swift")
     row = body(view, "private func inputRow(_ tab: NotchTab) -> some View {")
