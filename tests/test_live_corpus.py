@@ -401,6 +401,9 @@ def test_actual_agent_and_router_saved_loaders_and_schemas(
     calls, sentinel = _router_saved_context_sentinels(monkeypatch)
     monkeypatch.setenv("HARBOR_MODEL_LED_ROUTING", "0")
     monkeypatch.setenv("HARBOR_MODEL_ONLY", "0")  # rc3: the router path needs model_only off too
+    # "turn it down" is an instant command (service/router/instant.py) that would
+    # skip the router this test inspects.
+    monkeypatch.setenv("HARBOR_INSTANT_COMMANDS", "0")
     monkeypatch.setattr(main, "route", route)
     monkeypatch.setattr(main, "run_agent", loop.run_agent)
     monkeypatch.setattr(identity, "identity_prompt_block", lambda **kw: "")

@@ -893,6 +893,29 @@ def engine_mismatches(candidate: dict, profile: dict) -> dict[str, tuple]:
 
 # --------------------------------------------------------------- access mode
 
+@contextmanager
+def app_control(on: bool):
+    """App control as production has it for one /agent turn on this Mac: the switch
+    (service/screen/settings.py, read as off in the isolated home unless patched
+    here), use_app's availability (settings.sync_availability) and the turn's
+    "asked on this Mac" binding (service/screen/turn.started_here). Restored after."""
+    from service.screen import settings
+    from service.screen.turn import started_here
+    from service.tools.registry import REGISTRY
+    tool = REGISTRY.get("use_app")
+    before_enabled, before_reason = settings.enabled, (tool.unavailable_reason if tool else None)
+    settings.enabled = (lambda: True) if on else (lambda: False)
+    if tool is not None:
+        tool.unavailable_reason = "" if on else settings.OFF_REASON
+    try:
+        with started_here(True):
+            yield
+    finally:
+        settings.enabled = before_enabled
+        if tool is not None:
+            tool.unavailable_reason = before_reason
+
+
 # The app's three modes, as POST /mode sets them: (read_only, full_access).
 ACCESS_MODES = {"full": (False, True), "default": (False, False), "view": (True, False)}
 
@@ -1215,6 +1238,13 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
         ask_direct=ask_direct,
         model_led_stub_rank=ask_stub_rank,
         earlier_effects=M._earlier_effects(sid),
+        # Production's instant-route gate for this message (service/main.py), which
+        # app control's claim floor needs; the bench never takes the instant route itself.
+        instant_turn_open=_instant_turn_open(sid, last_assistant, active_skill=active_skill,
+                                             literal_envelope=literal_envelope,
+                                             pending_effects=bool(pending_effects),
+                                             unresolved=unresolved_block),
+        app_turn_before=M._digest_names(last_tools, "use_app"),
         private_shell_history=private_shell_history,
         fresh_personal_scope=fresh_scope,
         claim_effect=claim_model_action,
@@ -1242,6 +1272,21 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
              "hints": hints, "fresh_personal_scope": fresh_scope, "unresolved_block": unresolved_block}
     return Turn(sid=sid, prompt=prompt, model=decision.model, messages=messages, kwargs=kwargs,
                 route=route, unresolved_block=unresolved_block)
+
+
+def _instant_turn_open(sid, last_assistant, *, active_skill: str, literal_envelope: bool,
+                       pending_effects: bool, unresolved: bool) -> bool:
+    """service/main.py's instant.turn_allows for this turn, from the states the bench
+    has (no picture, attachment, card, task, workflow or remote profile in a case)."""
+    from service.memory import store
+    from service.memory.subject import awaiting_send
+    from service.router import instant
+    from service.safety.policy import read_only, review_only
+    return instant.enabled() and instant.turn_allows(
+        review=review_only(), read_only=read_only(), last_assistant=last_assistant,
+        awaiting_send=bool(awaiting_send(store, sid)), active_skill=active_skill,
+        unresolved_action=unresolved, pending_effects=pending_effects,
+        literal_envelope=literal_envelope)
 
 
 async def run_case(client, model: str, case, world, *, timeout: float, max_steps: int = 8,
@@ -1280,7 +1325,7 @@ async def run_case(client, model: str, case, world, *, timeout: float, max_steps
     forget_sessions()
     t0 = time.monotonic()
     try:
-        with access_mode(access):
+        with access_mode(access), app_control(bool(getattr(case, "app_control", False))):
             req_id = uuid.uuid4().hex
             turn = prepare_turn(client, case.prompt, case.history, req_id=req_id)
             traj["route"] = turn.route

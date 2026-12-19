@@ -119,7 +119,9 @@ def _build_agent_body(raw: dict[str, Any]) -> dict[str, Any]:
     prompt = raw.get("prompt")
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= MAX_PROMPT_CHARS:
         raise _bad(f"prompt must be a string of 1..{MAX_PROMPT_CHARS} characters")
-    body: dict[str, Any] = {"prompt": prompt, "debug": False}
+    # "origin" is set here, never taken from the phone: the backend keeps app control
+    # (driving the Mac's apps) to turns asked on the Mac itself (service/screen/turn.py).
+    body: dict[str, Any] = {"prompt": prompt, "debug": False, "origin": "phone"}
     if raw.get("session_id") is not None:
         body["session_id"] = _checked_sid(raw["session_id"])
     return body

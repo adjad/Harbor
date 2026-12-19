@@ -161,9 +161,10 @@ class PolicyChecks(RemoteFixture):
                 p.validate_payload({**body, **extra})
 
     def test_tool_exclusions_are_exactly_the_local_runtime_tools(self):
+        # use_app: app control reads windows, which stay on the Mac (service/screen).
         self.assertEqual(policy._REMOTE_EXCLUDED, {'create_tool', 'use_skill', 'harbor_skills', 'harbor_mcp',
                                                    'read_email_attachments',
-                                                   'read_message_attachments'})
+                                                   'read_message_attachments', 'use_app'})
         for n in [*policy._REMOTE_EXCLUDED, 'mcp_anything', 'not_a_registered_tool', '', None, []]:
             self.assertFalse(policy.remote_tool_allowed(n), n)
         self.assertFalse(hasattr(policy, 'remote_read_only_mode'))

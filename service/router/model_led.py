@@ -173,6 +173,7 @@ EFFECT_RECEIPTS = {
     "media_control": ("playing ", "paused ", "skipped ", "went back "),
     "lock_or_sleep": ("locked ", "asked "),
     "study_make": ("made ",),
+    "use_app": ("done: ",),
 }
 _PERSONAL_COMMUNICATION = re.compile(
     r"^\s*(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?"
@@ -222,7 +223,7 @@ def opaque_effect(category: str) -> bool:
             "app_control", "clipboard", "calendar_write", "reminders_write",
             "email_draft", "email_triage", "messages_draft", "scheduled_send",
             "timer_write", "network_active", "harbor_admin", "chats_send",
-            "browser_action",
+            "browser_action", "screen_control",
         })
 
 
@@ -486,6 +487,8 @@ def family_for(tool: ToolSpec) -> str:
         return "automation"
     if tool.name in {"remember", "recall", "forget"}:
         return "memory"
+    if tool.name == "use_app":
+        return "apps_media"
     if tool.module.rsplit(".", 1)[-1] == "action_tools":
         return ("mail" if "email" in tool.name or tool.name == "schedule_send"
                 else "messages_contacts")

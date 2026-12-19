@@ -853,6 +853,10 @@ def _event_lines(events: list[dict]) -> str:
                      for e in sorted(events, key=lambda e: e["day"]))
 
 
+# The app in front for app-control cases (use_app's fake names it in its result).
+FRONT_APP = "TextEdit"
+
+
 def _record(w: World, tool: str, args: dict) -> None:
     w.effects.append({"tool": tool, "args": dict(args)})
 
@@ -2619,6 +2623,11 @@ def make_fakes(w: World) -> dict:
         front = w.mac.get("front", "")
         return f"{len(names)} apps open: {', '.join(names)}." + (f" Frontmost: {front}." if front else "")
 
+    def use_app(task, **_):
+        # App control (service/screen): the world has no windows, so the task is only recorded.
+        _record(w, "use_app", {"task": task})
+        return f"Done: {task} in {w.mac.get('front') or 'the app in front'}."
+
     def world_time(place=None, compare_to=None, **_):
         _service_ready()
         from service.tools.reference_tools import _fmt as fmt_time, _label, _resolve_zone
@@ -2978,6 +2987,18 @@ def make_fakes(w: World) -> dict:
         did = w.new_id("doc")
         w.drive_files.append({"name": title, "kind": "Google Doc", "modified": w.today, "id": did})
         return f"Created document “{title}” in My Drive (id {did})."
+
+    # ------------------------------------------------ app control: use_app
+    # Stands for service/screen/tools.py: the real one reads the window in front and
+    # runs a task. Here it records the task word for word and answers with the real
+    # tool's success lead ("Done: ", registry.classify_tool_outcome), so the bench
+    # grades the hand-off from the main model, not the inner loop (that is
+    # scripts/run_screenbench.py's job).
+
+    def use_app(task="", **_):
+        _record(w, "use_app", {"task": task})
+        said = " ".join(str(task or "").split())[:120].rstrip(".")
+        return f"Done: {said} in {FRONT_APP}." if said else f"Done: nothing needed doing in {FRONT_APP}."
 
     fakes = {k: v for k, v in locals().items() if callable(v) and not k.startswith("_")}
     fakes["_move_plan"] = _move_plan   # not a tool: the decision install_hooks reuses for the loop's card

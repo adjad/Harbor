@@ -2285,6 +2285,41 @@ def _meeting_local_client(client):
         return False
 
 
+# App control's one line, added to the system prompt only on a turn that offers
+# use_app's full schema (app control on, asked on this Mac, this Mac's engine:
+# app_control_offered). Not a SYSTEM block: a block whose tool is not registered would
+# read as cross-cutting and ride on every turn. Real-app run 2026-12-19: with use_app a
+# name-only stub, the model said it could not choose menu items ("File > New").
+APP_CONTROL_RULE = ("- `use_app` acts inside the app in front of the user: menu items (\"File > New\"), "
+                    "buttons, fields, sorting, shuffle. That app is open with the user's document or song "
+                    "in it; you can't see it, use_app can. So \"this\", \"this app\", \"here\", \"the "
+                    "document\", \"the selection\" and \"this song\" mean what is open there unless the "
+                    "conversation says otherwise: for \"print this\" or \"make this italic\", call `use_app` "
+                    "with the user's words as task at once, never ask which. \"In this app\" means `use_app`, "
+                    "not a Notes or Music tool. Answer a how-to question in words; don't act on it.")
+
+
+def _screen_on_this_mac() -> bool:
+    """The turn running now was asked on this Mac (service/screen/turn.py). Any doubt is no."""
+    try:
+        from service.screen.turn import on_this_mac
+        return on_this_mac()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def app_control_offered(client) -> bool:
+    """use_app is offered to this turn in full: its switch is on and the tool available
+    (instant.app_control_enabled, which also requires a turn asked on this Mac), and
+    the model is the engine on this Mac. Off, nothing about app control reaches the
+    prompt. Any doubt is no."""
+    try:
+        from service.router.instant import app_control_enabled
+        return _meeting_local_client(client) and app_control_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _meeting_redacted_return(function):
     @wraps(function)
     async def wrapped(*args, **kwargs):
@@ -2316,6 +2351,8 @@ def _access_notes_scoped(function):
     return wrapped
 
 
+from service.screen.turn import scoped as _screen_turn_scoped  # noqa: E402
+
 # Reads whose result is model-facing evidence, never a user-facing answer.
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
@@ -2338,6 +2375,7 @@ def _lock_request_scoped(function):
 @_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
+@_screen_turn_scoped     # binds this turn's approver and emit for app control's cards
 async def run_agent(
     client: OMLXClient,
     model: str,
@@ -2399,6 +2437,10 @@ async def run_agent(
     # for when a rule is allowed to set this, and the execution block below for
     # what it shares with the model-driven path.
     direct_calls: list[tuple[str, dict]] | None = None,
+    # An instant command (service/router/instant.py): code chose the one direct
+    # call above and words the reply from its result, (result, status) -> text.
+    # The turn ends after that call with no model call, whatever its tier.
+    instant_reply: Callable[[str, str], str] | None = None,
     required_tool_groups: tuple[frozenset[str], ...] = (),
     forbidden_tools: frozenset[str] = frozenset(),
     forget_choices: list[dict] | None = None,
@@ -2474,6 +2516,14 @@ async def run_agent(
     # digest names a write). Lets "I set that earlier" stand on an ask_quality
     # final with no write this turn; never from the HTTP body or the model.
     earlier_effects: bool = False,
+    # Host-only: the instant route's turn gate (router/instant.turn_allows) admitted
+    # this message, so app control's claim floor may run an instant-shaped use_app
+    # order the model only claimed (service/screen/claim.py). Never from the body.
+    instant_turn_open: bool = False,
+    # Host-only: the stored tool digest of Harbor's last turn in this chat names
+    # use_app, so that turn was an app-control receipt and a bare "this" now means
+    # what is open in the app, not Harbor's answer. Never from the body.
+    app_turn_before: bool = False,
     # This turn's access notes, from _access_notes_scoped; never passed by callers.
     _access_noted: list[dict] | None = None,
 ) -> str:
@@ -2654,7 +2704,12 @@ async def run_agent(
             style = compose_style_block() if wants else ""
         except Exception:  # noqa: BLE001 — a style must never fail the turn
             style = ""
-        return build_system(offered, planner=planner) + style
+        base = build_system(offered, planner=planner)
+        if "use_app" in offered and app_control_offered(client):
+            # With use_app's real schema only (APP_CONTROL_RULE), before the style,
+            # which must stay last (style_sent).
+            base += "\n" + APP_CONTROL_RULE
+        return base + style
 
     def _sys_extra(sent: set[str], offered: set[str]) -> str:
         """Rules (and compose style) `offered` needs beyond what `sent` already
@@ -3485,6 +3540,11 @@ async def run_agent(
             # order is relevance order; measured menus stay well under it).
             admitted = [s for s in admitted if remote_tool_allowed(s["function"]["name"])]
             admitted = admitted[:remote_only_profile().tools]
+        if not _meeting_local_client(client) or not _screen_on_this_mac():
+            # App control reads the screen: only the engine on this Mac is offered it,
+            # and only for a turn asked on this Mac (a paired phone's turn, or anything
+            # outside an /agent request, would only be refused by the tool itself).
+            admitted = [s for s in admitted if s["function"]["name"] != "use_app"]
         return admitted
 
     if force_first_tool and _skill_boundary(force_first_tool):
@@ -3527,9 +3587,13 @@ async def run_agent(
                 shell_blocked = {t.name for t in REGISTRY.values()
                                  if private_shell_target(t)
                                  and not private_shell_implementation(t)}
+            # use_app is not even named in the index where _admit would drop it.
+            screen_blocked = (set() if _meeting_local_client(client) and _screen_on_this_mac()
+                              else {"use_app"})
             return CapabilityCatalog.build(
                 registry_specs(REGISTRY),
-                blocked=frozenset(forbidden_tools) | _skill_boundary_names() | shell_blocked)
+                blocked=frozenset(forbidden_tools) | _skill_boundary_names() | shell_blocked
+                | screen_blocked)
 
         stub_allow = None
         if ask_quality and model_led_stub_rank is not None:
@@ -3570,6 +3634,20 @@ async def run_agent(
                     [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
                     <= _model_led.max_schema_bytes()):
                 tools.append("forget")
+                discovery.selected = picked
+        if (app_control_offered(client) and "use_app" in capability_catalog.tools
+                and "use_app" not in tools):
+            # App control is on and this turn was asked on this Mac: the model gets
+            # use_app's full schema from the first step, outside the lexical preload,
+            # so a request to act in the app in front never waits on a discovery step
+            # (real-app run 2026-12-19: as a name-only stub it was never called). Same
+            # budgets as forget above; past them it stays a stub.
+            from service.router import model_led as _model_led
+            picked = (*discovery.selected, "use_app")
+            if (len(picked) <= _model_led.max_schemas() and len(json.dumps(
+                    [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
+                    <= _model_led.max_schema_bytes()):
+                tools.append("use_app")
                 discovery.selected = picked
         schemas, stub_names = model_led_offer(capability_catalog, tools)
     else:
@@ -4491,6 +4569,17 @@ async def run_agent(
                 and frozenset({_name}) in required_tool_groups):
             break
 
+    if instant_reply is not None and direct_calls and not test_mode:
+        # An instant command ends here, with its own words and no model call. A
+        # refusal, a dismissed card or a failure reaches instant_reply as such
+        # (its status), and the reply then says what the tool said.
+        last = next((outcome for name, outcome in reversed(tool_outcomes)
+                     if name == direct_calls[-1][0]), None)
+        response = instant_reply(str(last.text) if last else "", last.status if last else "")
+        await emit({"type": "text", "text": response})
+        await emit({"type": "done"})
+        return response
+
     # A deterministic source workflow must never continue to its outbound
     # effect with a missing or partial source. This used to let one successful
     # quote out of four become a message containing three invented "price not
@@ -4873,6 +4962,7 @@ async def run_agent(
     from service.router.common_claims import explicit_calculation
     calc_expression = "" if test_mode else explicit_calculation(memory_query)
     calc_host_ran = False
+    app_host_ran = False
     ask_scale = 1.0
     ask_tool_calls: Counter = Counter()
     ask_blocked: set[str] = set()
@@ -5541,6 +5631,51 @@ async def run_agent(
                 else:
                     failed_tools.add("calculate")
                 continue
+            # App control's claim floor (service/screen/claim.py, review 9). A reply
+            # that says an app action was done, on a turn that called no tool, when the
+            # person's message is itself an instant use_app order (the instant route's
+            # own match as if Harbor had not spoken yet, on a turn its gate admits):
+            # the host runs exactly that order once, through the same policy, card and
+            # audit path, and answers from its result (live test 2026-12-19: "make this
+            # text bold" -> "Made the selected text bold in TextEdit." with nothing run).
+            # Any other message is left to the guards below; only a reply that names
+            # use_app is replaced, after them.
+            app_claim_tool = (get_tool("use_app") if instant_turn_open and not test_mode
+                              and not app_host_ran and not calc_host_ran and not attempted_tools
+                              and picture_reading is None
+                              and "use_app" in allowed_names and "use_app" not in forbidden_tools
+                              and app_control_offered(client) else None)
+            if app_claim_tool is not None:
+                from service.model_only import strip_think as _strip_think
+                from service.router import instant as _instant
+                from service.screen import claim as _claim
+                # As the instant route matched this turn (conversation once Harbor
+                # has spoken), except right after an app-control turn: there "this"
+                # is what is open in the app (review 10: after Harbor listed tasks,
+                # "sort this by date" must never sort the front app).
+                order = (None if _instant.asked_something(guard_last_assistant) else _claim.instant_order(
+                    guard_prompt, tools=[n for n, t in _registry().items()
+                                         if not t.unavailable_reason and n not in forbidden_tools],
+                    known_apps=_instant.installed_app_names,
+                    conversation=bool(guard_last_assistant) and not app_turn_before))
+                if order is not None and _claim.says_done(_strip_think(msg.get("content") or "")):
+                    app_host_ran = True
+                    app_args = dict(order.args)
+                    app_dec = tool_policy(app_claim_tool, app_args)
+                    if (not app_claim_tool.unavailable_reason and not _skill_boundary("use_app")
+                            and app_dec.tier is Tier.ALLOW):
+                        if content_streamed:
+                            await emit({"type": "clear_answer"})
+                        audit("app_claim_host_call", step=_step)
+                        await emit({"type": "tool_call", "id": "host_use_app", "name": "use_app",
+                                    "args": app_args, "decision": app_dec.tier.value, "reason": app_dec.reason})
+                        app_result = await execute_tool(app_claim_tool, app_args)
+                        await emit({"type": "tool_result", "id": "host_use_app", "result": app_result[:20000]})
+                        app_outcome = _record_outcome("use_app", app_result, args=app_args)
+                        text = order.reply(app_result, app_outcome.status)
+                        await emit({"type": "text", "text": text})
+                        await emit({"type": "done"})
+                        return text
             text = msg.get("content") or ""
             # The reply before a call written in it is removed: "Let me call
             # `calculate(expression='0.15*80')`." still names what it announces.
@@ -5915,6 +6050,16 @@ async def run_agent(
                 if content_streamed:
                     await emit({"type": "clear_answer"})
                 text = ASK_CLAIM_NOT_DONE
+            if (not test_mode and "use_app" not in attempted_tools and not app_host_ran
+                    and "use_app" in allowed_names):
+                from service.screen import claim as _claim
+                if _claim.names_the_tool(text):
+                    # A reply that names the tool ("Called use_app with ...") is never
+                    # shown: nothing ran this turn (review 9, the one unconditional rule).
+                    audit("app_claim_not_done", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    text = _claim.NOT_DONE
             # Publish once, after checking receipts and obligations.
             verified = _verified_final(text, narration=bool(text.strip()) and text == narrated)
             if verified != text:

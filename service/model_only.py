@@ -1503,7 +1503,7 @@ def pure_writing(prompt: str) -> bool:
 # "Draft an email to Priya" can still address the draft.
 WRITING_FORBIDDEN_READ_CATEGORIES = frozenset({
     "assistant_read", "email_read", "email_triage", "notes_read", "browser_history_read",
-    "fs_read", "web_read", "system_read", "chats_read", "browser_read",
+    "fs_read", "web_read", "system_read", "chats_read", "browser_read", "screen_control",
 })
 # use_skill loads an installed skill's instructions (a writing style, a
 # template); it is not a read of the user's data, so writing keeps it.
@@ -1514,7 +1514,7 @@ WRITING_FORBIDDEN_READS = frozenset({"view_messages", "summarize_messages"})
 COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
     "notes_write", "fs_write", "email_draft", "messages_draft", "email_send",
     "messages_send", "scheduled_send", "calendar_write", "assistant_write", "chats_send",
-    "browser_action",
+    "browser_action", "screen_control",
 })
 
 
@@ -1613,6 +1613,20 @@ def chat_app_send_barred(prompt: str, context: str = "", *, last_tools: str = ""
     return not chat_send_allowed(prompt, context, last_tools)
 
 
+# A writing request whose words go into the window in front: "write 'Packing' as the
+# title of this note", "put 'Dear Sam' in the first field", "write hello in the search
+# box". Not "write a poem in French" or "a note to my professor".
+_WINDOW_TARGET = re.compile(
+    r"\b(?:in|into|on)\s+(?:this|the|that)\s+(?:(?:first|second|next|top|empty)\s+)?"
+    r"(?:field|box|text\s+box|search\s+(?:box|bar|field)|window|cell|title|subject\s+line|"
+    r"title\s+field|name\s+field)\b"
+    r"|\bas\s+the\s+(?:title|name|subject|heading|caption)\b", re.I)
+
+
+def window_target(prompt: str) -> bool:
+    return bool(_WINDOW_TARGET.search(prompt or ""))
+
+
 def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
                         last_tools: str = "") -> frozenset[str]:
     """Tools a model-only Ask turn may not offer for this request: every read
@@ -1621,12 +1635,17 @@ def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
     chat_send_allowed (the request or the owner's previous prompt, `context`,
     names a chat app, or the previous turn's `last_tools` sent with one)."""
     forbidden: set[str] = set()
+    # "write 'Packing' as the title of this note": the words go into the window, so
+    # app control stays offered (it is offered at all only while its switch is on).
+    keep = {"screen_control"} if window_target(prompt) else set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS
+                      and t.category not in keep
                       and (t.category in WRITING_FORBIDDEN_READ_CATEGORIES
                            or n in WRITING_FORBIDDEN_READS)}
     if compose_only(prompt):
-        forbidden |= {n for n, t in registry.items() if t.category in COMPOSE_ONLY_FORBIDDEN_CATEGORIES}
+        forbidden |= {n for n, t in registry.items()
+                      if t.category in COMPOSE_ONLY_FORBIDDEN_CATEGORIES and t.category not in keep}
     forbidden |= other_channel_sends(prompt) & set(registry)
     # Only while it is offered at all (a chat app connected); a hidden tool needs no bar.
     chat_send = registry.get("send_chat") if hasattr(registry, "get") else None

@@ -1663,3 +1663,76 @@ final class HarborClient {
         _ = try? await URLSession.shared.data(for: req)
     }
 }
+
+// MARK: App control (Settings › Privacy › Use apps for me)
+
+/// What the service holds for app control: the switch, and the apps the person chose
+/// "Always allow" for. Declared here, with plain Foundation types only, so the isolated
+/// checks that compile this file alone still build.
+struct AppControlSettings: Codable, Equatable {
+    struct App: Codable, Equatable {
+        let bundleID: String
+        let name: String
+
+        private enum CodingKeys: String, CodingKey {
+            case bundleID = "bundle_id"
+            case name
+        }
+    }
+
+    let enabled: Bool
+    let apps: [App]
+
+    private enum CodingKeys: String, CodingKey { case enabled, apps }
+
+    init(enabled: Bool, apps: [App]) {
+        self.enabled = enabled
+        self.apps = apps
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        apps = try container.decodeIfPresent([App].self, forKey: .apps) ?? []
+    }
+}
+
+extension HarborClient {
+    /// The native side reads this before it performs anything for app control. False
+    /// unless the service has confirmed the switch is on.
+    static let appControlDefaultsKey = "HarborAppControlEnabled"
+
+    /// Keeps the native switch in step with what the service confirmed.
+    static func syncAppControlDefault(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: appControlDefaultsKey)
+    }
+
+    /// GET /assistant/app-control, or nil when it can't be read.
+    func appControlState() async -> AppControlSettings? {
+        await appControlRequest(method: "GET", path: "assistant/app-control", body: nil)
+    }
+
+    /// PUT /assistant/app-control, or nil when the service did not confirm the change.
+    func setAppControl(enabled: Bool) async -> AppControlSettings? {
+        await appControlRequest(method: "PUT", path: "assistant/app-control",
+                                body: try? JSONSerialization.data(withJSONObject: ["enabled": enabled]))
+    }
+
+    /// DELETE /assistant/app-control/apps: forgets every "Always allow" answer.
+    func forgetAppControlApps() async -> AppControlSettings? {
+        await appControlRequest(method: "DELETE", path: "assistant/app-control/apps", body: nil)
+    }
+
+    private func appControlRequest(method: String, path: String, body: Data?) async -> AppControlSettings? {
+        var req = URLRequest(url: Self.baseURL.appendingPathComponent(path))
+        req.httpMethod = method
+        // The service refuses a change that does not say it is JSON, body or not.
+        if method != "GET" {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        req.httpBody = body
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(AppControlSettings.self, from: data)
+    }
+}

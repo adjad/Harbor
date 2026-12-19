@@ -139,6 +139,7 @@ SHORT: dict[str, str] = {
     # study (service/study/ask_tools.py)
     "study_slides": "Search the student's lecture slides: deck, page, points, figure. Read-only.",
     "study_make": "Make flash cards, a quiz or a guide from slide pages with the Study model.",
+    "use_app": "Act in the app in front: menu items (File > New), buttons, fields; task: user's words.",
 }
 
 

@@ -237,6 +237,9 @@ def scope_for(tool: str, args: dict) -> str:
         if hostplatform.IS_LINUX and tool == "set_level":
             # "Always allow" for the volume says nothing about the screen's brightness.
             return "volume" if args.get("setting") == "volume" else "brightness"
+        if tool == "use_app":
+            # The app a first-use card asked about (service/screen/host.py), by bundle id.
+            return str(args.get("bundle_id") or "").strip()
         if tool == "web_fetch":
             from urllib.parse import urlparse
             return (urlparse(str(args.get("url", ""))).hostname or "").lower()
@@ -379,6 +382,10 @@ def is_grantable(tool: str, args: dict | None = None) -> bool:
         return False
     if tool == "run_shell":
         return shell_grant_problem(args or {}) is None
+    if tool == "use_app":
+        # Only ever for one app: an "Always allow" for every app, or for a whole
+        # task, is never offered (service/screen/settings.py).
+        return bool(scope_for(tool, args or {}))
     if args and toggle_off_hit(tool, args):
         # Wi-Fi, Bluetooth... switched off: confirmed every time (policy._TOGGLE_OFF_CUTS).
         # Empty args are the tool-wide grant(scoped=False), not a call; decide()

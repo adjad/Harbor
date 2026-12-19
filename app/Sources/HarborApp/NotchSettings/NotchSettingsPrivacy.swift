@@ -60,6 +60,7 @@ struct NotchSettingsPrivacy: View {
                     NotchSettingsChrome.hairline
                     actForMeRow
                 }
+                NotchSettingsChrome.card { NotchSettingsAppControl(refreshes: refreshes) }
                 // Titled "Google accounts" by the card itself once one is connected.
                 NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
                 NotchSettingsChrome.groupTitle("This Mac")

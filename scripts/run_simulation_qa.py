@@ -1193,6 +1193,29 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_quality_022.py",
     "tests/test_day_quality_022.py",
     "tests/test_ask_quality_022.py",
+    # App control (service/screen): the core over scripted windows and fake models, and the
+    # binding to Harbor over a fake app bridge, a fake engine and tmp settings; no app,
+    # Accessibility, model or socket.
+    "tests/test_screen_observe.py",
+    "tests/test_screen_actions.py",
+    "tests/test_screen_direct.py",
+    "tests/test_screen_risk.py",
+    "tests/test_screen_loop.py",
+    "tests/test_screen_host.py",
+    "tests/test_screen_policy.py",
+    "tests/test_screen_settings.py",
+    # App control after the first runs on real apps: the hand-off from the main model, what a
+    # result says once a step may have reached the app, the reviewers' notes, and the floor
+    # against a reply that claims an app action no tool made. Scripted windows, fake models,
+    # a fake app bridge and tmp settings; no app, Accessibility, model or socket.
+    "tests/test_screen_handoff.py",
+    "tests/test_screen_reached.py",
+    "tests/test_screen_review_notes.py",
+    "tests/test_screen_claim_floor.py",
+    # Instant commands: what is recognised, what is not, and that each still goes through policy.
+    "tests/test_instant_commands.py",
+    # Screenbench: every scripted window is solvable and its checks can fail.
+    "tests/test_screenbench.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
