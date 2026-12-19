@@ -577,8 +577,6 @@ _BODY_PROMO = re.compile(r"\b(?:\d+% off|save \d+%?|shop now|new arrivals|limite
 _OWN_SIGNS = frozenset({"unsubscribe", "promotions"})
 # What never counts against someone the user knows.
 _KNOWN_IGNORES = _OWN_SIGNS | {"sender_brand"}
-# Signs that stop a drafted reply and nothing else (guard._ANSWER_BLOCKING_SIGNS).
-_REPLY_ONLY = frozenset({"unsubscribe", "sender_brand"})
 # Words in a subject that can mean something the user owes, waits for or could lose. Mail
 # carrying one is never hidden for being filed under Promotions.
 _MATTERS = re.compile(
@@ -1420,14 +1418,13 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
         if made["person"] and reason != "doc_comment":
             # Read as a person, but a no-reply, promotional or automated sender
             # (guard.no_reply_expected): shown, never answered, never a person.
-            from service.proactive.guard import no_reply_expected
+            from service.proactive.guard import no_reply_expected, only_reply_blocked
             probe = {**made, "sender_address": _address(last_in),
                      "text": made["text"] + "\n" + own_words(str(last_in.get("body") or ""))[0]}
             # Only an unsubscribe option or a company's own address: the reply is blocked by
             # bulk_signs, and it is still read as a person's mail, because a later step drops
             # an automated item that names no deadline (triage.validate).
-            firm = [sign for sign in shown_signs if sign not in _REPLY_ONLY]
-            if no_reply_expected({**probe, "bulk_signs": firm}):
+            if no_reply_expected(probe) and not only_reply_blocked(probe):
                 made.update(person=False, automated=True)
     # The cap is per account: a busy linked inbox never pushes out the owner's mail.
     # Open threads are kept before answered ones, so twenty answered threads never
@@ -1449,7 +1446,9 @@ def _cap_rank(item: dict) -> tuple:
     one-to-one mail or text and a critical alert, then a group chat or mail with
     one sign of mass mail, then an organization's notice; then unread; then newest.
     A cap falls on what was answered and on bulk or FYI items first."""
-    if item.get("critical") or (item.get("person", True) and not item.get("group") and not item.get("bulk_signs")):
+    from service.proactive.guard import REPLY_ONLY_SIGNS
+    bulk = set(item.get("bulk_signs") or ()) - REPLY_ONLY_SIGNS
+    if item.get("critical") or (item.get("person", True) and not item.get("group") and not bulk):
         tier = 0
     elif item.get("person", True):
         tier = 1

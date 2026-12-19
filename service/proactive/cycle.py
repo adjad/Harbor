@@ -222,6 +222,7 @@ def todo_from_item(item: dict, card_ids: dict[str, str]) -> dict:
 def _notice_todo(item: dict) -> bool:
     raw = item.get("item") or {}
     return (item.get("source") == "mail" and bool(raw) and guard.no_reply_expected(raw)
+            and not guard.only_reply_blocked(raw)
             and judge_mod._informational(raw, str(item.get("title") or "")))
 
 
@@ -462,8 +463,9 @@ def _light_gap() -> float:
 
 def _key_items(survivors: list[dict]) -> list[str]:
     """The judge input's identity: each surviving item, its content and its
-    triage reading."""
-    return sorted(f"{s['item']['id']}:{s['item']['hash']}:{_digest(s['result'])}" for s in survivors)
+    triage reading, and whether it may be answered (a mail app's mark can arrive later)."""
+    return sorted(f"{s['item']['id']}:{s['item']['hash']}:{_digest(s['result'])}"
+                  + (":noreply" if guard.only_reply_blocked(s["item"]) else "") for s in survivors)
 
 
 # A failed reading is tried again on a later cycle, this long after each failure, and then
@@ -659,10 +661,18 @@ _ANSWER = re.compile(r"\b(?:reply|respond|answer|confirm|let (?:him|her|them|\w+
 def needs_reply(item: dict, result: dict, now: float) -> bool:
     """A real person's last message is incoming and unanswered: a one-to-one
     text, or an email from a person that asks the user something."""
+    # An automated or promotional sender, a short code: nobody to answer.
+    return not guard.no_reply_expected(item) and _waits_on_user(item, result, now)
+
+
+def asks_unanswerable(item: dict, result: dict, now: float) -> bool:
+    """The same, for mail Harbor may not answer but whose request still stands."""
+    return guard.only_reply_blocked(item) and _waits_on_user(item, result, now)
+
+
+def _waits_on_user(item: dict, result: dict, now: float) -> bool:
     if item.get("replied") or not item.get("person", True) or (item.get("group") and not group_direct(item)):
         return False
-    if guard.no_reply_expected(item):
-        return False                      # an automated or promotional sender, a short code: nobody to answer
     age = now - float(item.get("received_ts") or 0)
     if item["source"] == "messages":
         # Like mail, a text must ask something (_text_asks), and one the user
@@ -729,6 +739,8 @@ def attention(thread: dict, now: float, tz: str) -> tuple[str, str]:
         return "deadline", f"{word} {_when_words(due['due_ts'], now, tz)}"
     if thread.get("source") == "messages" and thread.get("replied"):
         return "fyi", "you answered last"
+    if thread.get("asks_you") and not thread.get("replied"):
+        return "fyi", "asked you a question" if thread.get("asked") else "asks something of you"
     return "fyi", ""
 
 
@@ -738,15 +750,16 @@ FYI_READ_S = 86400
 def read_fyi_expired(thread: dict, now: float) -> bool:
     """An FYI row (nothing to answer, no deadline ahead) the user has read and
     that is over a day old: it no longer needs attention. Unknown read state
-    stays."""
-    return (thread.get("attention") == "fyi" and thread.get("unread") is False
+    stays, and so does mail that asks the user something (asks_unanswerable)."""
+    return (thread.get("attention") == "fyi" and not thread.get("asks_you") and thread.get("unread") is False
             and now - float(thread.get("received_ts") or now) > FYI_READ_S)
 
 
 def order_threads(threads: list[dict]) -> list[dict]:
     rank = {"reply": 0, "deadline": 1, "fyi": 2}
     # Within a kind, a group chat comes after the one-to-one conversations.
-    return sorted(threads, key=lambda t: (rank.get(t.get("attention"), 2), bool(t.get("group")),
+    return sorted(threads, key=lambda t: (1.5 if t.get("asks_you") and t.get("attention") == "fyi"
+                                          else rank.get(t.get("attention"), 2), bool(t.get("group")),
                                           -(t.get("received_ts") or 0)))
 
 
@@ -772,6 +785,8 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
                     # Nobody to answer (guard.no_reply_expected): never "reply" attention, even
                     # from a stored needs_reply an older build wrote.
                     **({"automated": True} if guard.no_reply_expected(item) else {}),
+                    # It asks the user something all the same: kept after it is read.
+                    **({"asks_you": True} if asks_unanswerable(item, result, now) else {}),
                     "asked": "?" in (item.get("text") or "") and bool(result.get("asks_of_me")),
                     "replied": bool(item.get("replied")), "group": bool(item.get("group")),
                     # True, False, or None when the cache doesn't say (read_fyi_expired).

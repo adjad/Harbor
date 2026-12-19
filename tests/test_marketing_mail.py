@@ -4,12 +4,15 @@ A mailing's unsubscribe option reaches the service as "B2 epoch address kind sub
 folder rows. Every sender and message here is invented."""
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
 
 import pytest
 
-from service.proactive import cycle, gist, guard, mail_known, sources, stable, triage
+from service.proactive import cycle, gist, guard, judge, mail_known, prepare, sources, stable, triage
+from service.proactive.store import ProactiveStore
 from service.tools import email_tools as E
 
 ME = "me@home.example"
@@ -231,3 +234,118 @@ def test_a_bill_from_a_companys_own_address_keeps_its_date():
 def test_a_no_reply_address_is_still_no_person():
     [item] = items([row("Dental Care", "noreply@dental.example", "Appointment reminder for tomorrow", "See you at 9.")])
     assert item["person"] is False
+
+
+SOFT = [("Nadia Cole", "nadia@growth.example", True), ("Pixel Barn", STORE, False)]
+
+
+def soft(name, address, marked, subject, body, **more):
+    return row(name, address, subject, body, **({"unsubscribe": True} if marked else {}), **more)
+
+
+@pytest.mark.parametrize("name, address, marked", SOFT)
+@pytest.mark.parametrize("ask, body", [
+    ("Sign the lease and send it back", "Please sign the lease and send it back to me."),
+    ("Pick up your order", "Please pick up your order at the store."),
+    ("Send the notes", "Can you send me the notes?"),
+])
+def test_an_undated_request_keeps_its_to_do_without_a_reply(name, address, marked, ask, body):
+    [item] = items([soft(name, address, marked, "Hello", body)])
+    assert guard.only_reply_blocked(item)
+    survivor = {"item": item, "result": {"junk": False, "title": "Hello", "summary": "", "asks_of_me": ask}}
+    common = dict(now=NOW, tz="UTC", sched={}, suppressed=set(), allowed=set())
+    made = judge.by_rule([survivor], **common)
+    for action in ("task", "reply", "meet", "call"):
+        one = judge._finalize({"title": f"Reply to {name}", "action": action, "why": "", "due": "", "urgency": "high"},
+                              {"kind": "item", "survivor": survivor}, [], **common)
+        assert one, action
+        made.append(one)
+    assert len(made) == 5
+    for todo in made:
+        assert todo["kind"] in ("task", "errand") and not todo["title"].startswith(("Reply", "Meet", "Call"))
+        method, _plan = prepare.choose(todo, now=NOW, tz="UTC", linked=set(), handle=None,
+                                       freeze=lambda ref: {"to": [address], "subject": "Hello"})
+        assert method not in ("email_reply", "imessage_reply")
+
+
+@pytest.mark.parametrize("name, address, marked", SOFT)
+def test_a_question_stays_after_it_is_read(name, address, marked):
+    ask = "Can you send me the notes?"
+    def served(**more):
+        [item] = items([soft(name, address, marked, "Hello", ask, ago=30 * 3600, read=True, unread=False)])
+        [thread] = cycle._threads([{"item": {**item, "unread": False, **more}, "result": {"asks_of_me": ask, "title": "Hello"}}],
+                                  now=NOW)
+        return cycle._attended(thread, NOW, "UTC")
+    kept = served()
+    assert not kept["needs_reply"] and kept["attention"] == "fyi" and kept["attention_reason"] == "asked you a question"
+    assert not cycle.read_fyi_expired(kept, NOW)
+    assert cycle.read_fyi_expired(served(person=False, automated=True), NOW)
+    plain = {"attention": "fyi", "received_ts": NOW}
+    assert cycle.order_threads([plain, kept, {"attention": "deadline"}])[1] is kept
+
+
+def test_an_unsubscribe_option_does_not_cost_mail_its_place():
+    rows = [row(f"Person {i}", f"p{i}@work.example", f"Note {i}", "Can you look?", ago=7200 + i) for i in range(sources.MAX_MAIL_THREADS)]
+    found = items([*rows, soft("Nadia Cole", "nadia@growth.example", True, "Lease", "Please sign the lease today.", ago=60)])
+    assert len(found) == sources.MAX_MAIL_THREADS and found[0]["who"] == "Nadia Cole"
+
+
+def test_a_mark_that_arrives_later_is_judged_again():
+    item = {"id": "mail:a", "source": "mail", "hash": "h", "person": True, "title": "Hi", "text": "Hi", "ref": {"to": "kim@work.example"}}
+    key = lambda it: cycle._key_items([{"item": it, "result": {}}])  # noqa: E731
+    assert key(item) != key({**item, "bulk_signs": ["unsubscribe"]})
+
+
+def test_only_the_soft_signs_are_soft():
+    item = {"source": "mail", "person": True, "title": "Hi", "text": "Hi", "ref": {"to": "kim@work.example"}}
+    assert guard.only_reply_blocked({**item, "bulk_signs": ["unsubscribe", "sender_brand", "sender_domain"]})
+    for signs in ([], ["promotions", "unsubscribe"], ["notice", "unsubscribe"], ["footer", "promo", "unsubscribe"]):
+        assert not guard.only_reply_blocked({**item, "bulk_signs": signs}), signs
+    assert not guard.only_reply_blocked({**item, "bulk_signs": ["unsubscribe"], "person": False})
+
+
+def brief(folder, item, ask, *, judged, model=True):
+    """The whole build on one email, and what the app is then shown."""
+    async def reply(system, material, abort, tokens):
+        if "ONE email thread or text conversation" in system:
+            return json.dumps({"junk": False, "fyi": False, "sensitive": False, "title": item["title"],
+                               "summary": "", "asks_of_me": ask})
+        if "You pick what the user should act on next" in system:
+            refs = re.findall(r"^\W*(\w+)\W", material, re.M)
+            return json.dumps({"summary": "", "items": [{"id": ref, "title": ask, "action": "reply", "why": "", "due": "",
+                                                         "urgency": "medium"} for ref in refs] if judged else []})
+        return "Sounds good."
+    cycle._status.update(state="idle", progress={"done": 0, "total": 0}, error="")
+    store, nothing = ProactiveStore(folder), lambda n, z: {"calendar": [], "reminders": []}
+    done = asyncio.run(cycle.run_cycle(
+        now=NOW, tz="UTC", force=True, reply_fn=reply if model else None, abort=lambda: not model,
+        collect=lambda n, z: [dict(item)], schedule_fn=nothing, store=store, resolve=lambda i: None, linked=set(), own=ME,
+        allowed=set(), freeze=lambda ref: {"ok": True, "can_send": True, "envelope": "sealed", "to": ["a@b.example"], "cc": [],
+                            "subject": item["title"], "expires_at": NOW + 10_000_000}))
+    assert done.get("ok"), done
+    return cycle.snapshot(now=NOW, tz="UTC", store=store, own=ME, linked=set(), schedule_fn=nothing)
+
+
+@pytest.mark.parametrize("name, address, marked", SOFT)
+@pytest.mark.parametrize("ago", [3600, 30 * 3600, 5 * 86400])
+@pytest.mark.parametrize("judged", [True, False])
+@pytest.mark.parametrize("ask, body", [
+    ("Sign the lease and send it back", "Please sign the lease and send it back to me."),
+    ("Send the notes", "Can you send me the notes?"),
+    ("Pick an interview time", "Please pick an interview time."),
+    ("Pay the bill", "Your bill is due in 3 days. Please pay the bill by then."),
+])
+def test_the_whole_brief_loses_only_the_reply(tmp_path, name, address, marked, ago, judged, ask, body):
+    [item] = items([soft(name, address, marked, "Hello", body, ago=ago, read=True, unread=False)])
+    item["unread"] = False
+    plain = {**item, "bulk_signs": [s for s in item.get("bulk_signs", []) if s not in guard.REPLY_ONLY_SIGNS]}
+    assert guard.only_reply_blocked(item) and not guard.no_reply_expected(plain)
+    now_, before = (brief(tmp_path / n, it, ask, judged=judged) for n, it in (("soft", item), ("plain", plain)))
+    assert len(now_["threads"]) >= len(before["threads"]) and len(now_["todos"]) >= (1 if judged else 0)
+    if judged:
+        assert len(now_["todos"]) >= len(before["todos"])
+    if ask == "Send the notes":          # the unmarked mail is offered a reply, so the next lines mean something
+        assert any(t["title"].startswith("Reply to") for t in before["todos"])
+    assert all(c["action"]["method"] != "email_reply" for c in now_["cards"])
+    assert not any(t["title"].startswith("Reply to") for t in now_["todos"])
+    assert not any(t.get("needs_reply") or t["attention"] == "reply" for t in now_["threads"])

@@ -701,6 +701,18 @@ def _item_address(item: dict) -> str:
 _ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "esp",
                                      "unsubscribe", "promotions", "sender_brand"})
 _CONTENT_SIGNS = frozenset({"footer", "promo"})
+# Signs that stop a drafted reply and nothing else: offices, landlords and people on a mailing
+# list also write with an unsubscribe option, and a company's own address also sends bills.
+REPLY_ONLY_SIGNS = frozenset({"unsubscribe", "sender_brand"})
+
+
+def only_reply_blocked(item: dict) -> bool:
+    """Mail Harbor may not answer (no_reply_expected) for nothing but a REPLY_ONLY_SIGNS sign.
+    What it asks of the user still counts: its to-do, its thread and its place in the cap."""
+    if not isinstance(item, dict) or item.get("source") != "mail" or not no_reply_expected(item):
+        return False
+    signs = [sign for sign in item.get("bulk_signs") or () if sign not in REPLY_ONLY_SIGNS]
+    return not no_reply_expected({**item, "bulk_signs": signs})
 
 
 def no_reply_expected(item: dict) -> bool:
