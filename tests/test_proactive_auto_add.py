@@ -1988,3 +1988,10 @@ def test_a_new_text_after_travelling_is_still_added(store):
     assert len(writers.calls) == 2
     travelled(store, [same_words], writers, [], "Europe/London", now=later)
     assert len(writers.calls) == 3
+
+
+@pytest.mark.parametrize("broken", [{"timezone": "Not/AZone"}, {"timezone": 7}, {"start_ts": 1e300}])
+def test_an_unreadable_old_record_does_not_stop_auto_add(broken):
+    plan = {"item_id": "m1", "kind": "calendar", "timezone": "Asia/Tokyo", "start_ts": NOW, "quote": "", "line_ts": NOW}
+    record = {**plan, "timezone": "Europe/London", "status": "added", "at": NOW, **broken}
+    assert autoadd.added_in_another_zone(plan, {"fp": record}) is False

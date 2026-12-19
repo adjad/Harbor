@@ -71,7 +71,7 @@ import hashlib
 import re
 import time
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from service import hostplatform, user_hours
 from service.proactive import guard, host
@@ -704,7 +704,11 @@ def added_in_another_zone(plan: dict, records: dict) -> bool:
                 or record.get("timezone") in (None, "", plan["timezone"])
                 or type(moment(record)) not in (int, float)):
             continue
-        if clock(record) == clock(plan):
+        try:
+            same_clock = clock(record) == clock(plan)
+        except (ZoneInfoNotFoundError, ValueError, OverflowError, OSError, TypeError):
+            same_clock = False           # a zone or time this Mac can't read says nothing
+        if same_clock:
             return True
         if (plan["quote"] and record.get("quote") == plan["quote"]
                 and abs(moment(record) - moment(plan)) <= 26 * 3600
