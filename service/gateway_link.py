@@ -18,16 +18,19 @@ when it starts (start_secret) and removes it when it stops (end_secret), so a ke
 read from disk once is no good after the next start. An approval that arrives with
 it answers once or declines; it never records a standing "always"
 (approval_scope_problem), so a phone, or anything holding the key, cannot widen
-what Harbor does without asking later.
+what Harbor does without asking later. The same key is what makes the audit log call
+an answer the phone's (answering), whatever the request's body says.
 """
 from __future__ import annotations
 
+import contextvars
 import hmac
 import json
 import os
 import re
 import secrets
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 from service.paths import moe_dir, private_mkdirs
@@ -150,6 +153,24 @@ def end_secret(key: str, path: Path | None = None) -> None:
 
 
 GATEWAY_APPROVE_PATH = "/agent/approve"
+# Whether the /agent/approve being handled came in on the gateway's key. Set by
+# local_http.AppKeyGuard for that request alone; only labels the answer in the audit log.
+_by_phone: contextvars.ContextVar[bool] = contextvars.ContextVar("harbor_answer_by_phone", default=False)
+
+
+@contextmanager
+def answering(by_phone: bool):
+    token = _by_phone.set(by_phone)
+    try:
+        yield
+    finally:
+        _by_phone.reset(token)
+
+
+def answering_by_phone() -> bool:
+    return _by_phone.get()
+
+
 # An approval body is a few ids and two fields; anything near this is not one.
 APPROVE_BODY_LIMIT = 16 * 1024
 

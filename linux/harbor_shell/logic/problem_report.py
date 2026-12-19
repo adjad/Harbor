@@ -32,10 +32,10 @@ REDACTED = "[REDACTED]"
 LABELS = frozenset({"agent", "today", "daily_brief", "source_sync", "native", "started", "completed", "failed",
                     "cancelled", "routed", "tool_call", "tool_result", "confirm", "approved", "denied", "error",
                     "done", "sources", "plan", "requested", "result", "waiting", "unavailable", "unknown",
-                    "model_step"})
+                    "model_step", "confirm_timeout"})
 COUNTS = ("tasks", "blocks", "unscheduled", "warnings", "revision", "calendar_ready", "reminders_ready", "ok",
           "events_dropped", "elapsed_ms", "model_ms", "ttft_ms", "output_chars", "tools_offered", "prefix_reset",
-          "empty")
+          "empty", "waited_ms")
 CHOICES = {
     "error_kind": {"TimeoutError", "ConnectionError", "PermissionError", "ValueError", "RuntimeError", "OSError",
                    "KeyError", "HTTPError", "CancelledError"},
@@ -48,6 +48,7 @@ CHOICES = {
     "component": {"agent", "today", "daily_brief", "source_sync", "native"},
     "route_role": {"fast", "agent", "general", "coding", "reasoning"},
     "route_source": {"rules", "fallback", "default", "semantic", "model"},
+    "surface": {"notch", "chat", "linux", "phone", "unknown", "none"},
 }
 TRACE = re.compile(r"[a-f0-9]{32}")
 

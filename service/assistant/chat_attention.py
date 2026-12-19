@@ -149,6 +149,9 @@ def _thread(message) -> str:
 
 
 def _sender(message) -> str:
+    from service.proactive import planted
+    if planted.found(message.sender_name):
+        return ""                        # the name itself is written to an assistant
     name = " ".join(str(message.sender_name or "").replace(":", " ").split())[:80]
     # "Me" is how a text marks the owner's own line; nobody else may claim it.
     return "" if name.casefold() in {"me", "you"} else name
@@ -280,13 +283,14 @@ def conversations(now: float | None = None) -> list[dict]:
     """items grouped by chat, as the Brief's Messages section lists texts:
     {label, count, ts, speaker, body, strong, url}; chats with more than a
     plain question or a bare mention first, newest first within each."""
+    from service.proactive import planted
     grouped: dict[str, dict] = {}
     for item in items(now):
         convo = grouped.get(item.context)
         if convo is None:
             convo = grouped[item.context] = dict(label=item.context, count=0, ts=item.ts,
                                                  speaker=item.sender if item.channel_kind != "dm" else "",
-                                                 body=item.body, strong=False, url=item.url)
+                                                 body=planted.shown(item.body), strong=False, url=item.url)
         convo["count"] += 1
         convo["strong"] = convo["strong"] or not item.low_priority
     return sorted(grouped.values(), key=lambda convo: (not convo["strong"], -convo["ts"]))
@@ -299,12 +303,14 @@ def day_evidence(now: float) -> dict | None:
     if not chosen:
         return None
     from service.assistant.daily_workspace import clean, key
+    from service.proactive import planted
     found = items(now)
     records = []
     for item in found[:100]:
+        said = planted.shown_line(item.text)
         records.append(dict(
             id=key(SOURCE, (item.platform, item.channel_id, item.message_id)),
-            title=item.text, quote=item.text,
+            title=said, quote=said,
             reference=f"{item.platform}:{item.channel_id}:{item.message_id}",
             original_timestamp=item.ts, received_ts=item.ts,
             sender=clean(item.who, 80), person=True, replied=False,

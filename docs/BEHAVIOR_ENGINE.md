@@ -508,7 +508,10 @@ written; a read-only version check can leave empty `-wal`/`-shm` files beside it
 pauses, retention skips it (also when its version cannot be read right now) (the newer build ages it out under its own rules), `/behavior/status`
 reports why under `engine.error`, other `/behavior/*` endpoints answer 409 with the same
 reason, and the newer build picks the file up unchanged. Only a file with an unreadable version is moved aside to
-`behavior.db.schema-<version>-<stamp>.bak` and re-learned. Builds before this rule (1.3.2 and
+`behavior.db.schema-<version>-<stamp>.bak` and re-learned. The nudge feedback (Useful, Not now,
+Wrong, Undo) from the last 30 days, at most 2000 rows, is copied into the fresh file in the same
+transaction that stamps its version, so a mute or a Wrong still holds; routines, observations and
+the rest are not. A copy that cannot be read starts empty. Forget, Reset Harbor and erasing a calendar account delete the `.bak`. Builds before this rule (1.3.2 and
 earlier) moved a newer file aside too; nothing restores such a backup automatically.
 
 `GET /behavior/weekly` returns seven **completed local dates**, ending at today's

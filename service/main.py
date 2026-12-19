@@ -5957,6 +5957,9 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     scope = str(body.get("scope") or "once")
     if scope not in ("once", "always", "never"):
         scope = "once"
+    # Only a label for the audit log and the trace; never part of whether it's accepted.
+    from service.agent.approver import answer_surface, note_in_trace
+    surface = answer_surface(body.get("surface"))
     # Route to the exact request that raised the card. Action ids are not unique
     # across overlapping requests, so the request id (carried on every confirm
     # event) is authoritative. A client that predates it is honored only when
@@ -5964,9 +5967,8 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     # two, answering either could approve the other's action, so refuse instead.
     if request_id is not None:
         entry = SESSIONS.get(request_id)
-        if entry and entry["sid"] == sid and entry["approver"].resolve(action_id, approved, scope):
-            if entry.get("trace") is not None:
-                entry["trace"].event("approved" if approved else "denied")
+        if entry and entry["sid"] == sid and entry["approver"].resolve(action_id, approved, scope, surface):
+            note_in_trace(entry, action_id)
             return {"ok": True, "scope": scope}
         return {"ok": False, "error": "no pending action for that id"}
     holders = [entry for entry in list(SESSIONS.values())
@@ -5975,9 +5977,8 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     if len(holders) > 1:
         return {"ok": False,
                 "error": "that action id is pending in more than one request; answer from the card itself"}
-    if holders and holders[0]["approver"].resolve(action_id, approved, scope):
-        if holders[0].get("trace") is not None:
-            holders[0]["trace"].event("approved" if approved else "denied")
+    if holders and holders[0]["approver"].resolve(action_id, approved, scope, surface):
+        note_in_trace(holders[0], action_id)
         return {"ok": True, "scope": scope}
     return {"ok": False, "error": "no pending action for that id"}
 

@@ -561,6 +561,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_critical_mail.py",
     "tests/test_email_reply_api.py",
     "tests/test_google_calendar_source.py",
+    "tests/test_calendar_moved_events.py",
     "tests/test_google_tasks.py",
     "tests/test_mcp_large_tool_list.py",
     "tests/test_model_only_quality.py",
@@ -656,6 +657,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_proactive_accounts.py",
     "tests/test_proactive_announcements.py",
     "tests/test_proactive_auto_add.py",
+    "tests/test_proactive_planted.py",
     "tests/test_autoadd_mail_timing.py",
     # Let Harbor act for me: the gate, the shared record and card. Fake config and store; no model, network or native write.
     "tests/test_acting.py",
@@ -767,6 +769,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_stranded_roles.py",
     # Per-model engine settings seeded into a temp model_settings.json; no engine runs.
     "tests/test_engine_profiles.py",
+    "tests/test_engine_remote_code.py",
     "tests/test_engine_memory_guard.py",
     "tests/test_bundled_engine.py",
     "tests/test_bundled_engine_mode.py",
@@ -820,6 +823,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_use_log.py",
     # In-process approvers and endpoint calls only; no sockets or real actions.
     "tests/test_approval_routing.py",
+    "tests/test_approval_surface.py",
     # Stand-in model loop and executor; the real stream/runner cancellation wiring only.
     "tests/test_agent_disconnect.py",
     # A stand-in client in place of oMLX; the read-only /models/memory route only.
@@ -1044,6 +1048,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_behavior_privacy.py",
     "tests/test_behavior_routing.py",
     "tests/test_behavior_runtime.py",
+    "tests/test_behavior_moved_aside_erase.py",
+    "tests/test_behavior_store_feedback_carry.py",
     "tests/test_behavior_tools.py",
     "tests/test_behavior_weekly_history.py",
     # Writing profile, habits and usage counters: synthetic messages, disposable

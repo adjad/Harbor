@@ -24,7 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
 
-from service.behavior.types import Nudge, Observation, Pattern
+from service.behavior.types import FEEDBACK_VERDICTS, Nudge, Observation, Pattern
 
 SCHEMA_VERSION = 2
 log = logging.getLogger(__name__)
@@ -91,6 +91,55 @@ def written_by_newer_build(path: Path) -> bool:
         return int(json.loads(row[0])) > SCHEMA_VERSION
     except (TypeError, ValueError):
         return False           # unreadable version: the store moves it aside; retention as before
+
+
+# Feedback carried into a fresh file when the old one is moved aside (Store.__init__): only the
+# rows the mute logic reads, newest CARRY_FEEDBACK_MAX at most, nothing older than the 30-day
+# feedback memory (service.behavior.nudges.FEEDBACK_MEMORY_S, repeated here because this package
+# imports only the standard library and itself) and nothing dated in the future.
+CARRY_FEEDBACK_MAX = 2000
+_CARRY_MEMORY_S = 30 * 86400
+_CARRY_FUTURE_SLACK_S = 86400
+_CARRY_TEXT_MAX = 200
+
+
+def _read_carried_feedback(path: Path, now: float) -> list[tuple]:
+    """Feedback rows (nudge_id, verdict, ts, kind, pattern_key), oldest first, from a moved-aside
+    behavior db, read-only. Only known columns whose values have the expected types, a known
+    verdict and an age inside the feedback memory come back. Any problem (missing file or table,
+    another layout, corrupt or locked file) gives [] and one plain log line with no row content:
+    learning then starts empty, as it did before feedback was carried."""
+    conn = None
+    try:
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+        conn.execute("PRAGMA query_only=ON")
+        rows = conn.execute(
+            "SELECT nudge_id, verdict, ts, kind, pattern_key FROM feedback "
+            "WHERE typeof(nudge_id)='text' AND typeof(verdict)='text' AND typeof(kind)='text' "
+            "AND typeof(pattern_key)='text' AND typeof(ts) IN ('integer','real') "
+            "AND ts >= ? AND ts <= ? AND length(nudge_id) <= ? AND length(kind) <= ? "
+            "AND length(pattern_key) <= ? ORDER BY ts DESC LIMIT ?",
+            (now - _CARRY_MEMORY_S, now + _CARRY_FUTURE_SLACK_S, _CARRY_TEXT_MAX, _CARRY_TEXT_MAX,
+             _CARRY_TEXT_MAX, CARRY_FEEDBACK_MAX)).fetchall()
+    except Exception:       # noqa: BLE001 — never stops startup
+        log.warning("behavior db: feedback in the moved-aside file could not be read; starting empty")
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    out = []
+    for nudge_id, verdict, ts, kind, pattern_key in reversed(rows):
+        if verdict in FEEDBACK_VERDICTS and nudge_id and ts == ts and abs(ts) < 1e15:
+            out.append((nudge_id, verdict, float(ts), kind, pattern_key))
+    return out
+
+
+def _insert_carried(conn: sqlite3.Connection, rows: list[tuple]) -> None:
+    """Caller holds the transaction."""
+    conn.executemany("INSERT INTO feedback(nudge_id, verdict, ts, kind, pattern_key) VALUES(?,?,?,?,?)", rows)
 
 
 class NewerSchemaError(RuntimeError):
@@ -231,17 +280,36 @@ class Store:
                     "Update Harbor to resume.")
             self._pragmas()
             self._conn.executescript(_SCHEMA)
+            carried: list[tuple] = []
             if found is not None and found != SCHEMA_VERSION and not self._migrate(found):
                 # An unreadable version is moved aside, never half-read or overwritten:
-                # the engine restarts empty and re-learns from the next ingest.
+                # the engine restarts empty and re-learns from the next ingest. Only the
+                # owner's nudge feedback is copied across (below), so a Wrong or a 7-day
+                # mute still holds; routines, observations and the rest are not.
                 self._conn.close()
                 moved = self._move_aside(found)
                 log.warning("behavior db schema %r != %d; moved to %s and starting fresh",
                             found, SCHEMA_VERSION, moved)
+                try:
+                    carried = _read_carried_feedback(moved, time.time())
+                except Exception:       # noqa: BLE001 — startup never waits on this
+                    log.warning("behavior db: feedback could not be carried over; starting empty")
                 self._open(str(db_path))
                 found = None
             if found is None:
-                self.meta_set("schema_version", SCHEMA_VERSION)
+                # The version and the carried feedback commit together: a crash leaves all
+                # of it or none, and a file that has its version is never carried into again.
+                try:
+                    with self._conn:
+                        self._conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) "
+                                           "DO UPDATE SET value=excluded.value",
+                                           ("schema_version", json.dumps(SCHEMA_VERSION)))
+                        _insert_carried(self._conn, carried)
+                    if carried:
+                        log.warning("behavior db: carried %d feedback rows into the fresh file", len(carried))
+                except Exception:       # noqa: BLE001 — rolled back; start without them
+                    log.warning("behavior db: feedback could not be carried over; starting empty")
+                    self.meta_set("schema_version", SCHEMA_VERSION)
             if self.meta_get("store_id") is None:
                 # Names this file's nudge seq space. A fresh file (first run,
                 # move-aside, deletion) restarts seq at 1, so a consumer's

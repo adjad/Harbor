@@ -1946,3 +1946,52 @@ def test_a_second_line_cannot_get_past_the_rules(store, yes, monkeypatch):
     store.auto_add_put(fp, {**store.auto_added()[fp], "status": "undone"})
     out, notes = production_step(store, survivors(conversation("Maya Chen", (3.0, RECITAL), (1.0, SECOND))), writers)
     assert len(writers.calls) == 1 and notes == ["undone before"]
+
+
+# --- the Mac's time zone changes -----------------------------------------------------------
+
+
+def travelled(store, items, writers, existing, tz, now=NOW + 3600):
+    return asyncio.run(autoadd.step(survivors(*items), {"calendar": [], "reminders": []}, now=now, tz=tz, store=store,
+                                    abort=lambda: False, writers=writers.table(), existing=lambda n: existing,
+                                    is_enabled=lambda: True, allows=lambda arrived: True))
+
+
+@pytest.mark.parametrize("line, title", [(RECITAL, "Maya's recital"),
+                                         ("can you come to my recital tomorrow at 6pm?", "Maya's recital")])
+@pytest.mark.parametrize("tz", ["Europe/London", "Asia/Tokyo", "Pacific/Honolulu"])
+def test_a_text_already_added_is_not_added_again_in_another_time_zone(store, tz, line, title):
+    """The same words read as another moment there, far from the event already on Calendar."""
+    writers, item = Writers(), text("Maya", line)
+    step(store, survivors(item), writers)
+    [(_, plan)] = writers.calls
+    there = [{"id": "c1", "title": title, "when_ts": plan["start_ts"], "all_day": False, "source": "calendar"}]
+    result = travelled(store, [item], writers, there, tz)
+    assert len(writers.calls) == 1 and not result["added"] and not result["tap"]
+
+
+def test_a_date_only_deadline_is_not_added_again_in_another_time_zone(store):
+    writers, item = Writers(), text("Maya", "the form is due Nov 3")
+    step(store, survivors(item), writers)
+    assert [k for k, _ in writers.calls] == ["reminder"]
+    travelled(store, [item], writers, [], "Asia/Tokyo")
+    assert len(writers.calls) == 1
+
+
+def test_a_new_text_after_travelling_is_still_added(store):
+    writers, first = Writers(), text("Maya", RECITAL)
+    step(store, survivors(first), writers)
+    later = NOW + 5 * 3600
+    again = {**text("Maya", "dinner Wed Oct 28 at 8pm?"), "received_ts": later - 3600}
+    same_words = text("Maya", "can you come to my recital Fri Oct 30 at 7pm?")
+    travelled(store, [again], writers, [], "Europe/London", now=later)
+    assert len(writers.calls) == 2
+    travelled(store, [same_words], writers, [], "Europe/London", now=later)
+    assert len(writers.calls) == 3
+
+
+@pytest.mark.parametrize("broken", [{"timezone": "Not/AZone"}, {"timezone": 7}, {"start_ts": 1e300}])
+def test_an_unreadable_old_record_does_not_stop_auto_add(broken):
+    plan = {"item_id": "m1", "kind": "calendar", "timezone": "Asia/Tokyo", "start_ts": NOW, "quote": "", "line_ts": NOW}
+    record = {**plan, "timezone": "Europe/London", "status": "added", "at": NOW, **broken}
+    assert autoadd.added_in_another_zone(plan, {"fp": record}) is False

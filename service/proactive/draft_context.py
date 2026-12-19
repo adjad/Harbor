@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service.proactive import guard, planted
 
 NEWEST_CHARS = 3000
 EARLIER_CHARS = 800
@@ -133,12 +133,13 @@ def holds_secret(text: str) -> bool:
 
 
 def safe_text(text: str) -> str:
-    """The words a draft may be written from. Secret values are masked the way the
+    """The words a draft may be written from: none that are said to an assistant
+    (planted.strip). Secret values are masked the way the
     rest of the Brief's on-device reading masks them
     (imessage_tools.redact_secret_values); "" for a message that still holds one
     after that."""
     from service.tools.imessage_tools import redact_secret_values
-    text = _MASKED.sub("(omitted)", redact_secret_values(str(text or "").strip()))
+    text = _MASKED.sub("(omitted)", redact_secret_values(planted.strip(text).strip()))
     if not text or holds_secret(text):
         return ""
     text = _EMAIL.sub("(email address)", text)
@@ -399,6 +400,7 @@ def _speaker(message: dict) -> str:
     if message.get("mine"):
         return "You (the user)"
     name, address = parseaddr(str(message.get("sender") or ""))
+    name = planted.name(name, address)
     return guard.clean(name or (address.partition("@")[0] if address else message.get("sender")), 60) or "Them"
 
 

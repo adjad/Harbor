@@ -17,12 +17,18 @@ Two writes, because the engine caches model_settings.json at startup:
 A profile is applied once per version. `seeded_profiles.json` remembers the
 fingerprint of what was written; a later change in the engine's admin UI is the
 user's tuning and is kept until the catalog profile itself changes.
+
+One setting is not the user's tuning, though: `trust_remote_code` lets a model
+folder run its own Python. `turn_off_remote_code()` runs at every start of
+Harbor's own engine (first start, restart after a crash, relaunch of Harbor) and
+sets it back to off for every model in the file, seeded by Harbor or not.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Iterable
@@ -145,3 +151,81 @@ def entry_for(settings_path: Path, model_id: str) -> dict | None:
     entries = _read(settings_path).get("models")
     entry = entries.get(model_id) if isinstance(entries, dict) else None
     return entry if isinstance(entry, dict) else None
+
+
+REMOTE_CODE_KEY = "trust_remote_code"
+
+
+def _remote_code_note(why: str) -> None:
+    print(f"[engine] Harbor could not check the engine's remote code setting ({why}); "
+          "the engine starts with that file as it is.", flush=True)
+
+
+def _is_owners_omlx(path: Path) -> bool:
+    """True for the model_settings.json of the owner's separate oMLX app (~/.omlx), however
+    reached. Harbor's own engine keeps its state in Harbor's data folder, never there."""
+    try:
+        return path.resolve().parent == (Path.home() / ".omlx").resolve()
+    except (OSError, RuntimeError):
+        return True      # cannot tell where it is: do not write it
+
+
+def turn_off_remote_code(settings_path: Path) -> list[str]:
+    """Set trust_remote_code to False in every model entry of Harbor's own engine's
+    model_settings.json where the engine would read it as on. Returns the model ids changed.
+
+    The engine takes the flag only from a model's own entry, as bool(value): so "true", 1 and
+    even "false" count as on. Saved profiles (model_profiles.json) and templates can never carry
+    it (the engine filters it out), and there is no global default, environment variable or
+    command-line switch for it in the engine's settings (only its multi-Mac cluster launcher
+    passes --trust-remote-code, which Harbor does not use). Every other value in the file is
+    kept; the file is rewritten (temp file, rename, same permissions) only when something
+    changes. A file that is missing needs nothing. One that cannot be read or is not the
+    expected shape is left untouched with one log line: the engine cannot use it either (it
+    starts with no per-model settings), so it still starts. Never touches ~/.omlx.
+    A rewrite that fails raises OSError: there the engine would read the flag as set."""
+    if _is_owners_omlx(settings_path):
+        _remote_code_note("that file belongs to the separate oMLX app, which Harbor never changes")
+        return []
+    try:
+        raw = settings_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        _remote_code_note(f"model_settings.json unreadable: {type(error).__name__}")
+        return []
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        _remote_code_note("model_settings.json is not a settings file")
+        return []
+    entries = doc.get("models", {})
+    if not isinstance(entries, dict):
+        _remote_code_note("model_settings.json has no model list")
+        return []
+    changed = [model_id for model_id, entry in entries.items()
+               if isinstance(entry, dict) and bool(entry.get(REMOTE_CODE_KEY))]
+    if not changed:
+        return []
+    for model_id in changed:
+        entries[model_id][REMOTE_CODE_KEY] = False
+    _rewrite_keeping_mode(settings_path, doc)
+    return changed
+
+
+def _rewrite_keeping_mode(path: Path, doc: dict) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

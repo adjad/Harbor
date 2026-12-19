@@ -112,11 +112,13 @@ GOOGLE_CALENDAR_PREFIX = "gcal:"
 
 def purge_google_calendar_rows(behavior_store, prefix: str) -> int:
     """Remove observations (events and their cancel:/move: lifecycle rows) and
-    snapshot entries for Google Calendar source ids starting with `prefix`.
+    snapshot entries for calendar source ids starting with `prefix`: Google's
+    (`gcal:`), or one other connected account's on Linux (`caldav:<key>:`).
     Removing them from the snapshot too means the next diff cannot report
     them as cancelled."""
-    if not prefix.startswith(GOOGLE_CALENDAR_PREFIX):
-        raise ValueError("Only Google Calendar rows can be purged this way")
+    kind, _, rest = prefix.partition(":")
+    if not prefix.startswith(GOOGLE_CALENDAR_PREFIX) and not (kind and len(rest) > 1 and rest.endswith(":")):
+        raise ValueError("Only one connected calendar account's rows can be purged this way")
     ids = ["cal:" + prefix, "cancel:cal:" + prefix, "move:cal:" + prefix]
     conn = behavior_store._conn
     with behavior_store._lock, conn:
@@ -143,21 +145,64 @@ def erase_google_calendar_account(account: str, home: Path | None = None) -> int
     return erase_calendar_rows(f"{GOOGLE_CALENDAR_PREFIX}{account.strip().lower()}:", home)
 
 
+def moved_aside_names(home: Path) -> list[str]:
+    """File names of the copies Store moved aside for an unreadable schema version
+    (``behavior.db.schema-<version>-<stamp>.bak`` and its -wal/-shm). Never ``behavior.db``
+    itself, which may belong to a newer build that is paused in place. Raises OSError."""
+    return sorted(p.name for p in Path(home).glob(ENGINE_DB + ".schema-*"))
+
+
+def delete_moved_aside(home: Path) -> tuple[int, list[str]]:
+    """Delete every moved-aside copy. Returns (deleted, names that could not be deleted)."""
+    try:
+        names = moved_aside_names(home)
+    except OSError:
+        return 0, [ENGINE_DB + ".schema-*"]
+    deleted, failed = 0, []
+    for name in names:
+        try:
+            (Path(home) / name).unlink()
+            deleted += 1
+        except FileNotFoundError:
+            pass
+        except OSError:
+            failed.append(name)
+    return deleted, failed
+
+
 def erase_calendar_rows(prefix: str, home: Path | None = None) -> int:
-    """The same for any calendar account, by the start of its events' source ids."""
+    """The same for any calendar account, by the start of its events' source ids.
+
+    An erase also deletes the moved-aside copies of behavior.db: Harbor never reads them
+    again, and they hold this account's events too. Only this erase does that (a calendar
+    switched off, or a disconnect that keeps data, goes through purge_google_calendar).
+    A copy that cannot be deleted raises, so the caller's existing failure report names it."""
     with _runtime_lock:
         runtime = _runtime
-    if runtime is not None and runtime._local_engine is not None:
-        return runtime.purge_google_calendar(prefix)
-    path = Path(home or _home()) / ENGINE_DB
-    if not path.exists():
-        return 0
-    from service.behavior.store import Store
-    behavior_store = Store(path)
+    base = Path(home or (runtime.home if runtime is not None else _home()))
+    removed, error = 0, None
     try:
-        return purge_google_calendar_rows(behavior_store, prefix)
-    finally:
-        behavior_store.close()
+        if runtime is not None and runtime._local_engine is not None:
+            removed = runtime.purge_google_calendar(prefix)
+        else:
+            path = base / ENGINE_DB
+            if path.exists():
+                from service.behavior.store import Store
+                behavior_store = Store(path)
+                try:
+                    removed = purge_google_calendar_rows(behavior_store, prefix)
+                finally:
+                    behavior_store.close()
+    except Exception as exc:  # noqa: BLE001 — the copies are still deleted; then this is raised
+        error = exc
+    _, failed = delete_moved_aside(base)
+    if failed:
+        log.warning("calendar erase: %d moved-aside behavior copies could not be deleted", len(failed))
+    if error is not None:
+        raise error
+    if failed:
+        raise OSError("moved-aside behavior copies could not be deleted: " + ", ".join(failed))
+    return removed
 
 
 def _home() -> Path:
@@ -2228,7 +2273,7 @@ def _forget_locked(store, runtime: BehaviorRuntime | None, explicit_home: Path |
     for base in (ENGINE_DB, RUNTIME_DB):
         names += [base, base + "-wal", base + "-shm"]
     try:
-        names += [p.name for p in home.glob(ENGINE_DB + ".schema-*")]   # moved-aside old-schema copies
+        names += moved_aside_names(home)   # moved-aside old-schema copies
     except OSError:
         failed.append(ENGINE_DB + ".schema-*")
     for name in names:

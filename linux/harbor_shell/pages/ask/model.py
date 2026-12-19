@@ -707,7 +707,7 @@ class AskModel:
 
     def _answer(self, card: Confirm, allow: bool, always: bool, *, retried: bool) -> None:
         body = {"session_id": card.session, "action_id": card.action, "approved": allow,
-                "scope": "always" if always and allow else "once"}
+                "scope": "always" if always and allow else "once", "surface": "linux"}
         if card.request:
             body["request_id"] = card.request
 
@@ -745,7 +745,7 @@ class AskModel:
         if card:
             self.ctx.api.post("/agent/approve", {
                 "session_id": card.session, "action_id": card.action, "approved": False, "scope": "once",
-                **({"request_id": card.request} if card.request else {})})
+                "surface": "linux", **({"request_id": card.request} if card.request else {})})
 
     def _outdated(self, pressed: Draft | None) -> bool:
         """`of` is the draft whose card was pressed: a late press on an old one never acts on the next."""

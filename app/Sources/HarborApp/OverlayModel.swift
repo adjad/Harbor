@@ -1271,7 +1271,7 @@ final class OverlayModel: ObservableObject {
         if let abandoned = pending {
             Task { [client] in
                 await client.approve(sessionId: abandoned.sessionId, actionId: abandoned.actionId,
-                                     approved: false, scope: "once", requestId: abandoned.requestId)
+                                     approved: false, scope: "once", requestId: abandoned.requestId, surface: "notch")
             }
         }
         archiveCurrentChat()
@@ -1610,7 +1610,8 @@ final class OverlayModel: ObservableObject {
         phase = .working
         Task { [weak self] in
             let reply = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
-                                             approved: approved, scope: scope, requestId: p.requestId)
+                                             approved: approved, scope: scope, requestId: p.requestId,
+                                             surface: "notch")
             // An earlier Allow for this card that got no reply may have reached the
             // service since and run the action: "no pending action" now is no proof
             // nothing ran, whichever answer this tap gave.

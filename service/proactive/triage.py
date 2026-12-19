@@ -21,12 +21,12 @@ from __future__ import annotations
 import re
 
 from service.person_names import is_name
-from service.proactive import announce, guard
+from service.proactive import announce, guard, planted
 
 TOKENS = (160, 1400)
 # Bump whenever RULES or validate() change what a stored result means: older
 # checkpoints are then read again instead of served.
-VERSION = "13"
+VERSION = "15"
 
 RULES = (
     "You read ONE email thread or text conversation for the user's daily brief. "
@@ -357,7 +357,7 @@ def fallback(item: dict) -> dict | None:
     that reads as a plan or a request, copied verbatim. None when there is none."""
     if item.get("critical"):
         return critical_result(item)
-    if withheld(item):
+    if withheld(item) or item.get("only_planted"):
         return None
     if not item.get("person", True) and not rescued(item) \
             and not _DEADLINE.search(guard.normalize_slang(item["text"])):
@@ -380,6 +380,9 @@ def neutral_result(item: dict) -> dict:
     not be used, or the model isn't resident): not junk, built by code from who wrote, the
     subject and when, so a real message never turns into "nothing needs you"."""
     title = _safe_title(item)
+    if item.get("only_planted"):         # planted.clean_item: nothing left to read, so say why
+        return {"junk": False, "sensitive": False, "title": title, "asks_of_me": "", "neutral": True,
+                "summary": planted.NOTE}
     return {"junk": False, "sensitive": False, "title": title, "asks_of_me": "", "neutral": True,
             "summary": template_summary({**item, "title": title}, {"title": title})}
 
@@ -454,6 +457,8 @@ async def triage_item(item: dict, reply_fn, abort) -> tuple[str, dict | None]:
         return "ok", critical_result(item)
     if withheld(item):
         return "sensitive", {"junk": False, "sensitive": True, "title": "", "summary": "", "asks_of_me": ""}
+    if item.get("only_planted"):
+        return "ok", neutral_result(item)
     try:
         reply = await reply_fn(_system(item), material(item), abort, TOKENS)
     except Exception:  # noqa: BLE001 — a failed call is a failed triage, retried later

@@ -43,11 +43,12 @@ _labels = {"agent", "today", "daily_brief", "source_sync", "native",
            "started", "completed", "failed", "cancelled", "routed", "tool_call",
            "tool_result", "confirm", "approved", "denied", "error", "done",
            "sources", "plan", "requested", "result", "waiting", "unavailable", "unknown",
-           "model_step"}
+           "model_step", "confirm_timeout"}
 # model_step counts are timings and sizes only (agent/loop._run_step), never text.
 _counts = {"tasks", "blocks", "unscheduled", "warnings", "revision", "calendar_ready",
            "reminders_ready", "ok", "events_dropped", "elapsed_ms",
-           "model_ms", "ttft_ms", "output_chars", "tools_offered", "prefix_reset", "empty"}
+           "model_ms", "ttft_ms", "output_chars", "tools_offered", "prefix_reset", "empty",
+           "waited_ms"}
 
 
 def _directory(root):
@@ -144,6 +145,7 @@ class Trace:
                 self.events.pop(1)  # retain start and the most recent evidence
                 self.dropped += 1
             for key, choices in {
+                "surface": {"notch", "chat", "linux", "phone", "unknown", "none"},
                 "source": {"calendar", "reminders", "email", "messages", "notes", "browser_history"},
                 "source_state": {"ready", "syncing", "unavailable", "disabled"},
                 "error_kind": {"TimeoutError", "ConnectionError", "PermissionError", "ValueError", "RuntimeError", "OSError", "KeyError", "HTTPError", "CancelledError"},
@@ -165,13 +167,16 @@ class Trace:
     def observe(self, event):
         # Token streams and raw I/O never enter the journal, including in debug mode.
         stage = event.get("type")
-        if isinstance(stage, str) and stage in {"routed", "tool_call", "tool_result", "confirm", "error", "done"}:
+        if isinstance(stage, str) and stage in {"routed", "tool_call", "tool_result", "confirm", "confirm_timeout",
+                                                "error", "done"}:
             if stage in {"done", "error"}:
                 self.terminal_event = stage
             if stage == "error":
                 self.status = "failed"
             self.event(stage, route_role=event.get("role"), route_source=event.get("route_source"),
-                       tool_name=event.get("name") or event.get("tool"))
+                       tool_name=event.get("name") or event.get("tool"),
+                       surface="none" if stage == "confirm_timeout" else None,
+                       waited_ms=event.get("waited_ms"))
 
     def finish(self, status="completed"):
         with self._lock:

@@ -807,13 +807,13 @@ final class HarborClient {
     /// service's 300 s confirm timeout).
     @discardableResult
     func approve(sessionId: String, actionId: String, approved: Bool,
-                 scope: String = "once", requestId: String = "") async -> ApprovalDelivery {
+                 scope: String = "once", requestId: String = "", surface: String) async -> ApprovalDelivery {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent("agent/approve"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
             "session_id": sessionId, "action_id": actionId,
-            "approved": approved, "scope": scope,
+            "approved": approved, "scope": scope, "surface": surface,  // a label for the audit log
         ]
         // Routes the answer to the exact request that raised the card.
         if !requestId.isEmpty { body["request_id"] = requestId }

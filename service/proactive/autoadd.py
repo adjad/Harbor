@@ -71,7 +71,7 @@ import hashlib
 import re
 import time
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from service import hostplatform, user_hours
 from service.proactive import guard, host
@@ -682,6 +682,39 @@ def fingerprint(item: dict, kind: str, at: float) -> str:
     """Stable across new messages in the same thread: the thread, the kind and
     the minute. An undone add is never re-added, whatever else arrives."""
     return "autoadd:" + _digest(item.get("id"), kind, int(at // 60))
+
+
+def added_in_another_zone(plan: dict, records: dict) -> bool:
+    """Whether this same date was already added while the Mac was in another time zone.
+
+    "Saturday at 6" is another moment after a flight, so its fingerprint differs and the
+    event already on Calendar can be too many hours away for already_there. It is the same
+    date when the conversation and kind match and either the clock reads the same in each
+    one's own zone, or the sentence is the same one: the same words, a zone's width apart
+    at most, that had arrived when the first was added ("tomorrow" can name another day)."""
+    def moment(row):
+        return row.get("start_ts") if row.get("kind") == "calendar" else row.get("due_ts")
+
+    def clock(row):
+        return datetime.fromtimestamp(moment(row), ZoneInfo(row["timezone"])).strftime("%Y-%m-%d %H:%M")
+
+    for record in records.values():
+        if (not isinstance(record, dict) or record.get("status") not in _RECORD_STATES_BLOCKING
+                or record.get("item_id") != plan["item_id"] or record.get("kind") != plan["kind"]
+                or record.get("timezone") in (None, "", plan["timezone"])
+                or type(moment(record)) not in (int, float)):
+            continue
+        try:
+            same_clock = clock(record) == clock(plan)
+        except (ZoneInfoNotFoundError, ValueError, OverflowError, OSError, TypeError):
+            same_clock = False           # a zone or time this Mac can't read says nothing
+        if same_clock:
+            return True
+        if (plan["quote"] and record.get("quote") == plan["quote"]
+                and abs(moment(record) - moment(plan)) <= 26 * 3600
+                and (plan.get("line_ts") or 0) <= (record.get("at") or 0)):
+            return True
+    return False
 
 
 def _missed(item: dict, now: float) -> bool:
@@ -1401,7 +1434,7 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             fp = plan["fingerprint"]
             record = records.get(fp) or {}
             dealt = (record.get("status") in _RECORD_STATES_BLOCKING or int(record.get("attempts") or 0) >= MAX_ATTEMPTS
-                     or already_there(plan, rows, tz) is not None)
+                     or added_in_another_zone(plan, records) or already_there(plan, rows, tz) is not None)
             if not dealt and on and _allowed(allows, plan.get("line_ts"), _action_of(item, plan)):
                 return plan, ""
             skip.add(fp)
@@ -1423,6 +1456,9 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
         record = records.get(fp) or {}
         if record.get("status") in _RECORD_STATES_BLOCKING or int(record.get("attempts") or 0) >= MAX_ATTEMPTS:
             note(item, f"already {record.get('status') or 'tried'}")
+            continue
+        if added_in_another_zone(plan, records):
+            note(item, "already added in another time zone")
             continue
         # The user waved this item away, or already tapped its card.
         if plan["item_fingerprint"] in suppressed or fp in suppressed or any(

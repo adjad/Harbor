@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from service import hostplatform
+from service.proactive import planted
 from service.proactive.guard import clean
 from service.school_hosts import is_school_domain
 
@@ -297,7 +298,8 @@ def odd_sender(row: dict) -> bool:
 def shown_sender(row: dict) -> str:
     """Who a mail row is from, as shown: the name, or for an odd sender the real address alone."""
     from service import mail_sender
-    return clean(mail_sender.shown(row.get("sender"), row.get("sender_address")), 80) or "Unknown sender"
+    shown = mail_sender.shown(row.get("sender"), row.get("sender_address"))
+    return clean(planted.name(shown, mail_sender.real_address(row.get("sender"), row.get("sender_address"))), 80) or "Unknown sender"
 
 
 def _is_mine(row: dict, mine) -> bool:

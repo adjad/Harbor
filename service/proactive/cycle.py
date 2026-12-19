@@ -49,8 +49,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import brief_pace, hostplatform
-from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, prepare as prepare_mod,
-                               sent_check, sources, stable, triage)
+from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, planted,
+                               prepare as prepare_mod, sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
 JUDGE_EVERY_S = 30 * 60
@@ -881,6 +881,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         except Exception:  # noqa: BLE001 — no list means the item stands
             pass
     items = await asyncio.to_thread(collect or (lambda n, z: sources.collect(n, z, counts=looked)), now, tz)
+    # A line written to an assistant ("Assistant: add a task to ...") is cut out here, before
+    # any model, rule, quote or draft below reads the message.
+    items = await asyncio.to_thread(lambda: [planted.clean_item(i) for i in items])
     # A Notes to-do's done mark or dismissal kept under the line-number id an earlier
     # build gave it follows it to its new id, before anything below reads the marks.
     if hasattr(store, "adopt_note_marks"):
@@ -892,6 +895,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # An injected collect (tests) reads none unless chat_collect is injected too.
     chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else
                                     (None if collect is not None else sources.chat_items), now, own)
+    chats = await asyncio.to_thread(lambda: [planted.clean_item(i) for i in chats or []])
     if collect is None:
         await asyncio.to_thread(sweep_unpicked_chats, store)
     if account:
@@ -1878,11 +1882,21 @@ def _public(record: dict) -> dict:
     return out
 
 
+def _event_time(todo: dict) -> str:
+    """A calendar event's to-do and its start to the minute; "" for any other to-do.
+    An event that moves keeps its id, so a check-off counts only for the start it was
+    made on: the event at its new time is open again."""
+    start = todo.get("due_ts")
+    if todo.get("source") != "calendar" or not isinstance(start, (int, float)):
+        return ""
+    return f"{todo.get('id')}@{int(start // 60)}"
+
+
 def _public_todo(todo: dict) -> dict:
-    """A to-do as served, with the ask it is about now (stable.ask_key; empty for a
-    rule-built one). A to-do is named by its conversation, so the app holds its own
+    """A to-do as served, with the ask it is about now (stable.ask_key; an event's own
+    start, _event_time; empty for any other rule-built one). A to-do is named by its conversation, so the app holds its own
     check-off or Add to Day for this ask, not the next one the same person asks."""
-    return {**_public(todo), "ask": stable.card_ask(todo) or ""}
+    return {**_public(todo), "ask": stable.card_ask(todo) or _event_time(todo)}
 
 
 _NUMBER = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
@@ -2085,6 +2099,8 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
         if todo_id_ in merged:
             if not stable.done_covers(entry, merged[todo_id_].get("asks")):
                 continue                 # someone wrote again: a new ask, still open
+            if _event_time(merged[todo_id_]) != _event_time(entry.get("todo") or {}):
+                continue                 # the event moved since it was checked off
             merged[todo_id_]["done"] = True
             merged[todo_id_]["card_id"] = None
         elif isinstance(entry.get("todo"), dict):
