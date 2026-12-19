@@ -3,43 +3,6 @@ import ApplicationServices
 import Carbon
 import Foundation
 
-/// One `screen_act` request, as the backend sent it (contract.py Action.to_wire
-/// plus `observe` and `max_nodes`).
-struct ScreenActRequest: Sendable {
-    var kind: String
-    var id: Int?
-    var fp: String
-    var text: String
-    var combo: String
-    var path: [String]
-    var direction: String
-    var amount: Int
-    var app: String
-    var observe: Bool
-    var maxNodes: Int?
-
-    init(_ payload: [String: Any]) {
-        kind = payload["kind"] as? String ?? ""
-        id = ScreenActRequest.int(payload["id"])
-        fp = payload["fp"] as? String ?? ""
-        text = payload["text"] as? String ?? ""
-        combo = payload["combo"] as? String ?? ""
-        path = (payload["path"] as? [Any] ?? []).compactMap { $0 as? String }
-        direction = (payload["direction"] as? String ?? "").lowercased()
-        amount = ScreenActRequest.int(payload["amount"]) ?? 1
-        app = payload["app"] as? String ?? ""
-        observe = payload["observe"] as? Bool ?? false
-        maxNodes = ScreenActRequest.int(payload["max_nodes"])
-    }
-
-    static func int(_ value: Any?) -> Int? {
-        if value is Bool { return nil }
-        if let i = value as? Int { return i }
-        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
-        return nil
-    }
-}
-
 // App control's actions (docs/plans/2026-12-18-app-control.md). Runs on
 // ScreenBridge's serial queue. Every action checks, in order: Accessibility,
 // that the person isn't using the Mac, the never list, and that the element is
@@ -59,6 +22,21 @@ enum ScreenActor {
         }
         if personTookOver(state: state) {
             return ScreenLogic.failure(ScreenLogic.errUserActive, "You're using the Mac")
+        }
+        // Harbor in front (the person clicked a card in its panel, or the Harbor
+        // window came forward): the app this task read gets the front again before
+        // the step, so keys and typing land there. Another app the person went to
+        // is never brought forward: the step is refused as stale, and the reading
+        // after it reports that app, so the task stops. `open` brings its own app.
+        if request.kind != "open", state.snapshotPID != nil,
+           case .failure(let failure) = ScreenTree.front(bound: state.lastReadPID, forAction: true) {
+            var answer = failure.wire
+            answer["settled_ms"] = 0
+            let refused = [ScreenLogic.errBlocked, ScreenLogic.errNotPermitted].contains(failure.code)
+            if request.observe, !refused {
+                answer["snapshot"] = ScreenTree.snapshot(state: state, maxNodes: request.maxNodes)
+            }
+            return answer
         }
         state.actions += 1
 
@@ -201,15 +179,15 @@ enum ScreenActor {
     /// The app in front, checked against the never list (for key, menu and
     /// scroll without an element): ScreenTree.front() refuses a front app, or
     /// an app holding the keyboard, that is on it.
-    private static func frontTarget() -> Result<ScreenTree.Front, ScreenFailure> {
-        ScreenTree.front()
+    private static func frontTarget(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
+        ScreenTree.front(bound: state.lastReadPID, forAction: true)
     }
 
     /// The app in front, checked against the never list and bound to the last
     /// snapshot: `stale` unless it, and the app holding the keyboard, are the
     /// app that snapshot was read from (for key, menu and window-level scroll).
     private static func boundFront(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
-        let found = frontTarget()
+        let found = frontTarget(state: state)
         guard case .success(let front) = found else { return found }
         if let problem = ScreenLogic.frontBindingProblem(snapshotPID: state.snapshotPID, frontPID: front.pid,
                                                          keyboardPID: ScreenTree.keyboardPID()) {

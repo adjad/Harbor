@@ -453,6 +453,71 @@ struct ScreenControlChecks {
         check(L.wheelDeltas(direction: "sideways", amount: 1, size: .zero) == nil, "bad direction")
         check(L.pageAction("up") == "AXScrollUpByPage", "page actions")
 
-        print("ScreenControlChecks: \(count) checks passed")
+        // Wire numbers go through JSONSerialization, as the real payload does: a
+        // JSON 0 or 1 must stay a number, a JSON true or false must not become one.
+        func json(_ text: String) -> [String: Any] {
+            let data = Data(text.utf8)
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        for (text, want) in [("0", 0), ("1", 1), ("2", 2), ("21", 21)] {
+            check(ScreenActRequest.int(json("{\"v\": \(text)}")["v"]) == want, "JSON \(text) is an element number")
+        }
+        check(ScreenActRequest.int(json("{\"v\": true}")["v"]) == nil, "JSON true is not a number")
+        check(ScreenActRequest.int(json("{\"v\": false}")["v"]) == nil, "JSON false is not a number")
+        check(ScreenActRequest.int(json("{\"v\": 2.0}")["v"]) == 2, "an integral double is a number")
+        check(ScreenActRequest.int(json("{\"v\": 2.5}")["v"]) == nil, "a fractional number is not a whole number")
+        check(ScreenActRequest.int(json("{\"v\": \"3\"}")["v"]) == nil, "a string is not a number")
+        check(ScreenActRequest.int(json("{\"v\": null}")["v"]) == nil, "null is not a number")
+        check(ScreenActRequest.int(json("{\"v\": [1]}")["v"]) == nil, "an array is not a number")
+        check(ScreenActRequest.int(nil) == nil, "missing is not a number")
+        let act = ScreenActRequest(json("{\"kind\": \"set\", \"id\": 1, \"fp\": \"ab\", \"text\": \"hi\", \"amount\": 1, \"max_nodes\": 1, \"observe\": true}"))
+        check(act.id == 1, "a screen_act payload with id 1 keeps id 1")
+        check(act.amount == 1 && act.maxNodes == 1, "amount 1 and max_nodes 1 parse")
+        check(act.observe && act.kind == "set" && act.text == "hi", "the rest of the payload parses")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": 0}")).id == 0, "id 0 parses")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": true}")).id == nil, "id true is no element")
+        check(ScreenActRequest(json("{\"kind\": \"scroll\", \"amount\": false}")).amount == 1, "amount false falls back to 1")
+
+        // The app a request made in Harbor's own panel or window acts on.
+        let harbor: Int32 = 500
+        func app(_ pid: Int32, _ name: String = "TextEdit", running: Bool = true, hidden: Bool = false) -> L.RememberedApp {
+            L.RememberedApp(pid: pid, name: name, running: running, hidden: hidden)
+        }
+        check(L.targetChoice(frontPID: 42, harborPID: harbor, remembered: app(42), snapshotPID: nil) == .front,
+              "another app in front is used as before")
+        check(L.targetChoice(frontPID: 77, harborPID: harbor, remembered: app(42), snapshotPID: 42) == .front,
+              "another app in front mid-task is left to the usual binding checks")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42), snapshotPID: nil) == .bringBack(42),
+              "asked from Harbor: the app used just before is brought back")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42), snapshotPID: 42) == .bringBack(42),
+              "a card clicked mid-task: the app read is brought back for the next step")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(77, "Notes"), snapshotPID: 42) == .moved(77),
+              "the person went to a third app, then Harbor: never brought forward")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(77, "Notes", hidden: true), snapshotPID: 42)
+              == .moved(77), "a third app is reported as moved even when hidden")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: nil, snapshotPID: nil) == .refuse(L.noEarlierApp),
+              "no earlier app: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(harbor, "Harbor"), snapshotPID: nil)
+              == .refuse(L.noEarlierApp), "Harbor is never its own target")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, running: false), snapshotPID: nil)
+              == .refuse("TextEdit has quit."), "an earlier app that quit: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, running: false), snapshotPID: 42)
+              == .refuse("TextEdit has quit."), "the app read quit mid-task: a plain failure")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, hidden: true), snapshotPID: nil)
+              == .refuse("TextEdit is hidden. Show it, then ask again."), "a hidden earlier app is not brought back")
+        check(L.targetChoice(frontPID: harbor, harborPID: harbor, remembered: app(42, "", running: false), snapshotPID: nil)
+              == .refuse("The app you were using has quit."), "an app with no name")
+        check(L.targetChoice(frontPID: nil, harborPID: harbor, remembered: app(42), snapshotPID: nil)
+              == .refuse("No app is in front."), "nothing in front, as before")
+        check(L.remembersAsTarget(isHarbor: false, isRegular: true), "an ordinary app is remembered")
+        check(!L.remembersAsTarget(isHarbor: true, isRegular: true), "Harbor is never remembered")
+        check(!L.remembersAsTarget(isHarbor: false, isRegular: false), "a menu-bar helper or system prompt is not remembered")
+        check(!L.frontChangeMatters(nowPID: harbor, readPID: 42, harborPID: harbor), "Harbor coming forward for a card")
+        check(L.frontChangeMatters(nowPID: 77, readPID: 42, harborPID: harbor), "another app coming forward")
+        check(!L.frontChangeMatters(nowPID: 42, readPID: 42, harborPID: harbor), "the same app")
+        check(!L.frontChangeMatters(nowPID: nil, readPID: 42, harborPID: harbor), "nothing in front")
+        check(L.bringBackWait > 0 && L.bringBackWait + L.bringBackSettle < L.eventCeiling, "bringing back fits in one event")
+
+        print("ScreenControlChecks:\(count) checks passed")
     }
 }

@@ -40,6 +40,10 @@ final class ScreenTaskState {
     /// bound to these; nil and empty under the same rule as `keyTarget`.
     var snapshotPID: pid_t?
     var acceptedPIDs: Set<pid_t> = []
+    /// The app this task last read a window from, kept for the whole task (unlike
+    /// `snapshotPID`): with Harbor in front, an earlier app other than this one
+    /// means the person went elsewhere, and it is never brought forward.
+    var lastReadPID: pid_t?
     /// When Harbor last answered an event of this task (systemUptime): input
     /// after it, not aimed at Harbor, is the person taking over.
     var lastAnswerAt: Double?
@@ -52,6 +56,51 @@ final class ScreenTaskState {
     var prepared: Set<pid_t> = []
 
     init(taskID: String) { self.taskID = taskID }
+}
+
+/// The last ordinary app that was in front other than Harbor: the app a request
+/// made in Harbor's panel or window acts on (ScreenLogic.targetChoice). Followed
+/// from launch through NSWorkspace's activation notifications, so it serves the
+/// notch panel, the Harbor window and anything else that brings Harbor forward
+/// alike; OverlayPanel's own `appBeforeOpen` is the panel's alone and is gone
+/// once the panel closes. Only the app is kept, never anything about its windows.
+enum ScreenFrontTracker {
+    private static let lock = NSLock()
+    private static var last: NSRunningApplication?
+    private static var observer: NSObjectProtocol?
+
+    /// Starts following the front app. Call on the main thread, as early as
+    /// launch: the person asks after Harbor came forward, so what was in front
+    /// before must already be known. Calling it again does nothing.
+    static func install() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { install() }
+            return
+        }
+        guard observer == nil else { return }
+        note(NSWorkspace.shared.frontmostApplication)
+        observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { notification in
+            note(notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        }
+    }
+
+    private static func note(_ app: NSRunningApplication?) {
+        guard let app,
+              ScreenLogic.remembersAsTarget(isHarbor: app.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                                            isRegular: app.activationPolicy == .regular) else { return }
+        lock.lock()
+        last = app
+        lock.unlock()
+    }
+
+    /// The last ordinary app in front other than Harbor, or nil when none was
+    /// seen since launch.
+    static func remembered() -> NSRunningApplication? {
+        lock.lock()
+        defer { lock.unlock() }
+        return last
+    }
 }
 
 /// Small Accessibility helpers shared by the reader and the actor.
@@ -222,29 +271,88 @@ enum ScreenTree {
 
     static var harborBundleID: String { Bundle.main.bundleIdentifier ?? "" }
 
-    /// The app in front, unless it is Harbor (then nothing: Harbor never reads
-    /// its own windows) or on the never list. The app that has keyboard focus
-    /// system-wide is checked too: a sign-in or permission dialog can hold the
-    /// keyboard without being the front app.
-    static func front() -> Result<Front, ScreenFailure> {
-        guard let app = NSWorkspace.shared.frontmostApplication else {
-            return .failure(ScreenFailure(ScreenLogic.errNoWindow, "No app is in front."))
+    /// The app app control uses, or the error to answer with. That is the app in
+    /// front, unless it is Harbor: asking in Harbor's panel or window makes Harbor
+    /// the frontmost app, so then it is the app the person was using just before
+    /// (ScreenFrontTracker), given the front again here so the person sees where
+    /// Harbor works and keys land in it. Harbor never reads its own windows.
+    /// `bound` is the app this task last read: when the person has since gone to
+    /// another app, that app is reported where it is (`forAction` false, so the
+    /// task stops as for any app that came to the front) or refused as stale
+    /// (`forAction` true), and never brought forward. The never list applies to
+    /// the app actually used, before it is brought forward. The app that has
+    /// keyboard focus system-wide is checked too: a sign-in or permission dialog
+    /// can hold the keyboard without being the front app.
+    static func front(bound: pid_t?, forAction: Bool) -> Result<Front, ScreenFailure> {
+        let harbor = ProcessInfo.processInfo.processIdentifier
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let remembered = ScreenFrontTracker.remembered()
+        let choice = ScreenLogic.targetChoice(
+            frontPID: frontApp?.processIdentifier, harborPID: harbor,
+            remembered: remembered.map {
+                ScreenLogic.RememberedApp(pid: $0.processIdentifier, name: $0.localizedName ?? "",
+                                          running: !$0.isTerminated, hidden: $0.isHidden)
+            },
+            snapshotPID: bound)
+        let app: NSRunningApplication
+        switch choice {
+        case .refuse(let detail):
+            return .failure(ScreenFailure(ScreenLogic.errNoWindow, detail))
+        case .front:
+            guard let frontApp else { return .failure(ScreenFailure(ScreenLogic.errNoWindow, "No app is in front.")) }
+            app = frontApp
+        case .moved:
+            guard !forAction, let other = remembered else {
+                return .failure(ScreenFailure(ScreenLogic.errStale, "A different app came to the front."))
+            }
+            if let blocked = floorCheck(pid: other.processIdentifier) { return .failure(blocked) }
+            app = other
+        case .bringBack:
+            guard let other = remembered else {
+                return .failure(ScreenFailure(ScreenLogic.errNoWindow, ScreenLogic.noEarlierApp))
+            }
+            // Never brought forward when Harbor may not use it.
+            if let blocked = floorCheck(pid: other.processIdentifier) { return .failure(blocked) }
+            if let failure = bringForward(other) { return .failure(failure) }
+            app = other
         }
         let pid = app.processIdentifier
-        if pid == ProcessInfo.processInfo.processIdentifier {
-            return .failure(ScreenFailure(ScreenLogic.errNoWindow, "Harbor is in front; there is no other app to use."))
-        }
         let front = Front(app: app, pid: pid, name: app.localizedName ?? "", bundleID: app.bundleIdentifier ?? "")
         if let blocked = floorCheck(pid: pid) { return .failure(blocked) }
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, ScreenLogic.messagingTimeout)
         if let focusedApp = ScreenAX.element(ScreenAX.attr(systemWide, kAXFocusedApplicationAttribute as String)),
            let focusedPID = ScreenAX.pid(focusedApp), focusedPID != pid,
-           focusedPID != ProcessInfo.processInfo.processIdentifier,
+           focusedPID != harbor,
            let blocked = floorCheck(pid: focusedPID) {
             return .failure(blocked)
         }
         return .success(front)
+    }
+
+    /// Gives `app` the front again (Harbor is the frontmost app, so it may hand
+    /// activation over, as OverlayPanel.returnKeyboard does) and waits for it to
+    /// be in front and for its window to take the keyboard. Nil once it is.
+    private static func bringForward(_ app: NSRunningApplication) -> ScreenFailure? {
+        DispatchQueue.main.sync {
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: app)
+                if !app.activate(from: NSRunningApplication.current, options: []) { _ = app.activate(options: []) }
+            } else {
+                _ = app.activate(options: [])
+            }
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        while ProcessInfo.processInfo.systemUptime - started < ScreenLogic.bringBackWait {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+                Thread.sleep(forTimeInterval: ScreenLogic.bringBackSettle)
+                return nil
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let name = app.localizedName ?? ""
+        return ScreenFailure(ScreenLogic.errNoWindow,
+                             "\(name.isEmpty ? "The app you were using" : name) didn't come to the front.")
     }
 
     /// The never list for the process `pid`, by its resolved bundle id and name.
@@ -349,7 +457,7 @@ enum ScreenTree {
             return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
         }
         let front: Front
-        switch self.front() {
+        switch self.front(bound: state.lastReadPID, forAction: false) {
         case .failure(let failure): return failure.wire
         case .success(let found): front = found
         }
@@ -412,7 +520,10 @@ enum ScreenTree {
 
         // The never list once more, now that the walk is done: if an app on it
         // came to the front meanwhile, the answer is that refusal.
-        if let now = NSWorkspace.shared.frontmostApplication?.processIdentifier, now != front.pid,
+        // Harbor itself coming to the front (a card clicked in its panel) is not that.
+        if let now = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           ScreenLogic.frontChangeMatters(nowPID: now, readPID: front.pid,
+                                          harborPID: ProcessInfo.processInfo.processIdentifier),
            let blocked = floorCheck(pid: now) {
             return blocked.wire
         }
@@ -420,6 +531,7 @@ enum ScreenTree {
         // The app every following action is bound to, and the other processes
         // this walk accepted.
         state.snapshotPID = front.pid
+        state.lastReadPID = front.pid
         state.acceptedPIDs = walk.accepted
         // What Return and Space would act on, as this snapshot reports it.
         state.keyTarget = ScreenLogic.KeyTarget(

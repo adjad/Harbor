@@ -788,6 +788,72 @@ enum ScreenLogic {
         return "That element belongs to an app Harbor hasn't read in this task."
     }
 
+    // MARK: - The app a request from Harbor acts on
+
+    /// The person asks in Harbor's own panel or window, and asking makes Harbor
+    /// the frontmost app (OverlayPanel.takeKeyboard, HarborWindowController.present).
+    /// So the app Harbor acts on is the app in front when that is not Harbor, and
+    /// otherwise the last ordinary app that was in front before Harbor: the one
+    /// the person was using just before they asked.
+
+    /// Whether an app that just came to the front is remembered as that app:
+    /// never Harbor, and only an ordinary app (one with a Dock icon), so a
+    /// menu-bar helper or a system prompt passing through doesn't replace it.
+    static func remembersAsTarget(isHarbor: Bool, isRegular: Bool) -> Bool {
+        !isHarbor && isRegular
+    }
+
+    /// The app last in front before Harbor, as it is now.
+    struct RememberedApp: Equatable {
+        var pid: Int32
+        var name: String
+        var running: Bool
+        var hidden: Bool
+    }
+
+    enum TargetChoice: Equatable {
+        /// An app other than Harbor is in front: use it, as before.
+        case front
+        /// Harbor is in front: give this app the front again, then use it.
+        case bringBack(Int32)
+        /// Harbor is in front, and the app last in front before it is not the
+        /// one this task last read: the person went to another app. Never brought
+        /// forward and never acted on; a reading reports it where it is, so the
+        /// task stops as for any other app that came to the front.
+        case moved(Int32)
+        /// Nothing to use; the plain sentence to answer with.
+        case refuse(String)
+    }
+
+    static let noEarlierApp = "Harbor doesn't know which app you were using. Click in it, then ask again."
+
+    /// Where an app control event goes. `snapshotPID` is the app this task's
+    /// last reading came from (nil before the first reading).
+    static func targetChoice(frontPID: Int32?, harborPID: Int32, remembered: RememberedApp?,
+                             snapshotPID: Int32?) -> TargetChoice {
+        guard let frontPID else { return .refuse("No app is in front.") }
+        if frontPID != harborPID { return .front }
+        guard let remembered, remembered.pid != harborPID else { return .refuse(noEarlierApp) }
+        let name = remembered.name.isEmpty ? "The app you were using" : remembered.name
+        guard remembered.running else { return .refuse("\(name) has quit.") }
+        if let snapshotPID, snapshotPID != remembered.pid { return .moved(remembered.pid) }
+        guard !remembered.hidden else { return .refuse("\(name) is hidden. Show it, then ask again.") }
+        return .bringBack(remembered.pid)
+    }
+
+    /// How long an app brought back has to become the frontmost app, and the
+    /// moment after that for its window to take the keyboard.
+    static let bringBackWait: Double = 1.0
+    static let bringBackSettle: Double = 0.15
+
+    /// Whether a check that the app in front is still the one read must look at
+    /// `nowPID`: Harbor coming to the front (the person clicked a card in its
+    /// panel) is not another app coming to the front.
+    static func frontChangeMatters(nowPID: Int32?, readPID: Int32, harborPID: Int32) -> Bool {
+        guard let nowPID else { return false }
+        return nowPID != readPID && nowPID != harborPID
+    }
+
     // MARK: - Walk limits
 
     /// How deep the walk of a window goes, counting every element on the way.
@@ -860,5 +926,46 @@ enum ScreenLogic {
         case "right": return "AXScrollRightByPage"
         default: return nil
         }
+    }
+}
+
+/// One `screen_act` request, as the backend sent it (contract.py Action.to_wire
+/// plus `observe` and `max_nodes`).
+struct ScreenActRequest: Sendable {
+    var kind: String
+    var id: Int?
+    var fp: String
+    var text: String
+    var combo: String
+    var path: [String]
+    var direction: String
+    var amount: Int
+    var app: String
+    var observe: Bool
+    var maxNodes: Int?
+
+    init(_ payload: [String: Any]) {
+        kind = payload["kind"] as? String ?? ""
+        id = ScreenActRequest.int(payload["id"])
+        fp = payload["fp"] as? String ?? ""
+        text = payload["text"] as? String ?? ""
+        combo = payload["combo"] as? String ?? ""
+        path = (payload["path"] as? [Any] ?? []).compactMap { $0 as? String }
+        direction = (payload["direction"] as? String ?? "").lowercased()
+        amount = ScreenActRequest.int(payload["amount"]) ?? 1
+        app = payload["app"] as? String ?? ""
+        observe = payload["observe"] as? Bool ?? false
+        maxNodes = ScreenActRequest.int(payload["max_nodes"])
+    }
+
+    /// A whole number from a JSON payload. JSONSerialization hands numbers back as
+    /// NSNumber, and Swift's `is Bool` is true for the numbers 0 and 1, so the
+    /// real boolean is told apart by its CoreFoundation type instead.
+    static func int(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        if let i = value as? Int { return i }
+        let d = n.doubleValue
+        guard d == d.rounded(), abs(d) < 9e15 else { return nil }
+        return Int(d)
     }
 }
