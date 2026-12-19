@@ -559,18 +559,79 @@ TOOL_APPS = frozenset({
 _HOW_TO = re.compile(r"\b(?:how|why|what|explain|teach|tutorial|steps?\s+(?:to|for))\b", re.I)
 
 
+# Names people say for apps whose folder is called something else, for binding a
+# task to its app. Only installed apps ever bind.
+_BIND_ALIASES = {
+    "apple music": "Music", "itunes": "Music", "word": "Microsoft Word", "excel": "Microsoft Excel",
+    "powerpoint": "Microsoft PowerPoint", "outlook": "Microsoft Outlook", "code": "Visual Studio Code",
+    "vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "chrome": "Google Chrome",
+}
+_IN_WORDS = re.compile(r"\b(?i:in)\s+(?:(?i:the)\s+)?([\w.+&'’-]+(?:\s+[\w.+&'’-]+){0,2})")
+
+
+def _resolve_bound(spoken: str, known: Iterable[str]) -> str | None:
+    spoken = spoken.strip(".,!?;:")
+    name = _resolve_app(spoken, known)
+    if name is not None:
+        return name
+    alias = _BIND_ALIASES.get(" ".join(spoken.split()).casefold())
+    return _resolve_app(alias, known) if alias else None
+
+
 def app_named_in(text: str, known_apps) -> str | None:
-    """The installed app an order of the "<verb> ... in <App>" shape names, or None.
-    use_app binds such a task to that app (service/screen/tools.run): it runs only
-    while that app is in front. `known_apps` may be a function, called only for a
-    request of this shape."""
+    """The installed app a task names after "in" ("duplicate this in Photos", "In
+    Photos, duplicate this", "make a new document in TextEdit using the File menu",
+    "make a copy in Word"), or None. Case does not matter; only installed apps count
+    (names or the aliases above). use_app binds such a task to that app
+    (service/screen/tools.run): it runs only while that app is in front.
+    `known_apps` may be a function, called only when the task says "in" something."""
     trimmed = _trim(text)
     core = trimmed[0] if trimmed else " ".join(str(text or "").split())
-    m = _IN_APP.fullmatch(core) or _SHUFFLE.fullmatch(core)
-    if not m or not m.group("app") or known_apps is None:
+    masked = _mask_quotes(core)
+    hits = list(_IN_WORDS.finditer(masked))
+    shuffle = _SHUFFLE.fullmatch(core)
+    if (not hits and not (shuffle and shuffle.group("app"))) or known_apps is None:
         return None
-    known_apps = known_apps() if callable(known_apps) else known_apps
-    return _resolve_app(m.group("app"), known_apps or ())
+    known = (known_apps() if callable(known_apps) else known_apps) or ()
+    if shuffle and shuffle.group("app"):
+        return _resolve_bound(shuffle.group("app"), known)
+    for hit in hits:
+        words = hit.group(1).split()
+        for n in (3, 2, 1):
+            if len(words) >= n and (name := _resolve_bound(" ".join(words[:n]), known)) is not None:
+                return name
+    return None
+
+
+def bound_to(text: str, known_apps) -> tuple[str, ...] | None:
+    """The apps a use_app task may run in, or None for the app in front: the app the
+    task names, or for a shuffle or repeat that names no player, the players."""
+    trimmed = _trim(text)
+    core = trimmed[0] if trimmed else " ".join(str(text or "").split())
+    shuffle = _SHUFFLE.fullmatch(core)
+    if shuffle and not shuffle.group("app"):
+        return PLAYERS
+    name = app_named_in(text, known_apps)
+    return (name, *app_identity(name)) if name else None
+
+
+def app_identity(name: str) -> tuple[str, ...]:
+    """The other names an installed app goes by: its bundle id, CFBundleName and
+    CFBundleDisplayName, read from its Info.plist ("Visual Studio Code" is "Code" in
+    front, com.microsoft.VSCode). Empty when the app or its plist can't be read."""
+    import plistlib
+    for folder in (*_APP_DIRS, Path.home() / "Applications"):
+        plist = folder / f"{name}.app" / "Contents" / "Info.plist"
+        try:
+            with plist.open("rb") as f:
+                info = plistlib.load(f)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        if not isinstance(info, dict):
+            return ()
+        return tuple(str(info[k]) for k in ("CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName")
+                     if isinstance(info.get(k), str) and info[k].strip())
+    return ()
 
 
 def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps) -> Instant | None:
@@ -608,12 +669,23 @@ def _in_named_app(original: str, tools: set[str], app_control: bool, known_apps)
 _OBJ = (r"(?:this(?:\s+(?:document|doc|text|window|page|list|table|selection|file|spreadsheet|sheet|"
         r"photo|image|picture|song|playlist|slide|presentation))?|the\s+selection|"
         r"the\s+selected\s+(?:text|words?|cells?|rows?|items?|files?|photos?))")
+# Formatting works on text: "make this song bold" or "this slide centered" is not one.
+_TEXT_OBJ = (r"(?:this(?:\s+(?:text|paragraph|line|word|words|sentence|heading|title|cell|cells))?|"
+             r"the\s+selection|the\s+selected\s+(?:text|words?|cells?))")
 _WHERE = (r"(?:\s+(?:in|on|of)\s+(?:this\s+(?:app|window|document|doc|page|file|spreadsheet|sheet)|"
           r"the\s+selection)|\s+here)")
 _FORMAT = r"(?:bold|italic|italics|underlined|strikethrough|struck\s+through|centered|centred)"
+# What a list is sorted by: column words only ("sort this by Friday" or "by hand" is not one).
+_SORT_KEY = (r"(?:date(?:\s+(?:modified|created|added))?|(?:modified|created|added|due|last\s+opened)\s+date|"
+             r"name|title|size|kind|type|priority|sender|subject|artist|album|length|duration|price|rating)")
+# Things an app makes that are documents or parts of one. Events, reminders, contacts,
+# chats, messages, emails, settings, people and money (payments, cards, transfers,
+# orders, accounts, subscriptions) are never on it: Harbor's tools or the model have them.
+_NEW_THING = (r"(?:note|document|doc|page|sheet|spreadsheet|slide|presentation|folder|playlist|tab|window|"
+              r"file|text\s+file|project|section|layer|row|column|table|board|canvas)")
 _DEICTIC = [re.compile(p, re.I) for p in (
-    rf"sort\s+{_OBJ}(?:\s+by\s+[a-z]+(?:\s+[a-z]+)?)?(?:\s+(?:ascending|descending))?{_WHERE}?",
-    rf"sort\s+by\s+[a-z]+(?:\s+[a-z]+)?{_WHERE}",
+    rf"sort\s+{_OBJ}(?:\s+by\s+{_SORT_KEY})?(?:\s+(?:ascending|descending))?{_WHERE}?",
+    rf"sort\s+by\s+{_SORT_KEY}{_WHERE}",
     rf"export\s+{_OBJ}(?:\s+(?:as|to)\s+(?:a\s+|an\s+)?(?:pdf|png|jpe?g|csv|rtf|word(?:\s+document)?|"
     rf"plain\s+text|text\s+file|image))?{_WHERE}?",
     rf"print\s+{_OBJ}{_WHERE}?",
@@ -622,20 +694,36 @@ _DEICTIC = [re.compile(p, re.I) for p in (
     rf"select\s+all(?:\s+(?:of\s+)?the\s+(?:text|words|cells|rows|items))?(?:\s+(?:in|of|on)\s+{_OBJ}|{_WHERE})?",
     rf"insert\s+(?:a\s+|an\s+)?(?:new\s+)?(?:table|chart|page\s+break|line\s+break|image|picture|link|row|"
     rf"column|comment|footnote|header|footer|text\s+box|bookmark)(?:\s+(?:in|into)\s+{_OBJ}|{_WHERE})",
-    rf"(?:make|turn|set)\s+{_OBJ}\s+{_FORMAT}{_WHERE}?",
-    rf"(?:bold|italicize|italicise|underline|center|centre|strike\s+through)\s+{_OBJ}{_WHERE}?",
+    rf"(?:make|turn|set)\s+{_TEXT_OBJ}\s+{_FORMAT}{_WHERE}?",
+    rf"(?:bold|italicize|italicise|underline|center|centre|strike\s+through)\s+{_TEXT_OBJ}{_WHERE}?",
     # "start a new note called Packing in this app": the person says where.
-    r"(?:start|make|create|add|open)\s+(?:a\s+|an\s+)?(?:new\s+)?[\w'’-]+(?:\s+[\w'’-]+){0,2}"
+    rf"(?:start|make|create|add|open)\s+(?:a\s+|an\s+)?(?:new\s+|blank\s+|empty\s+)?{_NEW_THING}"
     r"(?:\s+(?:called|named|titled)\s+[\w'’ -]{1,40}?)?\s+in\s+this\s+(?:app|window)",
+)]
+# After Harbor has spoken, a bare "this" may mean its answer, but an object that names
+# text or the selection does not: formatting and sorting with one stay instant
+# (live test 2026-12-19: "make this text bold" went to the model, which wrote a
+# receipt and called nothing).
+_NAMED_TEXT = (r"(?:this\s+(?:text|paragraph|line|word|words|sentence|heading|title|cell|cells)|the\s+selection|"
+               r"the\s+selected\s+(?:text|words?|cells?))")
+_NAMED_ROWS = r"(?:the\s+selection|the\s+selected\s+(?:text|words?|cells?|rows?|items?|files?|photos?))"
+_IN_CONVERSATION = [re.compile(p, re.I) for p in (
+    rf"sort\s+{_NAMED_ROWS}(?:\s+by\s+{_SORT_KEY})?(?:\s+(?:ascending|descending))?{_WHERE}?",
+    rf"(?:make|turn|set)\s+{_NAMED_TEXT}\s+{_FORMAT}{_WHERE}?",
+    rf"(?:bold|italicize|italicise|underline|center|centre|strike\s+through)\s+{_NAMED_TEXT}{_WHERE}?",
 )]
 # Shuffle and repeat are controls in the player: mac_media only plays, pauses and skips.
 _SHUFFLE = re.compile(
     r"(?:(?:turn|switch|set)\s+(?:on|off)\s+(?:shuffle|repeat)|(?:turn|switch|set)\s+(?:shuffle|repeat)\s+(?:on|off)|"
     r"(?:shuffle|repeat)\s+(?:on|off))"
     r"(?:\s+(?:in|on)\s+(?P<app>(?i:apple\s+music|music|spotify)))?", re.I)
+# The players an unnamed shuffle or repeat may act in: never another app in front
+# (Calendar's or Reminders' Repeat, Keynote's Loop slideshow).
+PLAYERS = ("Music", "Spotify", "com.apple.Music", "com.spotify.client")
 # Harbor's own data or content work: never an order about the window.
 _NOT_THE_WINDOW = re.compile(
-    r"\b(?:my|mine|our|your|his|her|their|summari[sz]e|explain|translate|rewrite|reword|proofread|read|"
+    r"\b(?:my|mine|our|your|his|her|their|myself|yourself|ourselves|yourselves|themselves|himself|herself|"
+    r"summari[sz]e|explain|translate|rewrite|reword|proofread|read|"
     r"describe|reply|respond|send|e-?mail|texts?\s+(?:to|him|her|them)|message|share|save|remind|reminders?|"
     r"calendar|statement|call|meeting|later|sound|shorter|longer|formal|casual|better|nicer|clearer)\b", re.I)
 _IN_THIS_APP = re.compile(r"\bin\s+this\s+(?:app|window)\b", re.I)
@@ -650,6 +738,8 @@ def _deictic(core: str, tools: set[str], app_control: bool, conversation: bool) 
     if _SHUFFLE.fullmatch(core):
         return Instant("app", "use_app", {"task": core}, _app_reply)
     if conversation and not _IN_THIS_APP.search(masked):
+        if any(rx.fullmatch(core) for rx in _IN_CONVERSATION):
+            return Instant("app", "use_app", {"task": core}, _app_reply)
         return None
     if any(rx.fullmatch(core) for rx in _DEICTIC):
         return Instant("app", "use_app", {"task": core}, _app_reply)

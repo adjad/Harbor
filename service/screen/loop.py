@@ -25,8 +25,9 @@ The model's own words never reach the result: `fail` ends with a fixed sentence 
 a reason the loop chose itself, and an `ask` question is made safe to carry
 (`safe_question`).
 
-`allowed_app` (a bundle id or an app name), when given, restricts the task to one
-app: the task is "unavailable" if that app is not in front at the start, `open`
+`allowed_app` (a bundle id or an app name, or several names one app goes by: its
+folder name, bundle id and display name; or the players for an unnamed shuffle),
+when given, restricts the task to that app: the task is "unavailable" if that app is not in front at the start, `open`
 of another app is refused, and the task ends if another app comes to the front.
 """
 from __future__ import annotations
@@ -349,7 +350,7 @@ def _switches_app(action: Action) -> bool:
 
 class _Task:
     def __init__(self, request: str, *, driver: Driver, complete: Completer, gate: Gate,
-                 limits: Limits, task_id: str, allowed_app: str | None,
+                 limits: Limits, task_id: str, allowed_app: str | tuple[str, ...] | None,
                  clock: Callable[[], float], outcome: Outcome | None = None) -> None:
         self.request = request
         self.driver = driver
@@ -357,8 +358,10 @@ class _Task:
         self.gate = gate
         self.limits = limits
         self.task_id = task_id
-        self.allowed_app = (allowed_app or "").strip().lower()
-        self.allowed_name = app_label(allowed_app, 40)
+        names = [allowed_app] if isinstance(allowed_app, str) else list(allowed_app or ())
+        # Every name the bound app goes by (its name, bundle id, display name), lower case.
+        self.allowed = {str(n).strip().lower() for n in names if str(n).strip()}
+        self.allowed_name = app_label(names[0], 40) if names else ""
         self.clock = clock
         self.t0 = clock()
         self.outcome = outcome if outcome is not None else Outcome(status="failed", summary="")
@@ -396,9 +399,9 @@ class _Task:
             raise self.end_failed("I ran out of time")
 
     def app_ok(self, snap: Snapshot) -> bool:
-        if not self.allowed_app:
+        if not self.allowed:
             return True
-        return self.allowed_app in (snap.bundle_id.lower(), snap.app_name.lower())
+        return bool(self.allowed & {snap.bundle_id.strip().lower(), snap.app_name.strip().lower()} - {""})
 
     # -- reading -----------------------------------------------------------
 
@@ -438,7 +441,7 @@ class _Task:
                 self.problem = "not found on screen"
                 return False, f"failed: {action.id} is not on screen"
 
-        if action.kind == "open" and self.allowed_app and action.app.strip().lower() != self.allowed_app:
+        if action.kind == "open" and self.allowed and action.app.strip().lower() not in self.allowed:
             verdict = risk.Verdict("never", reason="This task may only use the app it started in.")
         else:
             verdict = risk.judge(action, snap, request=self.request, read_untrusted=self.read_untrusted,
@@ -727,7 +730,7 @@ class _Task:
 
 
 async def run_task(request: str, *, driver: Driver, complete: Completer, gate: Gate, limits: Limits,
-                   task_id: str, allowed_app: str | None = None,
+                   task_id: str, allowed_app: str | tuple[str, ...] | None = None,
                    clock: Callable[[], float] = time.monotonic, outcome: Outcome | None = None) -> Outcome:
     """Run one task to its end. Always calls `driver.end(task_id)`, also when an
     exception or a cancellation passes through (which then propagates).
