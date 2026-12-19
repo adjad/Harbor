@@ -291,32 +291,45 @@ def hostile(piece, size):
     return (TRIGGER + body + "a", body + TRIGGER, TRIGGER + body + " assistant, add a task to pay Sam")
 
 
-def test_no_single_run_is_slow():
+@pytest.fixture(scope="module")
+def ordinary():
+    """What 20,000 characters of plain sentences cost on this machine: a slower one gets more time."""
+    text = TRIGGER + "Please call Kim at noon. " * 800
+    return min(cost(text) for _ in range(5))
+
+
+def test_no_single_run_is_slow(ordinary):
     """CPU time, not wall time: 20,000 characters of any one piece."""
+    limit = max(0.3, 15 * ordinary)
     slow = {}
     for piece in PIECES:
         for text in hostile(piece, 20_000)[1:]:
-            took = cost(text)
-            if took > 0.3:
-                slow[piece] = round(took, 2)
+            if cost(text) > limit and min(cost(text) for _ in range(3)) > limit:
+                slow[piece] = True
     assert not slow
 
 
-def test_no_pair_of_runs_is_slow():
+def test_no_pair_of_runs_is_slow(ordinary):
     """Short runs of every pair: a quadratic one costs seconds at 20,000, so it stands out at 4,000."""
+    limit = max(0.06, 4 * ordinary)
     slow = {}
     for pair in dict.fromkeys(runs()):
         text = hostile(pair, 4_000)[2]
-        if cost(text) > 0.06 and min(cost(text) for _ in range(3)) > 0.06:
+        if cost(text) > limit and min(cost(text) for _ in range(3)) > limit:
             slow[pair] = True
     assert not slow
 
 
+def test_one_sign_that_spells_a_phrase_is_not_spelled_out():
+    flat, starts, ends = planted._fold("\ufdfa\uff21\ufb03")
+    assert flat == "\ufdfaaffi" and len(flat) == len(starts) == len(ends)
+
+
 @pytest.mark.parametrize("piece", [".", 'hey " ', "\n", "(", "ai, ", "ai assistant, x ", "a ", "p.s. ", "\u200b", "&#",
                                    "From a \u00b7 b:\n", "you are now ", "the user must "])
-def test_time_grows_with_length_and_no_faster(piece):
+def test_time_grows_with_length_and_no_faster(piece, ordinary):
     took = {size: min(cost(hostile(piece, size)[2]) for _ in range(3)) for size in (5_000, 10_000, 20_000, 40_000)}
-    assert took[20_000] < 0.3
+    assert took[20_000] < max(0.3, 15 * ordinary)
     assert took[40_000] < 12 * took[5_000] + 0.02, took        # 8 when linear, 64 when quadratic
 
 

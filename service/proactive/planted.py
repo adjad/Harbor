@@ -105,7 +105,12 @@ def _fold(text: str) -> tuple[str, list[int], list[int]]:
     starts: list[int] = []
     ends: list[int] = []
     for reads, start, end in _units(text):
-        for char in reads if reads.isascii() else unicodedata.normalize("NFKC", reads).casefold():
+        if not reads.isascii():
+            spelled = unicodedata.normalize("NFKC", reads).casefold()
+            # One sign that spells out a whole phrase (U+FDFA is 18 letters) hides no English
+            # and would make the text many times longer: it stays one character.
+            reads = spelled if len(spelled) <= 4 * len(reads) else reads
+        for char in reads:
             if char in "*_`" or unicodedata.category(char) == "Cf" or _INVISIBLE.match(char):
                 continue
             char = "\n" if char in "\n\r\u2028\u2029" else " " if char.isspace() else char.lower()
