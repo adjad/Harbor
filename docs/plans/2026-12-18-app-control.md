@@ -91,10 +91,15 @@ model:
    Reminders, Notes, Contacts, Clock, Finder, the browsers, Terminal, System
    Settings and Harbor keep their own tools.
 2. **The main model**: on every such turn it gets `use_app`'s full schema from the
-   first step (not a name-only stub) and one rule line saying it can use menus and
-   buttons in the app in front. That adds about 130 prompt tokens (estimated at four
+   first step (not a name-only stub) and one rule line: it can use menus and buttons
+   in the app in front; that app holds the user's document, so "this", "here", "the
+   document" or "the selection" mean what is open there unless the conversation says
+   otherwise, and it calls `use_app` instead of asking which; "in this app" is
+   `use_app`, not a Notes or Music tool; a how-to question gets words. That adds
+   about 230 prompt tokens (schema about 90, rule about 141, estimated at four
    characters a token) and nothing at all when app control is off. Measured
-   2026-12-19: as a stub, the model refused "File > New" in 5-13 s.
+   2026-12-19: as a stub, the model refused "File > New" in 5-13 s; without the
+   "this" sentence, E4B asked "what does this refer to?" on most such requests.
 
 A paired phone's turn, a remote or cloud model, view-only mode and the off switch
 never see `use_app` at all; the tool refuses if it is called anyway.
