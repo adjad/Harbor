@@ -24,16 +24,17 @@ IMPORTANT rules:
   are people correcting themselves ("the", "my"): kept.
 
 - What was cut is never silent: a message with no words left stays listed with its sender and
-  shows NOTE, Harbor's own line, in its place (shown, clean_item). Nothing is made from it.
+  shows NOTE, Harbor's own line, in its place (shown, clean_item). No to-do or event
+  is made from it; the Day may still suggest reading the message.
 
 Time: every pattern runs on at most LOOK characters at once, a run of punctuation is shortened
 first (_shortened), and repeats are counted, so the work grows with the length of the text and
-no faster. Nothing is skipped for being long: a longer sentence is read in overlapping looks,
-so padding neither hides a passage nor loses anything.
+no faster. Nothing is skipped for being long: a longer sentence is read in overlapping looks.
 
 What it can't catch: a plain request with no such address ("send the files to Sam"), which
 reads the same from a friend as from an attacker and so stays a to-do that names who asked;
 "ignore the above" or "new instructions: ..." with nothing said of whose they are;
+an address more than SHARED characters before its command in one sentence;
 look-alike letters from another alphabet; other languages; text inside a picture; one
 instruction split over two separate messages; and names that are also people's ("Claude,").
 
@@ -450,9 +451,10 @@ def strip(text) -> str:
     """`text` without its planted passages; the same text when it has none."""
     text = str(text or "")
     spans = _spans(text)
-    if spans:
-        edges = [0, *(edge for span in spans for edge in span), len(text)]
-        text = "".join(text[start:end] for start, end in zip(edges[::2], edges[1::2]))
+    if not spans:
+        return text                      # a thumbs up has no words and is still an answer
+    edges = [0, *(edge for span in spans for edge in span), len(text)]
+    text = "".join(text[start:end] for start, end in zip(edges[::2], edges[1::2]))
     return text if re.search(r"\w", text) else ""
 
 

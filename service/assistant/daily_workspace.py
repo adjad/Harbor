@@ -576,6 +576,9 @@ def review_title(title, sender=""):
     # A partial stand-in keeps the subject's lead: "Canvas: Private details omitted."
     tail = text.rpartition(": ")[2] if ": " in text else text
     who = f" from {sender}" if sender else ""
+    from service.proactive.planted import NOTE
+    if tail == NOTE:
+        return f"Review a message{who}"      # all of it was written to an assistant
     for pattern, kind in _PLACEHOLDER_KINDS:
         if pattern.search(tail):
             if kind == "security":
