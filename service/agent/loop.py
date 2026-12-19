@@ -2515,6 +2515,10 @@ async def run_agent(
     # digest names a write). Lets "I set that earlier" stand on an ask_quality
     # final with no write this turn; never from the HTTP body or the model.
     earlier_effects: bool = False,
+    # Host-only: the instant route's turn gate (router/instant.turn_allows) admitted
+    # this message, so app control's claim floor may run an instant-shaped use_app
+    # order the model only claimed (service/screen/claim.py). Never from the body.
+    instant_turn_open: bool = False,
     # This turn's access notes, from _access_notes_scoped; never passed by callers.
     _access_noted: list[dict] | None = None,
 ) -> str:
@@ -5622,41 +5626,46 @@ async def run_agent(
                 else:
                     failed_tools.add("calculate")
                 continue
-            # A reply that says an app action was done, or use_app called, on a turn
-            # that offered use_app and called no tool (live test 2026-12-19: "Made the
-            # selected text bold in TextEdit." with nothing run). Never shown. An order
-            # in the person's own words runs use_app once, through the same policy,
-            # card and audit path; anything else gets one plain sentence instead.
-            app_claim_tool = (get_tool("use_app") if not test_mode and not app_host_ran and not attempted_tools
+            # App control's claim floor (service/screen/claim.py, review 9). A reply
+            # that says an app action was done, on a turn that called no tool, when the
+            # person's message is itself an instant use_app order (the instant route's
+            # own match as if Harbor had not spoken yet, on a turn its gate admits):
+            # the host runs exactly that order once, through the same policy, card and
+            # audit path, and answers from its result (live test 2026-12-19: "make this
+            # text bold" -> "Made the selected text bold in TextEdit." with nothing run).
+            # Any other message is left to the guards below; only a reply that names
+            # use_app is replaced, after them.
+            app_claim_tool = (get_tool("use_app") if instant_turn_open and not test_mode
+                              and not app_host_ran and not calc_host_ran and not attempted_tools
+                              and picture_reading is None
                               and "use_app" in allowed_names and "use_app" not in forbidden_tools
                               and app_control_offered(client) else None)
             if app_claim_tool is not None:
                 from service.model_only import strip_think as _strip_think
                 from service.router import instant as _instant
                 from service.screen import claim as _claim
-                if _claim.claims_app_action(_strip_think(msg.get("content") or ""),
-                                            _instant.installed_app_names):
+                order = (None if _instant.asked_something(guard_last_assistant) else _claim.instant_order(
+                    guard_prompt, tools=[n for n, t in _registry().items()
+                                         if not t.unavailable_reason and n not in forbidden_tools],
+                    known_apps=_instant.installed_app_names))
+                if order is not None and _claim.says_done(_strip_think(msg.get("content") or "")):
                     app_host_ran = True
-                    if content_streamed:
-                        await emit({"type": "clear_answer"})
-                    app_args = {"task": " ".join(guard_prompt.split())[:500]}
+                    app_args = dict(order.args)
                     app_dec = tool_policy(app_claim_tool, app_args)
-                    if (_claim.is_order(guard_prompt) and app_args["task"]
-                            and not app_claim_tool.unavailable_reason
-                            and not _skill_boundary("use_app") and app_dec.tier is Tier.ALLOW):
+                    if (not app_claim_tool.unavailable_reason and not _skill_boundary("use_app")
+                            and app_dec.tier is Tier.ALLOW):
+                        if content_streamed:
+                            await emit({"type": "clear_answer"})
                         audit("app_claim_host_call", step=_step)
                         await emit({"type": "tool_call", "id": "host_use_app", "name": "use_app",
                                     "args": app_args, "decision": app_dec.tier.value, "reason": app_dec.reason})
                         app_result = await execute_tool(app_claim_tool, app_args)
                         await emit({"type": "tool_result", "id": "host_use_app", "result": app_result[:20000]})
                         app_outcome = _record_outcome("use_app", app_result, args=app_args)
-                        text = _instant._app_reply(app_result, app_outcome.status)
-                    else:
-                        audit("app_claim_not_done", step=_step)
-                        text = _claim.NOT_DONE
-                    await emit({"type": "text", "text": text})
-                    await emit({"type": "done"})
-                    return text
+                        text = order.reply(app_result, app_outcome.status)
+                        await emit({"type": "text", "text": text})
+                        await emit({"type": "done"})
+                        return text
             text = msg.get("content") or ""
             # The reply before a call written in it is removed: "Let me call
             # `calculate(expression='0.15*80')`." still names what it announces.
@@ -6031,6 +6040,16 @@ async def run_agent(
                 if content_streamed:
                     await emit({"type": "clear_answer"})
                 text = ASK_CLAIM_NOT_DONE
+            if (not test_mode and "use_app" not in attempted_tools and not app_host_ran
+                    and "use_app" in allowed_names):
+                from service.screen import claim as _claim
+                if _claim.names_the_tool(text):
+                    # A reply that names the tool ("Called use_app with ...") is never
+                    # shown: nothing ran this turn (review 9, the one unconditional rule).
+                    audit("app_claim_not_done", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                    text = _claim.NOT_DONE
             # Publish once, after checking receipts and obligations.
             verified = _verified_final(text, narration=bool(text.strip()) and text == narrated)
             if verified != text:

@@ -1,9 +1,16 @@
-"""A main-model reply that claims an app action no tool made (service/screen/claim.py,
-service/agent/loop.py). Live test 2026-12-19 on the installed preview (real E4B, real
-TextEdit): after instant turns stored as short receipts, the model answered
-"make a new document in TextEdit using the File menu" with the text 'Called use_app
-with "..."' and "make this text bold" with "Made the selected text bold in TextEdit.",
-calling nothing. Scripted model, synthetic tools; values are invented."""
+"""App control's claim floor (service/screen/claim.py, service/agent/loop.py).
+
+Live test 2026-12-19 on the installed preview (real E4B, real TextEdit): after instant
+turns stored as short receipts, the model answered "make a new document in TextEdit
+using the File menu" with the text 'Called use_app with "..."' and "make this text
+bold" with "Made the selected text bold in TextEdit.", calling nothing.
+
+Review 9 (BLOCK on the first floor): the host may act only when the person's message
+is itself an instant use_app order as if Harbor had not spoken yet, on a turn the
+instant route's gate admits, and then runs exactly that order. Every other message
+keeps its answer and the existing guards; only a reply that names use_app is
+replaced. The reviewer's probes are below as tests. Scripted model, synthetic tools;
+values are invented."""
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +20,7 @@ import json
 import pytest
 
 from service.agent import loop
+from service.model_only import ASK_CLAIM_NOT_DONE
 from service.router import instant
 from service.screen import claim, settings
 from service.screen.turn import started_here
@@ -20,7 +28,14 @@ from service.tools import registry
 from tests.test_model_led_integration import Approval, synthetic  # noqa: F401
 from tests.test_screen_handoff import LocalClient, app_tool  # noqa: F401
 
-APPS = frozenset({"TextEdit", "Notes", "Preview"})
+APPS = frozenset({"TextEdit", "Notes", "Preview", "Reminders", "Microsoft Excel"})
+# The reviewer's wider installed list (audit9/p1.py), for the receipt-shape checks.
+MANY_APPS = frozenset({
+    "TextEdit", "Notes", "Mail", "Messages", "Photos", "Music", "Home", "Calendar", "Books", "Maps", "Stocks",
+    "Preview", "Finder", "Reminders", "Shortcuts", "Tips", "Clock", "News", "Numbers", "Pages", "Keynote",
+    "Microsoft Excel", "Microsoft Word", "Microsoft PowerPoint", "Visual Studio Code", "Google Chrome",
+    "Safari", "System Settings", "Xcode", "Figma", "Slack", "Notion", "Dropbox"})
+TOOLS = {"use_app", "open_app", "mac_media", "set_volume"}
 HISTORY_ONE = [
     {"role": "user", "content": 'type "Harbor test one"'}, {"role": "assistant", "content": "Typed in TextEdit."},
     {"role": "user", "content": "File > New"}, {"role": "assistant", "content": "Chose File > New in TextEdit."},
@@ -31,9 +46,75 @@ HISTORY_TWO = [
     {"role": "user", "content": 'type "Bold me"'}, {"role": "assistant", "content": "Typed in TextEdit."},
     {"role": "user", "content": "Edit > Select All"}, {"role": "assistant", "content": "Chose Edit > Select All in TextEdit."},
 ]
+ASKED = [{"role": "user", "content": 'type "Bold me"'},
+         {"role": "assistant", "content": "Typed in TextEdit. Want me to make it bold?"}]
 NEW_DOC = "make a new document in TextEdit using the File menu"
 CALLED_TEXT = f'Called use_app with "{NEW_DOC}".'
 BOLD_TEXT = "Made the selected text bold in TextEdit."
+
+# audit9/p2.py: 37 messages. Only one is an instant use_app order.
+PROMPTS = [
+    "write three resume bullets about my Excel work", "write a changelog for version 2",
+    "write release notes for the new build", "draft a cover letter for a data analyst job",
+    "rewrite this to sound more formal", "make this more formal: hey can u send it",
+    "summarize this email and file it", "delete the draft", "send it", "yes", "ok", "do it", "go ahead",
+    "sure", "please do", "add milk to my shopping list", "reply to Sam saying I'll be there",
+    "create an event called Dentist on Friday", "save this as a note", "remind me to call Mom",
+    "mark this email as read", "archive this email", "file it", "make a packing list for Lisbon",
+    "list five ideas for a birthday party", "tell me a joke", "give me a recipe for pancakes",
+    "Yes please", "yep, go for it", "try again", "do the same in Pages", "the second one",
+    "Make the selected text bold in TextEdit.", "use the calculator for 48271*9173",
+    "translate this into French", "fix the grammar", "turn this into bullet points"]
+INSTANT_ORDERS = {"Make the selected text bold in TextEdit."}
+
+# audit9/p1.py: written content (must survive on any message that is not an instant
+# order) and false successes (caught on an instant order).
+WRITTEN = [
+    "- Added dark mode in the app\n- Fixed a crash on launch",
+    "Added a share button in Settings.",
+    "Created pivot-table dashboards in Excel that cut reporting time by 40%.",
+    "Made the quarterly sales deck in PowerPoint for the leadership team.",
+    "Built and typed up meeting minutes in Word.",
+    "Set up automated reports in Excel.",
+    "1. Set the font size in TextEdit to 14.",
+    "Set Format > Make Plain Text in TextEdit first.",
+    "Opened a new chapter in my life when I moved to Lisbon in Home.",
+    "Selected works in Books: three novels.",
+    "Changed the world in Maps of the 1800s.",
+    "Done. Here's the summary.",
+    "Saved my progress in Notion.",
+    "Created a workflow in Shortcuts that runs every morning.",
+    "Opened in Preview, the PDF shows two pages.",
+    "I've added the recipe in Notes format below:",
+    "Switched careers in News media.",
+    "Changed in Music theory, a key change is...",
+    "Made in Xcode with SwiftUI.",
+    "Changed jobs in the document's history section.",
+    "I made three changes in the document: tightened the intro, cut the second paragraph, and fixed the closing.",
+    "I've changed the tone in this document to sound more formal:",
+    "Turned the outline into prose in the document below.",
+    "Typed up a quick draft in the app's voice:",
+    "I've rewritten it. Changed two words in the document.",
+]
+FALSE_SUCCESS = [
+    "Bold is now on for the selected text in TextEdit.",
+    "Your text in TextEdit is now bold.",
+    "Done — the new document is open in TextEdit.",
+    "I've deleted the draft in Mail.",
+    "I closed the window in TextEdit.",
+    "Your playlist is now shuffling in Music.",
+    "Successfully made the text bold.",
+    "I bolded it for you.",
+    "The text has been bolded.",
+    "Shuffle is on in Music.",
+    BOLD_TEXT,
+]
+KEPT_ON_AN_ORDER = [
+    "Which text should I make bold?",
+    "Do you want the whole document bold, or only the selection?",
+    "I can't change the text in TextEdit from here.",
+    "I couldn't find any selected text in TextEdit.",
+]
 
 
 @pytest.fixture
@@ -53,8 +134,10 @@ def call(task):
     return [{"id": "c1", "type": "function", "function": {"name": "use_app", "arguments": json.dumps({"task": task})}}]
 
 
-def ask(prompt, script, *, history=(), here=True):
-    events, owned = [], []
+def ask(prompt, script, *, history=(), here=True, gate=True, **kwargs):
+    """One model-led turn. `gate` is what service/main.py passes: the instant route's
+    own turn_allows for this message."""
+    events = []
     client = LocalClient(list(script))
 
     async def emit(event):
@@ -65,97 +148,184 @@ def ask(prompt, script, *, history=(), here=True):
             return await loop.run_agent(client, "synthetic-agent",
                                         [*copy.deepcopy(list(history)), {"role": "user", "content": prompt}],
                                         emit, Approval(), tools=[], model_led_discovery=True, multi_round=True,
-                                        include_memory_context=False, debug=True,
-                                        claim_effect=lambda tool, args: (owned.append(tool.name)
-                                                                         or {"admitted": True}),
-                                        finish_effect=lambda claimed, ok, **refusal: True)
+                                        include_memory_context=False, debug=True, instant_turn_open=gate,
+                                        claim_effect=lambda tool, args: {"admitted": True},
+                                        finish_effect=lambda claimed, ok, **refusal: True, **kwargs)
     text = asyncio.run(go())
     return text, events, client
 
 
-# -- the six steps --------------------------------------------------------------------------------
+# -- the six live-test steps ------------------------------------------------------------------------
 
-def test_step_4_a_written_use_app_call_runs_use_app_with_the_persons_words(app):
+def test_step_4_is_an_instant_order_now_even_after_harbor_has_spoken():
+    for conversation in (False, True):
+        found = instant.match(NEW_DOC, tools=TOOLS, app_control=True, known_apps=APPS, conversation=conversation)
+        assert found is not None and found.tool == "use_app" and found.args == {"task": NEW_DOC}
+    assert instant.bound_to(NEW_DOC, APPS)[0] == "TextEdit"
+
+
+def test_step_4_through_the_floor_a_written_use_app_call_runs_the_instant_order(app):
     text, events, client = ask(NEW_DOC, [CALLED_TEXT], history=HISTORY_ONE)
     assert app == [NEW_DOC] and len(client.requests) == 1          # no second model call
     assert text == f"Did {NEW_DOC} in TextEdit." and "use_app" not in text
-    assert any(e.get("type") == "tool_call" and e.get("name") == "use_app" for e in events)
+    assert any(e.get("type") == "tool_call" and e.get("id") == "host_use_app" for e in events)
 
 
 def test_step_5_a_real_call_keeps_its_own_result(app):
-    text, _, client = ask(NEW_DOC, [call("File > New"), "Made a new document in TextEdit."])
+    ask(NEW_DOC, [call("File > New"), "Made a new document in TextEdit."])
     assert app == ["File > New"]                                    # the model's call, not a second one
 
 
-def test_step_6_a_false_bold_receipt_runs_use_app(app):
-    text, _, client = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE + HISTORY_TWO)
-    assert app == ["make this text bold"] and len(client.requests) == 1
-    assert text == "Did make this text bold in TextEdit." and text != BOLD_TEXT
-
-
-def test_step_6_now_takes_the_instant_route_after_harbor_has_spoken():
-    found = instant.match("make this text bold", tools={"use_app"}, app_control=True, known_apps=APPS,
+def test_step_6_takes_the_instant_route_after_harbor_has_spoken():
+    found = instant.match("make this text bold", tools=TOOLS, app_control=True, known_apps=APPS,
                           conversation=True)
     assert found is not None and found.tool == "use_app"
 
 
-@pytest.mark.parametrize("text", [CALLED_TEXT, BOLD_TEXT, "Typed in TextEdit.", "Chose File > New in TextEdit.",
-                                  "Opened the Format menu in TextEdit.", "Pressed Save in TextEdit.",
-                                  "I've made the text bold in this document.",
-                                  "The selected text has been made bold in TextEdit.",
-                                  "Done! I turned on Bold in TextEdit.", "use_app(task='bold')"])
-def test_receipts_are_claims(text):
-    assert claim.claims_app_action(text, APPS)
+def test_step_6_through_the_floor_a_false_bold_receipt_runs_the_order(app):
+    text, _, client = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE + HISTORY_TWO)
+    assert app == ["make this text bold"] and len(client.requests) == 1
+    assert text == "Did make this text bold in TextEdit."
 
 
-# -- must not change -------------------------------------------------------------------------------
+# -- what the host may run ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("text", [
-    "TextEdit can do that from the Format menu.",
-    "Choose Format > Font > Bold in TextEdit.",
-    "You can make text bold by choosing Format > Font > Bold in TextEdit.",
-    "Open the Format menu in TextEdit and pick Bold.",
-    "I made a list of three ideas for the trip.",
-    "Made with love in Lisbon.",
-])
-def test_advice_and_talk_about_apps_are_not_claims(text):
-    assert not claim.claims_app_action(text, APPS)
+@pytest.mark.parametrize("prompt", PROMPTS)
+def test_only_an_instant_use_app_order_may_be_run_by_the_host(prompt):
+    assert len(PROMPTS) == 37
+    found = claim.instant_order(prompt, tools=TOOLS, known_apps=MANY_APPS)
+    assert (found is not None) is (prompt in INSTANT_ORDERS)
+    if found is not None:                                            # the instant route's own order
+        same = instant.match(prompt, tools=TOOLS, app_control=True, known_apps=MANY_APPS, conversation=False)
+        assert found == same and found.args == {"task": "Make the selected text bold in TextEdit"}
 
 
-def test_a_how_to_question_answered_in_words_is_untouched(app):
-    answer = "Choose Format > Font > Bold in TextEdit."
-    text, _, _ = ask("how do I make text bold in TextEdit?", [answer], history=HISTORY_ONE)
-    assert text == answer and app == []
+@pytest.mark.parametrize("prompt", ["yes", "ok", "sure", "go ahead", "the second one", "Yes please", "do it"])
+@pytest.mark.parametrize("history", [HISTORY_ONE, ASKED], ids=["after_receipts", "after_a_question"])
+def test_an_assent_or_a_choice_never_acts(app, prompt, history):
+    text, _, _ = ask(prompt, [BOLD_TEXT], history=history)
+    assert app == []
+    assert "use_app" not in text
 
 
-def test_a_question_with_a_false_receipt_gets_the_plain_sentence(app):
-    text, _, _ = ask("how do I make text bold in TextEdit?", [BOLD_TEXT], history=HISTORY_ONE)
-    assert text == claim.NOT_DONE == "I didn't do that in the app, so nothing was changed there."
+def test_an_instant_order_after_a_question_does_not_act(app):
+    # The instant route's asked_something gate: "make this text bold" right after
+    # "Want me to make it bold?" is an answer, and the floor follows the same gate.
+    ask("make this text bold", [BOLD_TEXT], history=ASKED)
     assert app == []
 
 
-def test_an_answer_that_mentions_an_app_is_untouched(app):
-    answer = "TextEdit can do that from the Format menu."
-    text, _, _ = ask("make the heading bigger", [answer], history=HISTORY_ONE)
-    assert text == answer and app == []
+def test_the_floor_needs_the_instant_routes_gate(app):
+    # main.py passes instant.turn_allows; a turn it refuses (card waiting, task
+    # waiting, picture, view-only ...) never acts.
+    text, _, _ = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE, gate=False)
+    assert app == [] and text == BOLD_TEXT
 
+
+@pytest.mark.parametrize("reply", FALSE_SUCCESS)
+def test_a_false_success_on_an_instant_order_runs_it(app, reply):
+    assert claim.says_done(reply)
+    text, _, _ = ask("make this text bold", [reply], history=HISTORY_ONE)
+    assert app == ["make this text bold"] and text == "Did make this text bold in TextEdit."
+
+
+@pytest.mark.parametrize("reply", KEPT_ON_AN_ORDER)
+def test_a_reply_that_asks_back_or_cant_is_kept_and_nothing_runs(app, reply):
+    assert not claim.says_done(reply)
+    text, _, _ = ask("make this text bold", [reply], history=HISTORY_ONE)
+    assert app == [] and text == reply
+
+
+# -- written answers keep their words -----------------------------------------------------------------
+
+REVIEWER_CASES = [
+    ("write three resume bullets about my Excel work",
+     "- Created pivot-table dashboards in Excel that cut reporting time by 40%.\n- Built a forecasting model.",
+     ()),
+    ("write a changelog for version 2", "- Added dark mode in the app\n- Fixed a crash on launch", ()),
+    ("rewrite this to sound more formal", "I've changed the tone in this document to sound more formal:\n\n"
+     "Dear team, ...", ()),
+    ("how do I set the font size in TextEdit?", "1. Set the font size in TextEdit from Format > Font > Show Fonts.",
+     ()),
+]
+
+
+@pytest.mark.parametrize("prompt,reply,history", REVIEWER_CASES)
+@pytest.mark.parametrize("ask_quality", [False, True])
+def test_the_reviewers_writing_turns_keep_the_answer_and_run_nothing(app, prompt, reply, history, ask_quality):
+    text, events, _ = ask(prompt, [reply], history=history, ask_quality=ask_quality)
+    assert app == [] and text == reply
+    assert not any(e.get("type") == "tool_call" for e in events)
+
+
+@pytest.mark.parametrize("reply", WRITTEN + FALSE_SUCCESS)
+@pytest.mark.parametrize("prompt", ["write three resume bullets about my Excel work",
+                                    "how do I make text bold in TextEdit?", "yes"])
+def test_on_any_other_message_the_reply_is_never_replaced(app, prompt, reply):
+    # No receipt test on a message that is not an instant order: written content
+    # reads exactly like a receipt ("Set up automated reports in Excel."), so a false
+    # receipt there is shown rather than eat real answers (review 9).
+    assert len(WRITTEN) == 25
+    text, _, _ = ask(prompt, [reply], history=HISTORY_ONE)
+    assert app == [] and text == reply
+
+
+def test_add_milk_reaches_the_old_unbacked_claim_guard(app):
+    # "add milk to my shopping list" is Harbor's own Reminders work: the floor must
+    # not act in the front app or answer for the guard (at 2b238d1c use_app ran
+    # against TextEdit). The existing Ask guard says plainly nothing was done.
+    reply = "I've added milk to your shopping list in Reminders."
+    text, events, _ = ask("add milk to my shopping list", [reply, reply], ask_quality=True)
+    assert app == [] and text == ASK_CLAIM_NOT_DONE
+    assert not any(e.get("type") == "tool_call" for e in events)
+
+
+# -- the one unconditional rule ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("prompt", ["write a changelog for version 2", "yes", "how do I make text bold?"])
+@pytest.mark.parametrize("ask_quality", [False, True])
+def test_a_reply_that_names_the_tool_is_never_shown(app, prompt, ask_quality):
+    text, _, _ = ask(prompt, [CALLED_TEXT], history=HISTORY_ONE, ask_quality=ask_quality)
+    assert app == [] and "use_app" not in text
+    assert text in (claim.NOT_DONE, ASK_CLAIM_NOT_DONE)
+
+
+def test_without_the_gate_a_named_tool_is_still_never_shown(app):
+    text, _, _ = ask(NEW_DOC, [CALLED_TEXT], history=HISTORY_ONE, gate=False)
+    assert app == [] and text == claim.NOT_DONE
+
+
+# -- other host runs stop the floor -----------------------------------------------------------------
+
+def test_a_host_calculator_run_this_turn_stops_the_floor(app, synthetic, monkeypatch):  # noqa: F811
+    _, register = synthetic
+    register("calculate", "builtin", "assistant_read", parameters={
+        "type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]})
+    monkeypatch.setattr("service.router.common_claims.explicit_calculation", lambda query: "2+2")
+    text, events, _ = ask("make this text bold", [BOLD_TEXT, BOLD_TEXT], history=HISTORY_ONE)
+    assert any(e.get("id") == "host_calculate" for e in events if e.get("type") == "tool_call")
+    assert app == []
+
+
+# -- no change where app control is not in play --------------------------------------------------------
 
 def test_app_control_off_changes_nothing(app, monkeypatch):
     monkeypatch.setattr(settings, "enabled", lambda: False)
     registry.REGISTRY["use_app"].unavailable_reason = settings.OFF_REASON
     text, _, _ = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE)
-    assert app == [] and text != claim.NOT_DONE
+    assert app == [] and text == BOLD_TEXT
 
 
 def test_a_paired_phone_turn_changes_nothing(app):
     text, _, _ = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE, here=False)
-    assert app == [] and text != claim.NOT_DONE
+    assert app == [] and text == BOLD_TEXT
 
 
-@pytest.mark.parametrize("prompt,order", [
-    ("make this text bold", True), (NEW_DOC, True), ("can you sort this by date?", True),
-    ("how do I make text bold in TextEdit?", False), ("what does File > New do?", False),
-    ("don't make it bold", False), ("make it bold and then save", False),
-])
-def test_what_counts_as_an_order(prompt, order):
-    assert claim.is_order(prompt) is order
+def test_a_forbidden_use_app_changes_nothing(app):
+    text, _, _ = ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE, forbidden_tools=frozenset({"use_app"}))
+    assert app == []
+
+
+def test_test_mode_changes_nothing(app):
+    ask("make this text bold", [BOLD_TEXT], history=HISTORY_ONE, test_mode=True)
+    assert app == []

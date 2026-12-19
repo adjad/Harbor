@@ -1002,3 +1002,18 @@ def test_shuffle_in_a_named_player_is_bound_to_it():
 
 def test_play_pause_and_skip_stay_with_mac_media():
     assert m("play music")[0] == "mac_media" and m("next song")[0] == "mac_media"
+
+
+def test_an_app_order_may_name_the_menu_it_uses():
+    # Live test step 4: "make a new document in TextEdit using the File menu".
+    apps = APPS | {"TextEdit"}
+    for text in ("make a new document in TextEdit using the File menu",
+                 "make a new document in TextEdit from the Format menu"):
+        for conversation in (False, True):
+            found = match(text, tools=ALL, app_control=True, known_apps=apps, conversation=conversation)
+            assert found is not None and found.tool == "use_app" and found.args == {"task": text}
+    for text in ("make a new document in TextEdit using the menu",
+                 "make a new document in TextEdit using the File menu and save it",
+                 "how do I make a new document in TextEdit using the File menu",
+                 "make a new note in Notes using the File menu"):
+        assert match(text, tools=ALL, app_control=True, known_apps=apps) is None

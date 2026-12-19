@@ -473,6 +473,17 @@ def test_prepare_turn_mirrors_production_model_led_branch(bench):
     assert runner.prepare_turn(client, "why is the sky blue?").kwargs["ask_direct"]
 
 
+def test_prepare_turn_passes_the_instant_routes_gate(bench):
+    # App control's claim floor acts only on a turn instant.turn_allows admits, as in
+    # service/main.py; after a question from Harbor it never does.
+    from scripts.toolbench import runner
+    client = bench["client"]
+    plain = [{"user": "File > New", "assistant": "Chose File > New in TextEdit.", "tools": "use_app"}]
+    asked = [{"user": "type \"Bold me\"", "assistant": "Typed in TextEdit. Want it bold?", "tools": "use_app"}]
+    assert runner.prepare_turn(client, "make this text bold", plain).kwargs["instant_turn_open"] is True
+    assert runner.prepare_turn(client, "make this text bold", asked).kwargs["instant_turn_open"] is False
+
+
 def test_model_led_kwargs_match_production(bench):
     """main.py's model-led run_agent call and the harness pass the same keywords."""
     import ast

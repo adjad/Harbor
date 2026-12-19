@@ -4005,7 +4005,7 @@ async def agent(body: dict[str, Any], request: Request = None):
             from service.router import instant
             from service.safety.policy import read_only as _view_only, review_only as _review_run
             from service.memory.subject import awaiting_send as _awaiting_send
-            if instant.enabled() and instant.turn_allows(
+            instant_turn_open = instant.enabled() and instant.turn_allows(
                     test_mode=test_mode, attachments=vision_media, picture=picture_reading is not None,
                     review=_review_run(), read_only=_view_only(),
                     last_assistant=last_assistant,
@@ -4017,7 +4017,8 @@ async def agent(body: dict[str, Any], request: Request = None):
                     unresolved_action=bool(sess and store.unresolved_action(sid)),
                     pending_effects=bool(pending_model_effects), literal_envelope=literal_envelope,
                     remote_only=remote_only_profile() is not None,
-                    owner_question=task_owner_verdict != "none" or owned_inference_client is not None):
+                    owner_question=task_owner_verdict != "none" or owned_inference_client is not None)
+            if instant_turn_open:
                 from service.tools.registry import REGISTRY as _instant_registry
                 instant_tools = {name for name, tool in _instant_registry.items()
                                  if not tool.unavailable_reason and name not in model_led_forbidden}
@@ -4617,6 +4618,8 @@ async def agent(body: dict[str, Any], request: Request = None):
                                                              if ask_quality else None),
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
+                                        instant_turn_open=bool(instant_turn_open and model_led_turn
+                                                               and not test_mode),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
                                         fresh_personal_scope=(_fresh_personal_scope(prompt, last_tools or "")
                                                               if model_led_turn else None),
