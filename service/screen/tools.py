@@ -26,7 +26,7 @@ import uuid
 from typing import Any
 
 from service.screen import host, settings
-from service.screen.contract import Action, Outcome, Step, limits_for
+from service.screen.contract import Action, Outcome, Step, app_label, limits_for
 from service.screen.turn import REMOTE_REFUSAL, on_this_mac, person_said
 from service.screen.turn import current as current_turn
 from service.tools.registry import not_done, register
@@ -71,7 +71,7 @@ def step_line(action: Action) -> str:
 
 def _audit(task_id: str, request: str, outcome: Outcome) -> None:
     from service.safety.audit import audit
-    audit("use_app_task", tool=TOOL, task_id=task_id, app=_one_line(outcome.app_name, 60),
+    audit("use_app_task", tool=TOOL, task_id=task_id, app=app_label(outcome.app_name, 60),
           status=outcome.status, error=outcome.error, request_chars=len(request),
           model_calls=outcome.model_calls, prompt_tokens=outcome.prompt_tokens,
           cached_tokens=outcome.cached_tokens, output_tokens=outcome.output_tokens, ms=outcome.ms,
@@ -79,9 +79,25 @@ def _audit(task_id: str, request: str, outcome: Outcome) -> None:
                   "by_model": s.by_model, "error": s.error} for s in outcome.steps])
 
 
+def _maybe(step: Step) -> bool:
+    """A step handed to the app that did not come back ok: it may have reached the app
+    (text typed before a field cut it, a press whose answer timed out, typing the person
+    or secure input interrupted). A step not known to be unsent counts as sent."""
+    return step.outcome != "ok" and step.outcome != "declined" and step.sent is not False
+
+
 def _acted(steps: list[Step]) -> int:
-    """Steps the app carried out, or may have: an action it refused was still sent."""
-    return sum(1 for s in steps if s.outcome in ("ok", "failed"))
+    """Steps the app carried out, or may have."""
+    return sum(1 for s in steps if s.outcome == "ok" or _maybe(s))
+
+
+def _may_have(steps: list[Step]) -> str:
+    """The sentence for steps that may have reached the app, or ""."""
+    n = sum(1 for s in steps if _maybe(s))
+    if not n:
+        return ""
+    lead = "One step" if n == 1 else f"{n} steps"
+    return f" {lead} may have reached the app; check it before asking again."
 
 
 # The lead of a result whose task Harbor's code ended after one step that worked. The
@@ -122,7 +138,7 @@ def result_text(outcome: Outcome) -> str:
     taken: " and "Needs an answer: " are the only successes
     (registry.classify_tool_outcome); everything else is a failure in parentheses,
     marked not-done when nothing reached the app."""
-    app = _one_line(outcome.app_name, 60)
+    app = app_label(outcome.app_name, 60)
     summary = _one_line(outcome.summary, 200).rstrip(".")
     # say.summary already leads a finished task with "Done: "; it is said once.
     for lead in ("Done: ", "Done"):
@@ -155,10 +171,13 @@ def result_text(outcome: Outcome) -> str:
         text = f"{_with_app(lead, app)}: {_clause(reason)}."
     else:
         text = f"{_with_app(lead, app)}."
-    if not any(s.outcome == "ok" for s in outcome.steps):
-        # say.summary names every step that worked ("I pressed Export first."); with
-        # none, the sentence says how much reached the app.
-        text += " No step went through." if acted else " Nothing was changed."
+    # say.summary names every step that worked ("I pressed Export first."). A step
+    # sent without an ok may have reached the app, and the sentence says so; "Nothing
+    # was changed" only when no step was sent at all (declined at a card, refused by
+    # Harbor before sending, not on screen, never reached).
+    text += _may_have(outcome.steps)
+    if not acted:
+        text += " Nothing was changed."
     if acted:
         return f"({text})"
     return not_done(f"({text})")
@@ -235,6 +254,12 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
         completer = host.LocalCompleter(*resolved)
     if run_task is None:
         from service.screen.loop import run_task
+    # An order that names its app ("duplicate this in Photos") runs only while that
+    # app is in front: the task is bound to it (loop.run_task allowed_app), so an
+    # always-allowed app that happens to be in front is never acted on instead.
+    from service.router import instant
+    bound = instant.app_named_in(request, instant.installed_app_names)
+    extra = {"allowed_app": bound} if bound else {}
     gate = host.TurnGate(turn, request=request)
     wrapped = host.FirstUseDriver(driver if driver is not None else host.HostDriver(), ask=gate.first_use)
     task_id = uuid.uuid4().hex[:16]
@@ -248,7 +273,7 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
         with person_said(turn.prompt if turn is not None else ""):
             outcome = await run_task(request, driver=wrapped, complete=completer, gate=gate,
                                      limits=limits_for(getattr(completer, "model", "")), task_id=task_id,
-                                     outcome=progress)
+                                     outcome=progress, **extra)
     except asyncio.CancelledError:
         progress.status, progress.summary, progress.error = "stopped", "Stopped", "cancelled"
         progress.ms = int((time.monotonic() - started) * 1000)

@@ -542,7 +542,7 @@ OUTCOMES = [
     (Outcome("failed", "There is no Export button here", "Preview"),
      "(Could not finish in Preview: There is no Export button here. Nothing was changed.)", "failed", True),
     (Outcome("failed", "The app refused", "Preview", steps=[stepped(outcome="failed")]),
-     "(Could not finish in Preview: the app refused. No step went through.)", "failed", False),
+     "(Could not finish in Preview: the app refused. One step may have reached the app; check it before asking again.)", "failed", False),
     (Outcome("stopped", "You said no to Press \"Send\" in Mail", "Mail", steps=[stepped(outcome="declined")]),
      "(Stopped: you said no to Press \"Send\" in Mail. Nothing was changed.)", "failed", True),
     (Outcome("unavailable", "You didn't allow Harbor to use Notes", "", error=ERR_BLOCKED),

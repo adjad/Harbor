@@ -97,7 +97,7 @@ import re
 import unicodedata
 
 from .actions import combo_parts, normalise_combo
-from .contract import Action, Node, Snapshot, Verdict
+from .contract import Action, Node, Snapshot, Verdict, app_label
 from .say import combo_text, menu_text, node_name
 from .turn import person_words
 
@@ -675,7 +675,7 @@ def app_named(app: str, request: str) -> bool:
 
 
 def _app(snap: Snapshot) -> str:
-    return snap.app_name or "this app"
+    return app_label(snap.app_name, 60) or "this app"
 
 
 def _never(reason: str, title: str = "") -> Verdict:
@@ -1033,6 +1033,11 @@ def _menu_verdict(action: Action, snapshot: Snapshot, app: str, *, read_untruste
         return _never("Harbor doesn't choose a menu item whose title holds hidden characters.",
                       f'Choose "{shown}" in {app}')
     title = f'Choose "{shown}" in {app}'
+    # The Apple menu (Sleep, Restart, Shut Down, Lock Screen, Log Out, System
+    # Settings, Force Quit) is the Mac's, not the app's: never, on every path. The app
+    # refuses it too (a first title "apple" or index 0); this holds without it.
+    if path and " ".join(path[0].split()).casefold().removesuffix(" menu") in ("apple", "\uf8ff"):
+        return _never("Harbor doesn't use the Apple menu.", f'Choose "{shown}"')
     if read_untrusted:
         if any(canonical(p).startswith("paste") for p in path):
             return Verdict("confirm", reason="This pastes what is on the clipboard.", title=title)

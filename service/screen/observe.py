@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-from .contract import Node, Snapshot
+from .contract import Node, Snapshot, app_label
 
 # The role words the app sends, and the shorter word the model reads for some.
 ROLES = (
@@ -175,7 +175,7 @@ def node_line(node: Node, snap: Snapshot, *, with_focus: bool = True) -> str:
 
 
 def header_line(snap: Snapshot) -> str:
-    head = snap.app_name or snap.bundle_id or "App"
+    head = app_label(snap.app_name or snap.bundle_id, 60) or "App"
     if snap.window_title and snap.window_title != snap.app_name:
         head += f" · {_clip(snap.window_title, LABEL_MAX)}"
     if snap.modal:

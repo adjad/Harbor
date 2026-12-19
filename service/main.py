@@ -4023,7 +4023,8 @@ async def agent(body: dict[str, Any], request: Request = None):
                                  if not tool.unavailable_reason and name not in model_led_forbidden}
                 found = instant.match(prompt, tools=instant_tools,
                                       app_control=instant.app_control_enabled(),
-                                      known_apps=instant.installed_app_names)
+                                      known_apps=instant.installed_app_names,
+                                      conversation=bool(last_assistant))
                 if found is not None:
                     if trace is not None:
                         trace.event("routed", route_source="instant")

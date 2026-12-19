@@ -38,7 +38,7 @@ from collections import Counter
 from typing import Callable
 
 from . import actions, direct, observe, risk, say
-from .contract import (ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND,
+from .contract import (app_label, ERR_BLOCKED, ERR_DISCONNECTED, ERR_FAILED, ERR_NO_WINDOW, ERR_NOT_FOUND,
                        ERR_NOT_PERMITTED, ERR_STALE, ERR_TIMEOUT, ERR_USER_ACTIVE, TERMINAL_KINDS, Action,
                        ActResult,
                        Card, Completer, Driver, Gate, Limits, Node, Outcome, ScreenError, Snapshot, Step)
@@ -148,9 +148,22 @@ _OWN_SENTENCES = {
 }
 
 
+# The Harbor app's two fixed details for a reading it refused because the person is
+# typing; any other detail is not passed on.
+TOOK_OVER = ("You're typing in Harbor", "You pressed a key while Harbor was switching apps")
+
+
+def took_over_reason(exc: ScreenError) -> str:
+    """Why a task stopped when the person took over: the app's fixed words, or Harbor's."""
+    detail = app_label(exc.detail, 120).rstrip(".")
+    if detail in TOOK_OVER:
+        return f"{detail}, so I stopped"
+    return "I stopped because you took over"
+
+
 def unavailable_text(exc: ScreenError) -> str:
     """What the person reads for a reading that failed with `exc`."""
-    detail = " ".join(str(exc.detail or "").split())
+    detail = app_label(exc.detail, 300)
     own = _OWN_SENTENCES.get(exc.code)
     if own is not None and own.fullmatch(detail) and not any(c in detail for c in "\"“”<>"):
         return detail
@@ -345,6 +358,7 @@ class _Task:
         self.limits = limits
         self.task_id = task_id
         self.allowed_app = (allowed_app or "").strip().lower()
+        self.allowed_name = app_label(allowed_app, 40)
         self.clock = clock
         self.t0 = clock()
         self.outcome = outcome if outcome is not None else Outcome(status="failed", summary="")
@@ -369,12 +383,13 @@ class _Task:
     def end_failed(self, reason: str, *, error: str = "") -> _End:
         return self.end("failed", say.summary("failed", self.outcome.steps, reason=reason), error=error)
 
-    def record(self, action: Action, line: str, outcome: str, *, by_model: bool, risk_: str = "allow",
-               detail: str = "", said: str = "", error: str = "") -> None:
+    def record(self, action: Action, line: str, outcome: str, *, by_model: bool, sent: bool,
+               risk_: str = "allow", detail: str = "", said: str = "", error: str = "") -> None:
         if not said:
             said = say.say(action, self.snap)
         self.outcome.steps.append(Step(action=action, line=line, said=said, outcome=outcome,  # type: ignore[arg-type]
-                                       risk=risk_, detail=detail, by_model=by_model, error=error))
+                                       risk=risk_, detail=detail, by_model=by_model, error=error,
+                                       sent=sent))
 
     def check_time(self) -> None:
         if self.clock() - self.t0 >= self.limits.max_seconds:
@@ -391,6 +406,11 @@ class _Task:
         try:
             return await self.driver.snapshot(self.task_id, max_nodes=self.limits.max_nodes)
         except ScreenError as exc:
+            if exc.code == ERR_USER_ACTIVE:
+                # The person is typing in Harbor, or pressed a key while it switched
+                # apps: the reading is refused, and the task stops as on a step.
+                raise self.end("stopped", say.summary("stopped", self.outcome.steps,
+                                                      reason=took_over_reason(exc)), error=exc.code)
             said = unavailable_text(exc)
             if self.outcome.steps:
                 raise self.end_failed(said.rstrip("."), error=exc.code)
@@ -408,12 +428,12 @@ class _Task:
         snap = self.snap
         line = actions.format_action(action)
         if not self.app_ok(snap):
-            raise self.end_failed(f"{snap.app_name or 'Another app'} came to the front, so I stopped")
+            raise self.end_failed(f"{app_label(snap.app_name, 40) or 'Another app'} came to the front, so I stopped")
         node: Node | None = None
         if action.id is not None:
             node = snap.node(action.id)
             if node is None or action.id not in self.shown:
-                self.record(action, line, "failed", by_model=by_model, detail="not on screen",
+                self.record(action, line, "failed", by_model=by_model, sent=False, detail="not on screen",
                             error=NOT_ON_SCREEN)
                 self.problem = "not found on screen"
                 return False, f"failed: {action.id} is not on screen"
@@ -427,13 +447,13 @@ class _Task:
             return self.deny(action, line, verdict.reason, by_model=by_model)
         if verdict.risk == "confirm":
             if not first:
-                self.record(action, line, "skipped", by_model=by_model, risk_="confirm",
+                self.record(action, line, "skipped", by_model=by_model, sent=False, risk_="confirm",
                             detail="needs a fresh look before the card")
                 return False, "not run: it needs your yes; write it again first in your next reply"
             card = Card(title=verdict.title, reason=verdict.reason, app_name=snap.app_name,
                         bundle_id=snap.bundle_id, action=action, request=self.request)
             if not await self.gate.confirm(card):
-                self.record(action, line, "declined", by_model=by_model, risk_="confirm")
+                self.record(action, line, "declined", by_model=by_model, sent=False, risk_="confirm")
                 raise self.end("stopped", say.summary(
                     "stopped", self.outcome.steps, reason=say.declined(verdict.title)))
             # The yes may have taken a while. The step runs only on the window as it
@@ -441,7 +461,7 @@ class _Task:
             # step is not sent, because the yes was for what the card showed.
             now = await self.read()
             if _moved_on(snap, now, action, node):
-                self.record(action, line, "skipped", by_model=by_model, risk_="confirm",
+                self.record(action, line, "skipped", by_model=by_model, sent=False, risk_="confirm",
                             detail="the window changed while the card was up")
                 await self.accept(now, action, before=snap, by_model=by_model)
                 return False, "not run: the window changed while you were asked; look again"
@@ -458,21 +478,21 @@ class _Task:
         self.lines[line] += 1
         code = "" if result.ok else (result.error or ERR_FAILED)
         if code == ERR_USER_ACTIVE:
-            self.record(action, line, "skipped", by_model=by_model, detail=code, said=said, error=code)
+            self.record(action, line, "skipped", by_model=by_model, sent=True, detail=code, said=said, error=code)
             raise self.end("stopped", say.summary("stopped", self.outcome.steps,
                                                   reason="I stopped because you took over"), error=code)
         if code in (ERR_NOT_PERMITTED, ERR_DISCONNECTED):
-            self.record(action, line, "failed", by_model=by_model, detail=code, said=said, error=code)
+            self.record(action, line, "failed", by_model=by_model, sent=True, detail=code, said=said, error=code)
             raise self.end_failed(UNAVAILABLE[code].rstrip("."), error=code)
         # The step is written down first: whatever comes next, it was sent to the app.
         if result.ok:
-            self.record(action, line, "ok", by_model=by_model, risk_=verdict.risk, said=said)
+            self.record(action, line, "ok", by_model=by_model, sent=True, risk_=verdict.risk, said=said)
         elif code == ERR_BLOCKED:
             self.denials += 1
-            self.record(action, line, "denied", by_model=by_model, risk_="never", detail="Harbor can't use that.",
+            self.record(action, line, "denied", by_model=by_model, sent=True, risk_="never", detail="Harbor can't use that.",
                         error=code)
         else:
-            self.record(action, line, "failed", by_model=by_model, risk_=verdict.risk,
+            self.record(action, line, "failed", by_model=by_model, sent=True, risk_=verdict.risk,
                         detail=result.detail or code, said=said, error=code)
             if code in (ERR_STALE, ERR_NOT_FOUND):
                 self.problem = "not found on screen"
@@ -495,12 +515,12 @@ class _Task:
         names, or one the person says yes to."""
         reason = risk.blocked(fresh)
         if reason:
-            name = _clip(fresh.app_name or fresh.bundle_id or "that app", 40)
+            name = app_label(fresh.app_name or fresh.bundle_id, 40) or "that app"
             raise self.end_failed(f"Harbor doesn't use {name}, so I stopped", error=ERR_BLOCKED)
         if _same_app(before, fresh) or (not by_model and self.direct_last):
             self.snap = fresh
             return
-        name = _clip(fresh.app_name or fresh.bundle_id or "Another app", 40)
+        name = app_label(fresh.app_name or fresh.bundle_id, 40) or "Another app"
         if not _switches_app(action) or not self.app_ok(fresh):
             raise self.end_failed(f"{name} came to the front, so I stopped")
         opened = action.kind == "open" and risk.app_key(action.app) in (
@@ -516,7 +536,7 @@ class _Task:
 
     def deny(self, action: Action, line: str, reason: str, *, by_model: bool) -> tuple[bool, str]:
         self.denials += 1
-        self.record(action, line, "denied", by_model=by_model, risk_="never", detail=reason)
+        self.record(action, line, "denied", by_model=by_model, sent=False, risk_="never", detail=reason)
         if self.denials >= 2 or not by_model:
             raise self.end_failed(reason.rstrip("."))
         return False, f"denied: {reason.rstrip('.')}. Harbor will not do that; do something else or fail"
@@ -529,8 +549,8 @@ class _Task:
         self.outcome.app_name = snap.app_name
         self.start_bundle = snap.bundle_id
         if not self.app_ok(snap):
-            raise self.end("unavailable", f"The app in front is {snap.app_name or 'another app'}, "
-                                          f"not the one this task is for.")
+            raise self.end("unavailable", f"{self.allowed_name or 'That app'} isn't in front. "
+                                          f"Open it, then ask again.")
         reason = risk.blocked(snap)
         if reason:
             raise self.end("unavailable", reason, error=ERR_BLOCKED)
@@ -540,7 +560,7 @@ class _Task:
             await self.run_direct(planned)
         for named in _OPEN_NAMED.findall(self.request):
             if risk.app_blocked(named.strip()):
-                raise self.end_failed(f"Harbor doesn't use {_clip(named.strip(), 40)}", error=ERR_BLOCKED)
+                raise self.end_failed(f"Harbor doesn't use {app_label(named, 40)}", error=ERR_BLOCKED)
         settled = direct.settle(self.request, snap)
         if settled is not None and settled.kind == "ask":
             raise self.end("ask", safe_question(settled.text))
@@ -628,7 +648,7 @@ class _Task:
                     raise self.end("ask", safe_question(ending.text))
                 if ending.kind == "fail":
                     # Fixed words only: the model may have copied them from the window.
-                    where = _clip(self.snap.app_name or "this app", 40)
+                    where = app_label(self.snap.app_name, 40) or "this app"
                     raise self.end_failed(f"I couldn't do that in {where}"
                                           + (f": {self.problem}" if self.problem in FAIL_REASONS else ""))
                 raise self.end("done", say.summary("done", self.outcome.steps))
@@ -663,7 +683,7 @@ class _Task:
                     all_ok = all_ok and ok
                     for rest in body[i + 1:]:
                         rest_line = actions.format_action(rest)
-                        self.record(rest, rest_line, "skipped", by_model=True,
+                        self.record(rest, rest_line, "skipped", by_model=True, sent=False,
                                     detail="the window changed first" if ok else "")
                         results.append(f"{rest_line}: not run" + (", the window changed: look again" if ok else ""))
                     break

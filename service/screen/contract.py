@@ -13,6 +13,7 @@ Two boundaries are fixed here:
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -339,6 +340,21 @@ def limits_for(model_id: str) -> Limits:
     return LIMITS_SMALL
 
 
+def app_label(text: Any, limit: int = 60) -> str:
+    """An app's name as it may be put into text for the person or a model: format
+    characters (Cf, which holds the bidi marks U+202A-202E and U+2066-2069) dropped,
+    control characters (Cc) made spaces, whitespace collapsed, clipped to `limit`.
+    The one place an app name is cleaned; every sentence that names an app uses it."""
+    out = []
+    for c in str(text or ""):
+        cat = unicodedata.category(c)
+        if cat == "Cf":
+            continue
+        out.append(" " if cat == "Cc" else c)
+    line = " ".join("".join(out).split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
 StepOutcome = Literal["ok", "failed", "denied", "declined", "skipped"]
 
 
@@ -355,6 +371,11 @@ class Step:
     # answered with, or "not_on_screen" when Harbor itself refused an element number
     # that was not in the reading. "" for a step that did not fail.
     error: str = ""
+    # Whether it was handed to the app: True once Harbor sent it (whatever came back),
+    # False when Harbor refused or held it before sending (a card said no, the never
+    # list, an element not on screen, a step not reached). None when not known, read
+    # as sent: only a step known not to have been sent lets a result say nothing changed.
+    sent: bool | None = None
 
 
 TaskStatus = Literal[
