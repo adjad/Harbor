@@ -820,6 +820,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_use_log.py",
     # In-process approvers and endpoint calls only; no sockets or real actions.
     "tests/test_approval_routing.py",
+    "tests/test_approval_surface.py",
     # Stand-in model loop and executor; the real stream/runner cancellation wiring only.
     "tests/test_agent_disconnect.py",
     # A stand-in client in place of oMLX; the read-only /models/memory route only.

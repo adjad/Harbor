@@ -445,9 +445,9 @@ def child_run(payload, scratch):
             # warmup, MCP, memory daemon, or native bridge may run.
             from service.agent.approver import InteractiveApprover
             original_resolve = InteractiveApprover.resolve
-            def resolve(approver, action_id, approved, scope="once"):
+            def resolve(approver, action_id, approved, scope="once", surface="unknown"):
                 action = json.loads(canonical(approver._actions.get(action_id, {})))
-                accepted = original_resolve(approver, action_id, approved, scope)
+                accepted = original_resolve(approver, action_id, approved, scope, surface)
                 if accepted:
                     ledger.accepted(approver.request_id, action_id, action.get("tool"), action.get("args", {}), approved)
                 return accepted

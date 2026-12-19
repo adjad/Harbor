@@ -103,7 +103,7 @@ final class LiveChatBackend: ChatBackend {
 
     func approve(sessionId: String, actionId: String, approved: Bool, scope: String, requestId: String) async {
         await client.approve(sessionId: sessionId, actionId: actionId, approved: approved,
-                             scope: scope, requestId: requestId)
+                             scope: scope, requestId: requestId, surface: "chat")
     }
 
     func sendDraft(to: String, text: String) async -> (ok: Bool, result: String) {
