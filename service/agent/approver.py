@@ -173,6 +173,10 @@ class InteractiveApprover:
                               "waited_ms": round(ended["waited_s"] * 1000),
                               **({"request_id": self.request_id} if self.request_id else {})})
             return False
+        except asyncio.CancelledError:
+            if not fut.done() or fut.cancelled():
+                self._record(action, "cancelled", "none")      # the turn ended with the card open
+            raise
         finally:
             self._pending.pop(action["id"], None)
             self._actions.pop(action["id"], None)

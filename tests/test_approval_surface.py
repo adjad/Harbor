@@ -138,7 +138,8 @@ def test_the_phone_gateway_forwards_no_label():
 
 def test_a_refused_request_answers_nothing(upstream, log):
     reply, _ = upstream.answer({}, surface="notch")
-    assert reply.status_code == 403 and log() == []
+    assert reply.status_code == 403
+    assert [row["answer"] for row in log()] == ["cancelled"]      # still open when the turn ended
 
 
 def _confirm(events=None, timeout=5.0, then=None):
@@ -168,6 +169,24 @@ def test_a_timeout_says_nobody_answered(log, tmp_path):
         trace.observe(event)
     last = trace.events[-1]
     assert (last["stage"], last["surface"]) == ("confirm_timeout", "none") and last["waited_ms"] >= 40
+
+
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_turn_that_ends_with_its_card_open_is_logged_once(log, answered):
+    async def run():
+        async def emit(_event):
+            pass
+        card = A.InteractiveApprover(emit)
+        task = asyncio.create_task(card.confirm({"id": "a1", "tool": "send_message", "args": {}}))
+        await asyncio.sleep(0)
+        if answered:
+            card.resolve("a1", True, "once", "notch")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(run())
+    [row] = log()
+    assert (row["answer"], row["surface"]) == (("approved", "notch") if answered else ("cancelled", "none"))
 
 
 def test_a_late_answer_adds_no_second_line(log):
