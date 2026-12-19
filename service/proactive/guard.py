@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from service.person_names import LETTER, UPPER
+from service.proactive import planted
 
 # --- personal identifiers -----------------------------------------------------
 
@@ -97,11 +98,12 @@ def grounded(text: str, source: str, *, allowed: set[str] | None = None) -> bool
     """Held to its source: no number the source doesn't carry, no address,
     link or phone, and every capitalized word past a sentence's start (a name,
     a place, a day) appears in the source or the allowed words (the user's
-    own name)."""
+    own name). Never words said to an assistant (planted.found): that line came
+    from a message, not from the user."""
     text = (text or "").strip()
     if not text:
         return False
-    if has_contact_or_link(text):
+    if has_contact_or_link(text) or planted.found(text):
         return False
     source_words = _words(source) | _ALWAYS_OK | {w.casefold() for w in (allowed or set())}
     for number in re.findall(r"\d+", text):

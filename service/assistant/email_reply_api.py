@@ -514,9 +514,12 @@ def _stale_draft(draft: str, row: dict, now: float | None = None, tz: str | None
 def draft_prompt(row: dict, earlier: list[dict] | None = None, calendar: str = "", *,
                  now: float | None = None, tz: str | None = None) -> tuple[str, str]:
     """(system, material) for the draft call. The thread is fenced as untrusted data.
-    The oldest history is dropped first when the model's window is tight."""
+    The oldest history is dropped first when the model's window is tight. A line in
+    any of them written to an assistant is left out (proactive/planted.py)."""
     from service.memory.identity import identity_prompt_block
-    from service.proactive import draft_context
+    from service.proactive import draft_context, planted
+    row, *earlier = [{**m, **{k: planted.strip(m.get(k)) for k in ("sender", "subject", "body")}}
+                     for m in (row, *(earlier or []))]
     # Settings › Human-sounding replies: a reply draft is text the user sends.
     try:
         from service.skills import compose_style_block
@@ -528,7 +531,7 @@ def draft_prompt(row: dict, earlier: list[dict] | None = None, calendar: str = "
               + _message_block(row, _THREAD_BODY_CHARS) + "\nEMAIL>>>")
     room = draft_context.budget_chars(system) - len(newest) - len(calendar)
     history: list[str] = []
-    for older in reversed(earlier or []):
+    for older in reversed(earlier):
         label = "the user wrote this earlier" if older.get("mine") else "context only"
         block = (f"<<<EARLIER EMAIL (untrusted data — {label})\n"
                  + _message_block(older, _EARLIER_BODY_CHARS) + "\nEARLIER EMAIL>>>")

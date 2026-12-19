@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from service.attention.corpus import Item
 from service.attention.resolve import Resolved
+from service.proactive import planted
 
 MODES = ("off", "shadow", "live")
 LOOKBACK_S = 7 * 86400          # re-evaluate recent messages: a reply can come hours later,
@@ -119,6 +120,8 @@ def items_from_records(records: list[dict]) -> list[Item]:
             continue
         if guid in ("None", ""):
             continue
+        if direction == "incoming" and isinstance(text, str):
+            text = planted.strip(text)      # a line written to an assistant is no plan or request
         if direction not in ("incoming", "outgoing") or not isinstance(text, str) or not text.strip():
             continue
         items.append(Item(f"msg:{guid}", "messages", ts, direction, str(r.get("sender") or ""),

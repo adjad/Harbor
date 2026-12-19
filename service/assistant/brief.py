@@ -254,6 +254,7 @@ def _messages_block() -> str:
     # render_for_summary, not a plain join: it tags each group message with the
     # member it is addressed to, so "@Maya - How is the AI conference going?"
     # can't be read as the user's conference. See imessage_tools._addressee.
+    from service.proactive import planted
     from service.tools.imessage_tools import (
         messages_sync_state, render_for_summary, recent_priority_message_rows)
     if messages_sync_state() == "syncing":
@@ -288,7 +289,10 @@ def _messages_block() -> str:
     blocks = []
     for ctx in order:
         group_rows = sorted(groups[ctx], key=lambda r: r[0])  # chronological within the thread
-        rendered = render_for_summary(group_rows)
+        # Less any line written to an assistant (proactive/planted.py): this is model input.
+        rendered = [line for line in map(planted.strip_line, render_for_summary(group_rows)) if line]
+        if not rendered:
+            continue
         more = totals[ctx] - len(group_rows)
         blocks.append(f"CONVERSATION {len(blocks) + 1}: {ctx} "
                       f"({len(rendered)} message(s)"
@@ -1872,13 +1876,17 @@ def _message_rows(now: float, limit: int = 0, strong: set | None = None) -> list
     and "'you' in this message means X, NOT the user" annotations exist to hold a
     2.6B model's attribution steady and are not text to show a person.
     """
+    from service.proactive import planted
     from service.tools.imessage_tools import recent_priority_message_rows
     recent = recent_priority_message_rows(now=now)
     out = []
     for row in (recent[:limit] if limit else recent):
         ts, context, text = row
         sender, sep, body = text.partition(":")
-        sender, body = sender.strip(), (body if sep else text).strip()
+        sender, words = sender.strip(), (body if sep else text).strip()
+        body = planted.strip(words)
+        if words and not body:
+            continue          # all of it was written to an assistant, none to the user
         group, label = _conversation_label(context)
         if strong is not None and not getattr(row, "summary_low_priority", False):
             strong.add(label)

@@ -262,10 +262,11 @@ def mail_fallback(rows: list[dict]) -> str:
 
 def mail_lines(rows: list[dict]) -> list[str]:
     from service.assistant.daily_workspace import display_name
+    from service.proactive import planted
     from service.tools.imessage_tools import redact_summary_codes
     lines = []
     for row in rows:
-        subject = redact_summary_codes(str(row.get("subject") or "")).strip()
+        subject = redact_summary_codes(planted.strip(row.get("subject"))).strip()
         if not subject or _PRIVATE.search(subject):
             continue
         sender = display_name(row.get("sender"), row.get("sender_address", "")) or "Unknown sender"
@@ -324,13 +325,14 @@ def _people_mail(rows: list[dict]):
     notice, or a subject already withheld upstream); and every person's emails
     by sender, duplicates included."""
     from service.assistant.daily_workspace import display_name
+    from service.proactive import planted
     picked: dict[tuple[str, str, bool], tuple] = {}
     bulk: dict[str, int] = {}
     emails: dict[str, int] = {}
     withheld = 0
     mine = _user_addresses()
     for row in rows[:200]:
-        subject = str(row.get("subject") or "").strip()
+        subject = planted.strip(row.get("subject")).strip()
         if not subject or _from_user(row, mine):
             continue
         sender = display_name(row.get("sender"), row.get("sender_address", "")) or "Unknown sender"
@@ -380,16 +382,19 @@ _MAILED_BECAUSE = re.compile(r"\b(?:you(?:'re| are) receiving this (?:email|mess
 
 
 def _excerpt(row: dict) -> str:
+    """What the email says, less any line written to an assistant (proactive/planted.py)."""
     from service.assistant.daily_workspace import _QUOTED_HISTORY
+    from service.proactive import planted
+    body = planted.strip(row.get("body"))
     if _cloud():
         # The whole body, quoted thread included, for the cloud model. Every line
         # after the first is indented under a bar, so a body line such as
         # "- From Boss: ..." can never read as another input line.
-        text = re.sub(r"[ \t]+", " ", _shown(str(row.get("body") or "")) or "").strip()
+        text = re.sub(r"[ \t]+", " ", _shown(body) or "").strip()
         text = text[:CLOUD_BODY_CHARS] + "…" if len(text) > CLOUD_BODY_CHARS else text
         return re.sub(r"\s*\n\s*", "\n    | ", text)
     from service.proactive.guard import mend_run_on
-    body = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0]
+    body = _QUOTED_HISTORY.split(body)[0]
     # Mail's cached text can lose a paragraph break ("instructors.You can"): put the space back.
     text = mend_run_on(re.sub(r"\s+", " ", _shown(body) or "").strip())
     return text[:_EXCERPT_CHARS].rsplit(" ", 1)[0] + "…" if len(text) > _EXCERPT_CHARS else text
@@ -495,6 +500,7 @@ def _attach_threads(conversations: list[dict], now: float) -> None:
     rows; noise messages (codes, promos) are left out as in those rows, codes are
     redacted, and each message is one line so none can pose as another."""
     from service.assistant.brief import _conversation_label
+    from service.proactive import planted
     from service.tools.imessage_tools import conversation_threads, recent_priority_message_rows
     wanted = {c["label"] for c in conversations}
     contexts: dict[str, str] = {}
@@ -519,7 +525,7 @@ def _attach_threads(conversations: list[dict], now: float) -> None:
                 break
             sender, sep, body = text.partition(":")
             who = ("You" if sender.strip() == "Me" else " ".join(sender.split())[:40]) if sep else ""
-            body = " ".join((body if sep else text).split())[:_CLOUD_MESSAGE_CHARS]
+            body = " ".join(planted.strip(body if sep else text).split())[:_CLOUD_MESSAGE_CHARS]
             if not body:
                 continue
             if kept and used + len(body) + len(who) + 30 > share:
