@@ -88,7 +88,7 @@ def test_an_unsubscribe_option_stops_a_reply_but_never_hides_mail():
 
 
 @pytest.mark.parametrize("subject", ["Scholarship deadline Friday", "Your application", "Your order shipped",
-                                     "Lease renewal", "Class registration opens", "Your refund"])
+                                     "Lease renewal", "Class registration opens", "Your refund", "RSVP by Monday"])
 def test_promotions_naming_something_that_matters_still_show(subject):
     found = items([row("Nadia Cole", "nadia@growth.example", subject, "Details inside.", unsubscribe=True, promotions=True)])
     assert len(found) == 1 and guard.no_reply_expected(found[0])

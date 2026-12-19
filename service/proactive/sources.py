@@ -579,7 +579,7 @@ _MATTERS = re.compile(
     r"lease|rent|appointment|reservation|booking|itinerary|flight|tax(?:es)?|tuition|financial aid|fafsa|scholarships?|"
     r"grants?|enrol\w*|registration|deadlines?|applications?|admissions?|interview|offer letter|order(?:ed|s)?|"
     r"shipped|shipment|deliver(?:y|ed)|insurance|policy|claim|security|password|verif\w*|sign[- ]in|account|"
-    r"exam|class(?:es)?|jury|court|prescription|results?|recall)\b", re.I)
+    r"rsvp|exam|class(?:es)?|jury|court|prescription|results?|recall)\b", re.I)
 # A mailing list's own subject tag: lowercase, no spaces ("[psychugrads]", "[cs-101]").
 # A person's tag ("[URGENT]", "[Draft]") is not one.
 _LIST_TAG = re.compile(r"^\s*(?:(?i:re|fwd?)\s*:\s*)*\[(?=[^\]]*[a-z])[a-z0-9._-]{3,40}\]")
