@@ -197,13 +197,16 @@ def test_a_partial_read_moves_only_what_it_read(world):
     assert world.ids()["ek-2", SOON + HOUR] != before["ek-2", SOON]
 
 
-def test_a_dismissed_event_that_moves_is_shown_again(world):
-    """Dismissed means cancelled at that time; one that is on the calendar again must not be hidden."""
+@pytest.mark.parametrize("finished", ["dismissed", "done"])
+def test_a_finished_event_that_moves_is_shown_again(world, finished):
+    """Dismissed or done is about the old time; a meeting put at a new one must not be hidden."""
     world.sync(event("ek-1", "Design review", SOON))
     old = world.rows()[0]["id"]
-    world.store.set_status(old, "dismissed")
-    world.sync(event("ek-1", "Design review", SOON))
-    assert world.rows()[0]["status"] == "dismissed"                      # not moved: stays dismissed
+    if finished == "dismissed":
+        world.store.set_status(old, finished)
+        world.sync(event("ek-1", "Design review", SOON))
+        assert world.rows()[0]["status"] == "dismissed"                  # not moved: stays dismissed
+    world.store.set_status(old, finished)
     world.sync(event("ek-1", "Design review", SOON + HOUR))
     [row] = world.rows()
     assert row["status"] == "active" and row["id"] != old
@@ -231,6 +234,45 @@ def test_a_google_event_that_moved_keeps_its_id_on_the_mac(world):
         [row] = world.rows()
         assert row["id"] == old and row["when_ts"] == SOON + HOUR
     assert not world.store.already_notified(old, "T-30m") and world.count("calendar_event_ends", old) == 1
+
+
+# What was checked off or cleared in the Brief is about the time it showed.
+
+def brief_row(world, marks, title):
+    from service.proactive import cycle, sources
+    view = cycle.snapshot(now=world.clock, tz="UTC", store=marks, own="me@example.test", linked=set(),
+                          schedule_fn=lambda n, z: sources.schedule(world.store, n, z, own="me@example.test",
+                                                                    linked=set()))
+    return next((t for t in view["todos"] if t["title"] == title), None)
+
+
+@pytest.mark.parametrize("mark", ["done", "clear"])
+def test_an_event_checked_off_or_cleared_in_the_brief_is_shown_again_once_it_moves(world, tmp_path, mark):
+    from service.proactive.store import ProactiveStore
+    marks = ProactiveStore(tmp_path / "proactive")
+    world.sync(event("ek-1", "Design review", SOON), event("ek-2", "Lunch", SOON))
+    shown = brief_row(world, marks, "Design review")
+    if mark == "done":
+        marks.set_todo_done(shown, True, now=world.clock)
+        marks.set_todo_done(brief_row(world, marks, "Lunch"), True, now=world.clock)
+    else:
+        marks.clear_item(shown["id"], shown["fingerprint"], now=world.clock)
+
+    def open_row():
+        row = brief_row(world, marks, "Design review")
+        return row if row and not row["done"] else None
+
+    assert open_row() is None
+    world.sync(event("ek-1", "Design review", SOON + 20), event("ek-2", "Lunch", SOON))
+    assert open_row() is None                                            # the same minute: still handled
+    world.sync(event("ek-1", "Design review", SOON + HOUR), event("ek-2", "Lunch", SOON))
+    again = open_row()
+    assert again and again["id"] == shown["id"] and again["due_ts"] == SOON + HOUR
+    assert again["ask"] and again["ask"] != shown["ask"]                 # so the app's own check-off lapses too
+    if mark == "done":
+        assert brief_row(world, marks, "Lunch")["done"]                  # one that did not move stays checked
+        marks.set_todo_done(again, True, now=world.clock)
+        assert open_row() is None
 
 
 # Two events, one title, one minute.

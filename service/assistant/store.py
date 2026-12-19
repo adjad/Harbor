@@ -90,8 +90,8 @@ def moved_events(rows: list[dict], seen: set[tuple], diagnostics: dict, now: flo
     calendar it did not read. Not counted as having come, for a repeating event: an
     occurrence the window only reached by moving forward since the last read. Without
     those two rules a weekly meeting leaving the far end of the window while its next
-    one enters would read as a move. A dismissed row is never matched: it was cancelled
-    at its old time, and an event that is on the calendar again must be shown.
+    one enters would read as a move. Only an active row is matched: one dismissed or done
+    was finished with at its old time, and the event at its new time must be shown.
     """
     lo, hi = diagnostics.get("coverage_start"), diagnostics.get("coverage_end")
     reported = _reported_calendars(diagnostics)
@@ -118,7 +118,7 @@ def moved_events(rows: list[dict], seen: set[tuple], diagnostics: dict, now: flo
             reached = hi - (now - min(r["updated_at"] or 0.0 for r in held)) - _WINDOW_SLACK_S
             came = {when for when in came if when < reached}
         row = left[0]
-        if (len(came) != 1 or row["status"] == "dismissed" or (
+        if (len(came) != 1 or row["status"] != "active" or (
                 reported is not None and (row["context"] or "", row["account"] or "") not in reported)):
             continue
         moved[(sid, came.pop())] = row["id"]
