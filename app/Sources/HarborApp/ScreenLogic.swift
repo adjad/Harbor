@@ -765,6 +765,36 @@ enum ScreenLogic {
         return at >= inputAt - 0.05
     }
 
+    static let typingInHarborDetail = "You're typing in Harbor"
+    static let keyDuringSwitchDetail = "You pressed a key while Harbor was switching apps"
+
+    /// Whether Harbor must keep the front because the person is typing in it.
+    /// With Harbor frontmost and a text input of Harbor's holding the keyboard,
+    /// a key press after Harbor's last answer for this task or its last own
+    /// posted event (plus the grace), whichever is later, and not followed by a
+    /// click, means they are typing there: giving another app the front would
+    /// send their next keys into it. A click after the key (a card's button)
+    /// goes ahead, as does a key press on a focused button rather than in a text
+    /// input. Nothing to compare with (the task's first event, which follows the
+    /// Return that sent the request) goes ahead. Harbor not frontmost: never.
+    /// Times are seconds on one clock (systemUptime).
+    static func typingInHarbor(secondsSince: [InputKind: Double], now: Double, harborFrontmost: Bool,
+                               harborTextHasKeyboard: Bool, lastPostedAt: Double?, lastAnswerAt: Double?) -> Bool {
+        guard harborFrontmost, harborTextHasKeyboard else { return false }
+        var reference: Double?
+        if let posted = lastPostedAt { reference = posted + ownEventGrace }
+        if let answered = lastAnswerAt { reference = max(reference ?? answered, answered) }
+        guard let reference,
+              let keySeconds = secondsSince[.key], keySeconds.isFinite, keySeconds >= 0 else { return false }
+        let keyAt = now - keySeconds
+        guard keyAt > reference else { return false }
+        if let clickSeconds = secondsSince[.click], clickSeconds.isFinite, clickSeconds >= 0,
+           now - clickSeconds >= keyAt {
+            return false
+        }
+        return true
+    }
+
     // MARK: - Binding actions to the judged app
 
     /// Why a key, a menu item or a window-level scroll must not go to the app
@@ -960,12 +990,21 @@ struct ScreenActRequest: Sendable {
 
     /// A whole number from a JSON payload. JSONSerialization hands numbers back as
     /// NSNumber, and Swift's `is Bool` is true for the numbers 0 and 1, so the
-    /// real boolean is told apart by its CoreFoundation type instead.
+    /// real boolean is told apart by its CoreFoundation type instead. Element
+    /// ids, amounts and node counts are never negative or huge, so a number
+    /// outside 0 ..< 9e15 is no number here, whether it came as an integer or
+    /// as a double (callers: `id`, `amount`, `max_nodes`, ScreenBridge's
+    /// `max_nodes`; each treats nil as it treated a negative number before).
     static func int(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        if let i = value as? Int { return i }
+        if let i = value as? Int {
+            guard i >= 0, Double(i) < intLimit else { return nil }
+            return i
+        }
         let d = n.doubleValue
-        guard d == d.rounded(), abs(d) < 9e15 else { return nil }
+        guard d == d.rounded(), d >= 0, d < intLimit else { return nil }
         return Int(d)
     }
+
+    static let intLimit: Double = 9e15
 }

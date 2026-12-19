@@ -411,6 +411,30 @@ struct ScreenControlChecks {
         check(L.harborReceived(lastHarborEventAt: 97, inputAt: 97.02) && !L.harborReceived(lastHarborEventAt: 96, inputAt: 97)
               && !L.harborReceived(lastHarborEventAt: nil, inputAt: 97), "Harbor's own windows got it")
 
+        // Harbor in front never gives the front away while the person types in it.
+        // A task answered at 95; now is 100.
+        func typing(_ ages: [L.InputKind: Double], front: Bool = true, text: Bool = true,
+                    posted: Double? = nil, answered: Double? = 95) -> Bool {
+            L.typingInHarbor(secondsSince: ages, now: 100, harborFrontmost: front, harborTextHasKeyboard: text,
+                             lastPostedAt: posted, lastAnswerAt: answered)
+        }
+        check(typing(ages(.key, 0.2)), "typing in Harbor's text input after the last answer refuses")
+        check(typing(ages(.key, 4)), "even a key 4 s ago, after the last answer")
+        check(!typing(ages(.click, 0.5)), "a card click, no key since the answer, goes ahead")
+        check(!typing([.key: 2, .click: 0.5, .scroll: 50]), "typed, then clicked a card: goes ahead")
+        check(!typing([.key: 1, .click: 1, .scroll: 50]), "a click at the moment of the key counts as the click")
+        check(typing([.key: 0.5, .click: 2, .scroll: 50]), "clicked a card, then typed again: refuses")
+        check(typing([.key: 0.5, .click: 50, .scroll: 0.1]), "a scroll after the key doesn't make it a card click")
+        check(!typing(quiet), "no recent input goes ahead")
+        check(!typing(ages(.key, 6)), "a key before the last answer goes ahead")
+        check(!typing(ages(.key, 0.2), front: false), "Harbor not frontmost: unchanged, never refuses")
+        check(!typing(ages(.key, 0.2), text: false), "a key on a focused card button, not in a text input, goes ahead")
+        check(!typing(ages(.key, 0.2), answered: nil), "the task's first event: the Return that sent the request")
+        check(!typing(ages(.key, 0.1), posted: 99.8, answered: 95), "a key within the grace of Harbor's own event")
+        check(typing(ages(.key, 0.1), posted: 99.5, answered: 95), "a key after that grace is the person's")
+        check(!typing(ages(.key, .infinity)) && !typing(ages(.key, -1)), "never seen or unreadable key time")
+        check(L.typingInHarborDetail == "You're typing in Harbor", "the sentence the person reads")
+
         // Every action is bound to the app the last snapshot was read from.
         check(L.frontBindingProblem(snapshotPID: nil, frontPID: 10, keyboardPID: nil) != nil, "no snapshot is stale")
         check(L.frontBindingProblem(snapshotPID: 10, frontPID: 10, keyboardPID: nil) == nil
@@ -470,6 +494,23 @@ struct ScreenControlChecks {
         check(ScreenActRequest.int(json("{\"v\": null}")["v"]) == nil, "null is not a number")
         check(ScreenActRequest.int(json("{\"v\": [1]}")["v"]) == nil, "an array is not a number")
         check(ScreenActRequest.int(nil) == nil, "missing is not a number")
+        // Ids and counts are never negative or huge, whichever way the number came.
+        for text in ["-1", "9223372036854775807", "1e16", "1.0e16", "-3.0", "18446744073709551615", "9000000000000000"] {
+            check(ScreenActRequest.int(json("{\"v\": \(text)}")["v"]) == nil, "JSON \(text) is out of range")
+        }
+        check(ScreenActRequest.int(NSNumber(value: Int64.max)) == nil, "Int64.max is out of range")
+        check(ScreenActRequest.int(NSNumber(value: -1)) == nil, "-1 is out of range")
+        check(ScreenActRequest.int(NSNumber(value: 1e16)) == nil, "1e16 is out of range")
+        for (text, want) in [("0", 0), ("1", 1), ("3", 3), ("3.0", 3), ("8999999999999999", 8_999_999_999_999_999)] {
+            check(ScreenActRequest.int(json("{\"v\": \(text)}")["v"]) == want, "JSON \(text) parses")
+        }
+        check(ScreenActRequest.int(NSNumber(value: 3.0)) == 3, "the double 3.0 parses")
+        check(ScreenActRequest.int(json("{\"v\": 1.5}")["v"]) == nil && ScreenActRequest.int(json("{\"v\": \"1\"}")["v"]) == nil,
+              "1.5 and \"1\" are no numbers")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"id\": -1}")).id == nil, "id -1 is no element")
+        check(ScreenActRequest(json("{\"kind\": \"scroll\", \"amount\": -4}")).amount == 1, "amount -4 falls back to 1, as it was clamped before")
+        check(ScreenActRequest(json("{\"kind\": \"press\", \"max_nodes\": -5}")).maxNodes == nil
+              && L.clampNodes(nil) == L.clampNodes(-5), "max_nodes -5 gets the default, as before")
         let act = ScreenActRequest(json("{\"kind\": \"set\", \"id\": 1, \"fp\": \"ab\", \"text\": \"hi\", \"amount\": 1, \"max_nodes\": 1, \"observe\": true}"))
         check(act.id == 1, "a screen_act payload with id 1 keeps id 1")
         check(act.amount == 1 && act.maxNodes == 1, "amount 1 and max_nodes 1 parse")

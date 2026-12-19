@@ -11,7 +11,7 @@ import Foundation
 enum ScreenActor {
     /// When Harbor last posted an event of its own (systemUptime), so the
     /// "person took over" check doesn't mistake it for theirs. Queue-confined.
-    private static var lastPostedAt: Double?
+    private(set) static var lastPostedAt: Double?
 
     static func perform(_ request: ScreenActRequest, state: ScreenTaskState) -> [String: Any] {
         guard AXIsProcessTrusted() else {
@@ -28,11 +28,15 @@ enum ScreenActor {
         // the step, so keys and typing land there. Another app the person went to
         // is never brought forward: the step is refused as stale, and the reading
         // after it reports that app, so the task stops. `open` brings its own app.
+        // Not while the person is typing in Harbor, and not if they press a key
+        // as the front is handed over: `user_active`, as for a takeover, with no
+        // reading after it.
         if request.kind != "open", state.snapshotPID != nil,
-           case .failure(let failure) = ScreenTree.front(bound: state.lastReadPID, forAction: true) {
+           case .failure(let failure) = ScreenTree.front(state: state, forAction: true) {
             var answer = failure.wire
             answer["settled_ms"] = 0
-            let refused = [ScreenLogic.errBlocked, ScreenLogic.errNotPermitted].contains(failure.code)
+            let refused = [ScreenLogic.errBlocked, ScreenLogic.errNotPermitted,
+                           ScreenLogic.errUserActive].contains(failure.code)
             if request.observe, !refused {
                 answer["snapshot"] = ScreenTree.snapshot(state: state, maxNodes: request.maxNodes)
             }
@@ -103,14 +107,7 @@ enum ScreenActor {
     /// (pointer movement does not count), not aimed at Harbor.
     private static func personTookOver(state: ScreenTaskState) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        func since(_ type: CGEventType) -> Double {
-            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
-        }
-        let secondsSince: [ScreenLogic.InputKind: Double] = [
-            .key: since(.keyDown),
-            .click: min(since(.leftMouseDown), since(.rightMouseDown), since(.otherMouseDown)),
-            .scroll: since(.scrollWheel),
-        ]
+        let secondsSince = ScreenTree.hardwareSecondsSince()
         let aimed = aimedAtHarbor(secondsSince: secondsSince, now: now)
         return ScreenLogic.userTookOver(secondsSince: secondsSince, aimedAtHarbor: aimed, now: now,
                                         lastPostedAt: lastPostedAt, lastAnswerAt: state.lastAnswerAt,
@@ -180,7 +177,7 @@ enum ScreenActor {
     /// scroll without an element): ScreenTree.front() refuses a front app, or
     /// an app holding the keyboard, that is on it.
     private static func frontTarget(state: ScreenTaskState) -> Result<ScreenTree.Front, ScreenFailure> {
-        ScreenTree.front(bound: state.lastReadPID, forAction: true)
+        ScreenTree.front(state: state, forAction: true)
     }
 
     /// The app in front, checked against the never list and bound to the last
@@ -311,15 +308,7 @@ enum ScreenActor {
     /// real app; if they did reset them, typing would stop after its first
     /// piece with `user_active` (safe, not silent), and this would show at once.
     private static func hardwareInput(since start: Double) -> Bool {
-        func since(_ type: CGEventType) -> Double {
-            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
-        }
-        let secondsSince: [ScreenLogic.InputKind: Double] = [
-            .key: since(.keyDown),
-            .click: min(since(.leftMouseDown), since(.rightMouseDown), since(.otherMouseDown)),
-            .scroll: since(.scrollWheel),
-        ]
-        return ScreenLogic.inputSince(secondsSince: secondsSince, now: ProcessInfo.processInfo.systemUptime, start: start)
+        return ScreenLogic.inputSince(secondsSince: ScreenTree.hardwareSecondsSince(), now: ProcessInfo.processInfo.systemUptime, start: start)
     }
 
     /// Why Harbor must not type into `el` now, or nil: the app is no longer in
