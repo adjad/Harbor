@@ -1024,6 +1024,14 @@ struct OverlayView: View {
 
     private func inputRow(_ tab: NotchTab) -> some View {
         HStack(spacing: 10) {
+            // The mic leads the row, before the box it fills.
+            if !model.researchMode {
+                // Its meter redraws on every mic level: not while Ask is kept hidden.
+                // Its place is kept, so the box doesn't shift when Ask comes back.
+                StillWhenHidden {
+                    VoiceMicButton(voice: model.voice, speaker: model.speaker, action: model.toggleVoice)
+                } still: { Color.clear.frame(width: VoiceMicButton.side, height: VoiceMicButton.side) }
+            }
             TextField(model.voice.isActive ? model.voice.placeholder
                       : model.researchMode ? "What would you like to research?" : "Ask anything…",
                       text: $model.input, axis: .vertical)
@@ -1066,12 +1074,6 @@ struct OverlayView: View {
             .padding(.horizontal, -4)
             if !model.researchMode {
                 lookButton
-            }
-            if !model.researchMode {
-                // Its meter redraws on every mic level: not while Ask is kept hidden.
-                StillWhenHidden {
-                    VoiceMicButton(voice: model.voice, speaker: model.speaker, action: model.toggleVoice)
-                } still: { EmptyView() }
             }
             Button(action: { model.submit() }) {
                 Image(systemName: "arrow.up.circle.fill")

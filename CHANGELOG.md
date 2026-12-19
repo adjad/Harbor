@@ -6,6 +6,7 @@ All notable changes to Harbor are documented here.
 
 ### Changed
 - **The built-in engine is now oMLX 0.8.7,** up from 0.8.6, whose downloads oMLX has withdrawn. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.7-repin.md)).
+- **The microphone in Ask is now to the left of the text box,** apart from the attach, look and send buttons.
 
 ## [0.2.3] - 2026-12-18
 
