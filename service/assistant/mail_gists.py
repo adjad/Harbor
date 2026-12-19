@@ -332,7 +332,8 @@ def _people_mail(rows: list[dict]):
     withheld = 0
     mine = _user_addresses()
     for row in rows[:200]:
-        subject = planted.strip(row.get("subject")).strip()
+        subject = str(row.get("subject") or "").strip()
+        subject = planted.strip(subject).strip() or (planted.NO_SUBJECT if subject else "")
         if not subject or _from_user(row, mine):
             continue
         sender = display_name(row.get("sender"), row.get("sender_address", "")) or "Unknown sender"
@@ -430,6 +431,7 @@ def mail_prose(rows: list[dict]) -> str:
     "Jordan Lee canceled “Community Office Hours”. Priya wrote about
     “Consulting Club Application Update”. The rest is 9 newsletters,
     alerts and promos." """
+    from service.proactive import planted
     if not rows:
         return "No new mail today."
     people, bulk, _, emails = _people_mail(rows)
@@ -438,6 +440,8 @@ def mail_prose(rows: list[dict]) -> str:
         rest = _bare(subject)
         line = (f"{sender} canceled “{rest}”" if rank == 2 else f"{sender} {_reply_verb(subject)} “{rest}”" if rank == 1
                 else f"{sender} wrote about “{rest}”")
+        if subject == planted.NO_SUBJECT:
+            line = f"{sender} wrote. {planted.NOTE.rstrip('.')}"
         line += f" ({emails[sender]} emails)." if emails.get(sender, 0) > 1 else "."
         if sender not in said and len(said) >= 3:
             continue
@@ -465,6 +469,7 @@ def recent_texts(now: float, *, counted: dict | None = None) -> list[dict]:
     if messages_sync_state() != "ready":
         return []
     from service.assistant.brief import _conversation_label, _message_rows
+    from service.proactive import planted
     answered: dict[str, float] = {}
     for context, ts in latest_outgoing_by_context().items():
         label = _conversation_label(context)[1]
@@ -475,7 +480,7 @@ def recent_texts(now: float, *, counted: dict | None = None) -> list[dict]:
         if now - ts > _WINDOW_S and (speaker == "you" or answered.get(label, float("-inf")) > ts):
             continue
         convo = conversations.setdefault(label, {"label": label, "ts": ts, "bodies": [], "names": []})
-        if speaker != "you" and body and len(convo["bodies"]) < 3:
+        if speaker != "you" and body and body != planted.NOTE and len(convo["bodies"]) < 3:
             convo["bodies"].append(body)
             if speaker:
                 convo["names"].append(speaker)

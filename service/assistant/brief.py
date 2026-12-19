@@ -217,7 +217,8 @@ def _email_block(now: float) -> str:
     window = _mail_window(now)
     if not window["rows"]:
         return "EMAIL: " + _empty_mail_coverage(window)
-    text = sender_digest(window["rows"], window["label"],
+    from service.proactive import planted
+    text = sender_digest([planted.clean_row(r, planted.NO_SUBJECT) for r in window["rows"]], window["label"],
                          scanned=window["scanned"], truncated=window["truncated"],
                          requested=window["requested"],
                          scan_cap_accounts=window["scan_cap_accounts"],
@@ -1183,8 +1184,9 @@ def _mail_split(now: float) -> dict:
     """Today's header snapshot, retaining coverage and account identity."""
     from service.tools.email_tools import email_freshness_warning, is_machine_sender
     from service.assistant.sync_status import source_status
+    from service.proactive import planted
     window = _mail_window(now)
-    rows = window["rows"]
+    rows = [planted.clean_row(r, planted.NOTE) for r in window["rows"]]
     return {
         "state": source_status("email")["state"],
         "rows": rows,
@@ -1883,10 +1885,7 @@ def _message_rows(now: float, limit: int = 0, strong: set | None = None) -> list
     for row in (recent[:limit] if limit else recent):
         ts, context, text = row
         sender, sep, body = text.partition(":")
-        sender, words = sender.strip(), (body if sep else text).strip()
-        body = planted.strip(words)
-        if words and not body:
-            continue          # all of it was written to an assistant, none to the user
+        sender, body = sender.strip(), planted.shown((body if sep else text).strip())
         group, label = _conversation_label(context)
         if strong is not None and not getattr(row, "summary_low_priority", False):
             strong.add(label)

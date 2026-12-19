@@ -278,7 +278,9 @@ def important_email_rows(snapshot, *, now=None):
         current_lines = [] if body is None else next(requests)
         if current_lines and (said := planted.strip(body)) != body:
             # A line written to an assistant is no request of the user (proactive/planted.py).
-            current_lines = [line.strip() for line in said.splitlines() if important_message_reason("Sender: " + line)]
+            # With no other request left the email still counts, and its row says why.
+            current_lines = [line.strip() for line in said.splitlines()
+                             if important_message_reason("Sender: " + line)] or [planted.NOTE]
         if category not in {"attention", "school"} and not current_lines:
             continue
         out.append((row, current_lines))
@@ -318,7 +320,8 @@ def email_record_id(row):
 def display_name(sender, address=""):
     """A sender as a person reads it: "John Quill", never "John Quill <j@x.com>"
     or a bracketed address. A bare address stays when there is no name."""
-    text = re.sub(r"\s+", " ", str(sender or "")).strip()
+    from service.proactive import planted
+    text = re.sub(r"\s+", " ", planted.name(sender, address)).strip()
     # Brackets go before any truncation, an unterminated "<addr" too, so no
     # fragment of an address is left in the name.
     name = clean(re.sub(r"<[^>]*(?:>|$)", "", text).strip().strip('"\'').strip(), 80)
@@ -1302,7 +1305,7 @@ def collect_evidence(store, state, day, timezone, *, now):
             # A bounded current-body excerpt can reveal a request hidden
             # behind an innocuous subject. Quoted/forwarded history is not
             # promoted to current work; every result still says review.
-            subject = redact_summary_codes(planted.strip(row["subject"]) or ("(no subject)" if row["subject"] else ""))
+            subject = redact_summary_codes(planted.shown(row["subject"]))
             origin = row.get("_origin") or "snapshot"
             named = bool(row.get("account_id")) and bool(row.get("message_id"))
             if origin == "header" or not named:
@@ -1386,11 +1389,7 @@ def collect_evidence(store, state, day, timezone, *, now):
                 # waiting on them: never "a text from <contact>" or a review.
                 continue
             label = context[len("Group "):].strip().strip('"') if context.startswith("Group ") else context
-            lead, sep, words = text.partition(":")
-            said = planted.strip(words)
-            if words.strip() and not said:
-                continue          # all of it was written to an assistant, none to the user
-            said = redact_summary_codes(lead + sep + said)
+            said = redact_summary_codes(planted.shown_line(text))
             record = dict(id=key("messages", (stamp, context, text)), title=said,
                 quote=said, reference="messages-cache:" + key("message", (stamp, context, text)),
                 original_timestamp=stamp, received_ts=stamp,
