@@ -1198,6 +1198,14 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_screen_host.py",
     "tests/test_screen_policy.py",
     "tests/test_screen_settings.py",
+    # App control after the first runs on real apps: the hand-off from the main model, what a
+    # result says once a step may have reached the app, the reviewers' notes, and the floor
+    # against a reply that claims an app action no tool made. Scripted windows, fake models,
+    # a fake app bridge and tmp settings; no app, Accessibility, model or socket.
+    "tests/test_screen_handoff.py",
+    "tests/test_screen_reached.py",
+    "tests/test_screen_review_notes.py",
+    "tests/test_screen_claim_floor.py",
     # Instant commands: what is recognised, what is not, and that each still goes through policy.
     "tests/test_instant_commands.py",
     # Screenbench: every scripted window is solvable and its checks can fail.
