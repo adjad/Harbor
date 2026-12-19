@@ -873,6 +873,17 @@ def emails_to_answer_question(prompt: str) -> bool:
     return bool(_OWE_REPLY.search(text))
 
 
+def only_asks_replies_owed(prompt: str) -> bool:
+    """A question about replies owed with no change asked for beside it. "…I still need to
+    reply to?" holds the words of a reply request, so has_write_intent alone reads it as one;
+    "Any emails I need to answer? Tell Dana I'm in" does ask for a send."""
+    if not emails_to_answer_question(prompt):
+        return False
+    from service.router.router import has_write_intent
+    text = " ".join((prompt or "").replace("\u2019", "'").split())
+    return not has_write_intent(_OWE_REPLY.sub(" ", text))
+
+
 EMAILS_TO_ANSWER_HINT = (
     "EMAILS TO ANSWER: call get_my_day_plan(day='today') first and start from its "
     "people-waiting-on-a-reply items: those are the threads the Brief marks as needing a reply. "

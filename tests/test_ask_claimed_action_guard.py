@@ -286,6 +286,34 @@ def test_first_person_phrasing_on_a_read_only_turn_with_no_item_stands(synthetic
     assert len(client.requests) == 1 and answer == reply
 
 
+@pytest.mark.parametrize("reply", [
+    "One email needs a reply: Dana wrote that the budget review was moved to Thursday at 10 AM.",
+    "You have one email waiting. The review has been moved to Thursday, and Dana asked for the deck.",
+])
+def test_a_correct_answer_about_replies_owed_is_never_thrown_away(synthetic, reply):
+    """"…I still need to reply to?" holds the words "reply to" but asks for no change. Read as one,
+    "was moved" in a correct answer looked like an unbacked claim: the nudge replaced the answer
+    (2026-12-19 replay on Gemma 4 E4B: 6 of 10 answers lost)."""
+    _, register = synthetic
+    _reminder_tool(register)
+    register("get_my_day_plan", "assistant_tools", "assistant_read")
+    client, _, answer = run([[call("get_my_day_plan")], reply, "I'm ready when you are."],
+                            prompt="Anything in my email I still need to reply to?", ask_quality=True,
+                            model_led_preload=["get_my_day_plan"])
+    assert answer == reply
+    assert not any(nudged(r) for r in client.requests)
+
+
+def test_a_claim_is_still_caught_when_a_send_is_asked_for_beside_it(synthetic):
+    _, register = synthetic
+    _reminder_tool(register)
+    register("get_my_day_plan", "assistant_tools", "assistant_read")
+    client, *_ = run([[call("get_my_day_plan")], "I've texted Dana that you're in.", "I haven't sent it yet."],
+                     prompt="Any emails I need to answer? Tell Dana I'm in", ask_quality=True,
+                     model_led_preload=["get_my_day_plan"])
+    assert any(nudged(r) for r in client.requests)
+
+
 def test_subjectless_advice_with_no_change_asked_stands(synthetic):
     _, register = synthetic
     _reminder_tool(register)
