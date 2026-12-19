@@ -233,7 +233,22 @@ class AppKeyGuard:
                 with opened(_from_the_app(scope, headers)):
                     await self.app(scope, receive, send)
                 return
+            from service.gateway_link import GATEWAY_APPROVE_PATH, answering
+            if kind == "http" and scope.get("path") == GATEWAY_APPROVE_PATH:
+                with answering(_on_the_gateway_key(headers)):
+                    await self.app(scope, receive, send)
+                return
         await self.app(scope, receive, send)
+
+
+def _on_the_gateway_key(headers: Headers) -> bool:
+    """Whether a request app_key_problem let in came on the phone gateway's key, not the
+    app's. A backend that requires no key still gets the header from the gateway."""
+    from service.credential_pipe import app_key_state
+    from service.gateway_link import GATEWAY_KEY_HEADER
+    if app_key_state()[0] and headers.getlist(APP_KEY_HEADER):
+        return False
+    return bool(headers.getlist(GATEWAY_KEY_HEADER))
 
 
 def _from_the_app(scope, headers: Headers) -> bool:

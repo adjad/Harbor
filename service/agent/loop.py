@@ -22,6 +22,7 @@ from typing import Awaitable, Callable, Sequence
 from service import debug_capture, diagnostics
 from service import hostplatform as _host
 from service.user_text import user_facing_failure as _user_facing_failure
+from service.agent.approver import answer_fields
 from service.agent.result_filter import intent_for
 from service.config import (narration_mode, no_thinking_kwargs, role_to_model,
                             thinking_after_tool_required, thinking_kwargs,
@@ -4404,10 +4405,10 @@ async def run_agent(
             if _note_decision(_name, await approver.confirm(_action)):
                 confirmed_private_web.add(_action_fingerprint(_name, _args))
                 _result = await execute_tool(_tool, _args)
-                audit("confirm_allow", tool=_name, args=_args)
+                audit("confirm_allow", tool=_name, args=_args, **answer_fields(approver, _cid))
             else:
                 _result = "The user denied this action."
-                audit("confirm_deny", tool=_name, args=_args)
+                audit("confirm_deny", tool=_name, args=_args, **answer_fields(approver, _cid))
         else:
             _result = await execute_tool(_tool, _args)
             audit("allow", tool=_name, args=_args)
@@ -6869,8 +6870,10 @@ async def run_agent(
                     # — don't prompt again for the same change.
                     if cid in batch_verdict:
                         approved = batch_verdict[cid]
+                        _answer = answer_fields(approver, _batch_action["id"])
                     else:
                         approved = _note_decision(name, await approver.confirm(action))
+                        _answer = answer_fields(approver, cid)
                     if approved:
                         confirmed_private_web.add(_action_fingerprint(name, args))
                         # Whether the card actually SHOWED the outgoing text
@@ -6893,10 +6896,10 @@ async def run_agent(
                             with human_reviewed_content(_reviewed):
                                 result = await execute_tool(tool, args)
                             tool_executed = True
-                        audit("confirm_allow", tool=name, args=args)
+                        audit("confirm_allow", tool=name, args=args, **_answer)
                     else:
                         result = "The user denied this action."
-                        audit("confirm_deny", tool=name, args=args)
+                        audit("confirm_deny", tool=name, args=args, **_answer)
                         # A denial is not an answered tool — the model has to
                         # work out what to do instead, which is thinking. Policy
                         # outcome, so it never clears (see hard_failed).
