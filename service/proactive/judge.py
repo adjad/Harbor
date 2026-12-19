@@ -442,9 +442,11 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
                 break
     if kind != "reply" and _schedule_duplicate(" ".join([title, result.get("asks_of_me", "")]), sched, due_ts, tz):
         return None                               # already on the calendar or a reminder
-    if nobody and (due_ts is None or due_ts < now - 86400):
+    # Mail that only can't be answered still asks what it asks, dated or not.
+    notice = nobody and not guard.only_reply_blocked(item)
+    if notice and (due_ts is None or due_ts < now - 86400):
         return None                               # an organization's mail needs a live deadline
-    if nobody and item["source"] == "mail" and due_ts < now and _informational(item, title):
+    if notice and item["source"] == "mail" and due_ts < now and _informational(item, title):
         return None                               # an automated notice whose deadline passed: nothing left to do
     return dict(title=title, kind=kind, why=why, due_ts=due_ts, has_clock=has_clock,
                 due_label=guard.due_label(due_ts, now, tz, has_clock=has_clock, fixed=fixed),

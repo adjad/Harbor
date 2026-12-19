@@ -10,6 +10,9 @@ All notable changes to Harbor are documented here.
 - **Harbor's action log and problem reports say where each approval was answered:** the notch, the chat window, Linux or the phone, or that it timed out, and how long the card waited.
 
 ### Fixed
+- **Store ads no longer get a drafted reply.** Harbor doesn't draft a reply to mail with an unsubscribe option or from a store's own mailing address, unless you know the sender or have written in the conversation. The Brief also leaves out mail your mail app filed under Promotions, unless a school or government office sent it, you flagged it, or its subject or opening points to something like a bill, deadline, application, order or appointment. Other mail with an unsubscribe option stays.
+- **"What is up for today?" and "What is planned for this week?" read your calendar, not the web.** This happened when Ask ran on Super Model or a connected model. Questions that name something else, such as a place, TV or the news, still search the web.
+- **Asking which emails you still need to reply to no longer loses the answer.** Harbor could mistake the question for a request to send a reply, then replace a correct answer with "I haven't done that yet".
 - **Lines in emails and texts written to an AI assistant are ignored.** They no longer become to-dos, reminders or calendar events, or shape summaries and reply drafts. A person's own request still becomes a to-do with their name on it, and a message with nothing else in it stays listed with a note to read the original. Harbor can't recognize every such line.
 - **A Calendar event that moves keeps its place in Harbor,** with fresh alerts for the new time, and shows again in the Brief if you had checked it off.
 - **A date from a text or email is no longer added twice** after your Mac changes time zone.

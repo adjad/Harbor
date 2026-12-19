@@ -2168,5 +2168,63 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(prompt=prompt):
                 await self.assert_direct_web_search(prompt)
 
+    async def test_own_day_questions_read_the_calendar_not_the_web(self) -> None:
+        # VERIFIED FAILURE 2026-12-11: "what is up for today" ran web_search
+        # before any model step. A question with no subject but a day is about
+        # the user's own day, whichever predicate or spelling they use.
+        prompts = [f"{lead} {predicate} {day}" for lead, predicate, day in product(
+            ("what is", "what's", "what\u2019s", "Whats"),
+            ("up", "planned", "coming up"),
+            ("today", "for this week", "this weekend", "for next month", "on friday"))]
+        prompts += [
+            "what is up for today", "what is up for this week", "What is planned for this week?",
+            "what is up for next weekend", "what is planned for the weekend",
+            "what is planned for this afternoon", "what is up tonight",
+            "what is planned for next friday", "what is scheduled for next month",
+            "what is up for the rest of the week", "what is up for today and tomorrow",
+            "what is lined up for this week", "what is in store for today",
+            "what is the plan for this week", "what are the plans for this weekend",
+            "is anything happening this weekend", "what is up for today please",
+            "hey Harbor, what is up for this week?", "how does this month look",
+            "what is up for tday", "whats up tday", "what is planned for tommorow", "what is up for tmrow",
+        ]
+        web = {"web_search", "web_fetch", "http_request"}
+        for prompt, prior in product(prompts, (None, "what happened in Zorvia today?")):
+            with self.subTest(prompt=prompt, prior=prior):
+                parsed = _classify_web_request(prompt, last_user=prior)
+                self.assertTrue(parsed.private)
+                self.assertIsNone(parsed.query)
+                decision = await route(prompt, last_user=prior)
+                called = {name for name, _ in decision.direct_calls}
+                offered = called | set(decision.tool_subset or ())
+                self.assertIn("get_upcoming", offered)
+                self.assertFalse(web & offered)
+                self.assertTrue(web <= decision.forbidden_tools)
+
+    async def test_a_named_subject_keeps_a_day_question_on_the_web(self) -> None:
+        for prompt in (
+            "what is going on in ukraine",
+            "what is on tv this week",
+            "what is happening in Santa Cruz this week",
+            "what's happening this week in Santa Cruz",
+            "what is up with the stock market this week",
+            "what is up for auction this week",
+            "what is up for debate in congress this week",
+            "what is planned for this week in congress",
+            "what is planned for the olympics this week",
+            "what is up for today in tech news",
+            "what is the plan for the Mars mission this month",
+            "what is the news today",
+            "what's happening in the news this week",
+            "what events are planned in Oakland this weekend",
+            "how does this month look for Zorvia",
+        ):
+            with self.subTest(prompt=prompt):
+                await self.assert_direct_web_search(prompt)
+
+    async def test_an_explicit_web_request_about_a_day_still_searches(self) -> None:
+        decision = await route("search the web for what is planned for this week")
+        self.assertEqual([name for name, _ in decision.direct_calls], ["web_search"])
+
 if __name__ == "__main__":
     unittest.main()

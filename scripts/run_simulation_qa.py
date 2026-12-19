@@ -658,6 +658,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_proactive_announcements.py",
     "tests/test_proactive_auto_add.py",
     "tests/test_proactive_planted.py",
+    "tests/test_marketing_mail.py",
     "tests/test_autoadd_mail_timing.py",
     # Let Harbor act for me: the gate, the shared record and card. Fake config and store; no model, network or native write.
     "tests/test_acting.py",

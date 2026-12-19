@@ -36,6 +36,7 @@ from service.router.web_request import (
     _acknowledgement as _web_acknowledgement,
     _pending_offer as _web_pending_offer,
     classify as _classify_web_request,
+    own_agenda_question as _own_agenda_question,
 )
 
 # Tool/action detection — sets needs_tools, the ONLY thing that triggers the
@@ -4737,7 +4738,8 @@ def _domain_subset(t: str, pre_claims: list[_Claim] | None = None) -> RouteDecis
         subset += ["search_notes"]; domains.append("notes")
     if (("calendar" not in _suppressed)
             and (_CALENDAR_READ_RE.search(t) or _CALENDAR_NOUN_RE.search(t)
-                 or SCHEDULE_RE.search(t) or _CALENDAR_WRITE_RE.search(t))):
+                 or SCHEDULE_RE.search(t) or _CALENDAR_WRITE_RE.search(t)
+                 or _own_agenda_question(t))):
         # find_free_time rides along with every calendar read. "When am I free
         # this week" is a calendar LOOKUP by every rule here, so it never
         # reached the semantic fallback, and a subset of exactly ["get_upcoming"]

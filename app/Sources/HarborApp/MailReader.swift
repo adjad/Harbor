@@ -1331,7 +1331,7 @@ final class MailReader {
                         self.post(headers: headers, available: true, reason: "",
                                   readSource: live ? "mail_fetch" : "local_index", history: history,
                                   historyGeneration: generation,
-                                  folders: self.dbReader.readFolderHeaders(),
+                                  folders: self.dbReader.readFolderHeadersAndMarks(),
                                   junk: self.dbReader.readJunkHeaders())
                         // The index holds only what Mail fetched before it closed: open it
                         // hidden for a live read once none is fresh (MailRecache).
@@ -1424,7 +1424,7 @@ final class MailReader {
                 var folders: String?
                 var junk: String?
                 if case .accounts(let accounts) = enumeration {
-                    folders = self.dbReader.readFolderHeaders(accounts: Set(accounts.keys))
+                    folders = self.dbReader.readFolderHeadersAndMarks(accounts: Set(accounts.keys))
                     junk = self.dbReader.readJunkHeaders(accounts: Set(accounts.keys))
                 }
                 // Ran fine — permission is OK even if the inbox scan was empty.

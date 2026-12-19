@@ -3413,7 +3413,11 @@ async def run_agent(
     if ask_quality:
         from service.router.model_led import answers_offer as _answers_offer
         from service.router.router import has_write_intent as _has_write_intent
-        _ask_wanted_change = bool(_has_write_intent(memory_query)
+        from service.model_only import only_asks_replies_owed as _only_asks_replies_owed
+        # "Anything in my email I still need to reply to?" asks for no change: read as one, a
+        # correct answer ("the review was moved to Thursday") looked like an unbacked claim.
+        _ask_wanted_change = bool((_has_write_intent(memory_query)
+                                   and not _only_asks_replies_owed(memory_query))
                                   or _answers_offer(guard_prompt, guard_last_assistant))
         if not _ask_wanted_change:
             # The answer to the assistant's own question about a change the
