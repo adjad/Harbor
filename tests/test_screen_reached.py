@@ -1,0 +1,94 @@
+"""What a use_app result says reached the app: a step handed to the app that did not come
+back ok may have reached it, so the result never says nothing changed and is never a
+not-done receipt (which would unlock a retry). Values are invented."""
+from service.screen import tools
+from service.screen.contract import Action, Outcome, Step
+from service.tools import registry
+from tests.test_screen_loop import B, F, mail_world, notes_world, run
+
+MAY = "One step may have reached the app; check it before asking again."
+
+
+def form_world(effect):
+    return {"app": "TextEdit", "bundle_id": "com.apple.TextEdit", "window": "Untitled",
+            "nodes": [F(2, "Title"), B(3, "Save")], "effects": {"set": effect}}
+
+
+def not_done(result) -> bool:
+    return type(result) is registry._NotDoneResult
+
+
+def says_maybe(text: str) -> bool:
+    return MAY in text and "Nothing was changed" not in text and "No step went through" not in text
+
+
+def test_a_set_the_field_cut_may_have_replaced_the_text():
+    # (a) The whole text was typed into a field that cut it: the app answers failed.
+    outcome, driver, *_ = run("type Packing list in the Title field",
+                              form_world({"error": "failed", "detail": "The app didn't take the text."}))
+    assert outcome.status == "failed" and len(driver.acts) == 1
+    assert outcome.steps[-1].sent is True
+    text = tools.result_text(outcome)
+    assert says_maybe(text) and not not_done(text)
+
+
+def test_b_a_press_that_timed_out_may_have_happened():
+    # (b) Send was pressed after a yes and the backend's wait ran out.
+    world = mail_world()
+    world["effects"]["press 1"] = {"error": "timeout"}
+    outcome, driver, *_ = run("click Send", world, answers=[True])
+    assert outcome.status == "failed" and outcome.steps[-1].error == "timeout"
+    text = tools.result_text(outcome)
+    assert says_maybe(text) and not not_done(text)
+
+
+def test_c_typing_the_person_took_over_may_have_typed_a_piece():
+    # (c) A key was touched after the first typed piece: set answers user_active.
+    outcome, *_ = run("type Packing list in the Title field", form_world({"error": "user_active"}))
+    assert outcome.status == "stopped" and outcome.steps[-1].outcome == "skipped"
+    text = tools.result_text(outcome)
+    assert text == f"(Stopped in TextEdit: I stopped because you took over. {MAY})"
+    assert not not_done(text)
+
+
+def test_d_secure_input_partway_may_have_typed_a_piece():
+    # (d) Secure input came on partway through typing: the app answers blocked.
+    outcome, *_ = run("type Packing list in the Title field", form_world({"error": "blocked"}))
+    assert outcome.status == "failed" and outcome.steps[-1].outcome == "denied"
+    text = tools.result_text(outcome)
+    assert says_maybe(text) and not not_done(text)
+
+
+def test_the_model_path_says_the_same():
+    world = notes_world()
+    world["effects"]["press 3"] = {"error": "timeout"}
+    outcome, *_ = run("tidy", world, ["press 3", 'fail "It did not work"'])
+    assert outcome.status == "failed"
+    text = tools.result_text(outcome)
+    assert says_maybe(text) and not not_done(text)
+
+
+def test_nothing_was_changed_only_when_nothing_was_sent():
+    # Declined at the card: nothing sent.
+    outcome, driver, *_ = run("click Send", mail_world(), answers=[False])
+    assert driver.acts == [] and outcome.steps[-1].sent is False
+    text = tools.result_text(outcome)
+    assert text.endswith("Nothing was changed.)") and not_done(text)
+    # An element number that was not in the reading: refused by Harbor before sending.
+    outcome, driver, *_ = run("tidy", notes_world(), ["press 99", 'fail "It is not there"'])
+    assert driver.acts == [] and outcome.steps[-1].sent is False
+    text = tools.result_text(outcome)
+    assert "Nothing was changed." in text and MAY not in text and not_done(text)
+
+
+def test_a_step_not_known_to_be_unsent_counts_as_sent():
+    step = Step(Action("press", id=4), "press 4", "Pressing Forward", "failed")
+    text = tools.result_text(Outcome(status="failed", summary="It did not work", app_name="Mail", steps=[step]))
+    assert says_maybe(text) and not not_done(text)
+
+
+def test_two_steps_that_may_have_reached_the_app_are_counted():
+    steps = [Step(Action("press", id=4), "press 4", "Pressing Forward", "failed", sent=True),
+             Step(Action("set", id=2, text="x"), 'set 2 "x"', "Typing in To", "skipped", sent=True)]
+    text = tools.result_text(Outcome(status="stopped", summary="Stopped", app_name="Mail", steps=steps))
+    assert "2 steps may have reached the app; check it before asking again." in text

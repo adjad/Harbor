@@ -889,9 +889,9 @@ def test_a_named_app_reads_the_app_folders_only_for_that_shape():
     ("(Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed.)", "failed",
      "Stopped: you said no to pressing an unnamed button in TextEdit. Nothing was changed."),
     ("(Could not finish in TextEdit: typing in Title didn't work: the app could not find it. "
-     "No step went through.)", "failed",
+     "One step may have reached the app; check it before asking again.)", "failed",
      "Could not finish in TextEdit: typing in Title didn't work: the app could not find it. "
-     "No step went through."),
+     "One step may have reached the app; check it before asking again."),
 ])
 def test_app_control_replies_say_one_thing_once(result, status, expected):
     said = reply_of("click Bold", result, status)

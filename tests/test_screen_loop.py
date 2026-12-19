@@ -1081,7 +1081,7 @@ def test_a_failed_direct_step_says_which_failure_and_keeps_its_code():
     assert outcome.steps[-1].error == "not_found"
     text = tools.result_text(outcome)
     assert text == "(Could not finish in Notes: pressing New Note didn't work: the app could not find it. " \
-                   "No step went through.)"
+                   "One step may have reached the app; check it before asking again.)"
     assert "step(s)" not in text
 
 

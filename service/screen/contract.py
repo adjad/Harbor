@@ -355,6 +355,11 @@ class Step:
     # answered with, or "not_on_screen" when Harbor itself refused an element number
     # that was not in the reading. "" for a step that did not fail.
     error: str = ""
+    # Whether it was handed to the app: True once Harbor sent it (whatever came back),
+    # False when Harbor refused or held it before sending (a card said no, the never
+    # list, an element not on screen, a step not reached). None when not known, read
+    # as sent: only a step known not to have been sent lets a result say nothing changed.
+    sent: bool | None = None
 
 
 TaskStatus = Literal[

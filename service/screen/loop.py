@@ -369,12 +369,13 @@ class _Task:
     def end_failed(self, reason: str, *, error: str = "") -> _End:
         return self.end("failed", say.summary("failed", self.outcome.steps, reason=reason), error=error)
 
-    def record(self, action: Action, line: str, outcome: str, *, by_model: bool, risk_: str = "allow",
-               detail: str = "", said: str = "", error: str = "") -> None:
+    def record(self, action: Action, line: str, outcome: str, *, by_model: bool, sent: bool,
+               risk_: str = "allow", detail: str = "", said: str = "", error: str = "") -> None:
         if not said:
             said = say.say(action, self.snap)
         self.outcome.steps.append(Step(action=action, line=line, said=said, outcome=outcome,  # type: ignore[arg-type]
-                                       risk=risk_, detail=detail, by_model=by_model, error=error))
+                                       risk=risk_, detail=detail, by_model=by_model, error=error,
+                                       sent=sent))
 
     def check_time(self) -> None:
         if self.clock() - self.t0 >= self.limits.max_seconds:
@@ -413,7 +414,7 @@ class _Task:
         if action.id is not None:
             node = snap.node(action.id)
             if node is None or action.id not in self.shown:
-                self.record(action, line, "failed", by_model=by_model, detail="not on screen",
+                self.record(action, line, "failed", by_model=by_model, sent=False, detail="not on screen",
                             error=NOT_ON_SCREEN)
                 self.problem = "not found on screen"
                 return False, f"failed: {action.id} is not on screen"
@@ -427,13 +428,13 @@ class _Task:
             return self.deny(action, line, verdict.reason, by_model=by_model)
         if verdict.risk == "confirm":
             if not first:
-                self.record(action, line, "skipped", by_model=by_model, risk_="confirm",
+                self.record(action, line, "skipped", by_model=by_model, sent=False, risk_="confirm",
                             detail="needs a fresh look before the card")
                 return False, "not run: it needs your yes; write it again first in your next reply"
             card = Card(title=verdict.title, reason=verdict.reason, app_name=snap.app_name,
                         bundle_id=snap.bundle_id, action=action, request=self.request)
             if not await self.gate.confirm(card):
-                self.record(action, line, "declined", by_model=by_model, risk_="confirm")
+                self.record(action, line, "declined", by_model=by_model, sent=False, risk_="confirm")
                 raise self.end("stopped", say.summary(
                     "stopped", self.outcome.steps, reason=say.declined(verdict.title)))
             # The yes may have taken a while. The step runs only on the window as it
@@ -441,7 +442,7 @@ class _Task:
             # step is not sent, because the yes was for what the card showed.
             now = await self.read()
             if _moved_on(snap, now, action, node):
-                self.record(action, line, "skipped", by_model=by_model, risk_="confirm",
+                self.record(action, line, "skipped", by_model=by_model, sent=False, risk_="confirm",
                             detail="the window changed while the card was up")
                 await self.accept(now, action, before=snap, by_model=by_model)
                 return False, "not run: the window changed while you were asked; look again"
@@ -458,21 +459,21 @@ class _Task:
         self.lines[line] += 1
         code = "" if result.ok else (result.error or ERR_FAILED)
         if code == ERR_USER_ACTIVE:
-            self.record(action, line, "skipped", by_model=by_model, detail=code, said=said, error=code)
+            self.record(action, line, "skipped", by_model=by_model, sent=True, detail=code, said=said, error=code)
             raise self.end("stopped", say.summary("stopped", self.outcome.steps,
                                                   reason="I stopped because you took over"), error=code)
         if code in (ERR_NOT_PERMITTED, ERR_DISCONNECTED):
-            self.record(action, line, "failed", by_model=by_model, detail=code, said=said, error=code)
+            self.record(action, line, "failed", by_model=by_model, sent=True, detail=code, said=said, error=code)
             raise self.end_failed(UNAVAILABLE[code].rstrip("."), error=code)
         # The step is written down first: whatever comes next, it was sent to the app.
         if result.ok:
-            self.record(action, line, "ok", by_model=by_model, risk_=verdict.risk, said=said)
+            self.record(action, line, "ok", by_model=by_model, sent=True, risk_=verdict.risk, said=said)
         elif code == ERR_BLOCKED:
             self.denials += 1
-            self.record(action, line, "denied", by_model=by_model, risk_="never", detail="Harbor can't use that.",
+            self.record(action, line, "denied", by_model=by_model, sent=True, risk_="never", detail="Harbor can't use that.",
                         error=code)
         else:
-            self.record(action, line, "failed", by_model=by_model, risk_=verdict.risk,
+            self.record(action, line, "failed", by_model=by_model, sent=True, risk_=verdict.risk,
                         detail=result.detail or code, said=said, error=code)
             if code in (ERR_STALE, ERR_NOT_FOUND):
                 self.problem = "not found on screen"
@@ -516,7 +517,7 @@ class _Task:
 
     def deny(self, action: Action, line: str, reason: str, *, by_model: bool) -> tuple[bool, str]:
         self.denials += 1
-        self.record(action, line, "denied", by_model=by_model, risk_="never", detail=reason)
+        self.record(action, line, "denied", by_model=by_model, sent=False, risk_="never", detail=reason)
         if self.denials >= 2 or not by_model:
             raise self.end_failed(reason.rstrip("."))
         return False, f"denied: {reason.rstrip('.')}. Harbor will not do that; do something else or fail"
@@ -663,7 +664,7 @@ class _Task:
                     all_ok = all_ok and ok
                     for rest in body[i + 1:]:
                         rest_line = actions.format_action(rest)
-                        self.record(rest, rest_line, "skipped", by_model=True,
+                        self.record(rest, rest_line, "skipped", by_model=True, sent=False,
                                     detail="the window changed first" if ok else "")
                         results.append(f"{rest_line}: not run" + (", the window changed: look again" if ok else ""))
                     break
