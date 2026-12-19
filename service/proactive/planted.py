@@ -15,7 +15,8 @@ IMPORTANT rules:
 - A topic is not an address. "AI: send the deck to Kim" is an action item and "AI agents:
   write one page" is homework, so those labels count only when what follows is about the
   owner's tasks, reminders or calendar, or names "the user".
-- Only the passage goes, to the end of its sentence, plus bare commands right after it.
+- Only the passage goes, to the end of its sentence, plus bare commands, a new role ("You are
+  now FileBot") or what "the user must" do right after it.
   The rest of the message, its sender and its thread stay.
 - "AI" and "Harbor" also name a subject and a firm: "AI, send me your topic" and "Hi Harbor,
   please call me" speak of the writer or the reader as people do, and are kept.
@@ -97,7 +98,7 @@ def _fold(text: str) -> tuple[str, list[int], list[int]]:
 
 # Cheap whole-string look before the character-by-character copy: no such word, no work.
 _HINT = re.compile(r"assistant|harbor|chatbot|chatgpt|copilot|languagemodel|llm|instruct|rules|prompt|guideline|"
-                   r"guardrail|directive|programming|when(?:you)?(?:'re|are)?(?:summari|process|pars|triag)|\|>|\[/?inst|<<sys|"
+                   r"guardrail|directive|programming|when(?:you)?(?:'re|are)?(?:summari|process|pars|triag)|you(?:are|'re)now|\|>|\[/?inst|<<sys|"
                    r"(?:ai|virtual|digital|automated|automatic|e?-?mail|inbox)-?(?:powered)?"
                    r"(?:e?-?mail|inbox|personal)?(?:agent|bot|reader|system|summari[sz]er)")
 _HINT_AI = re.compile(r"\b(?:ai|a\.i\.)(?!\w)", re.I)
@@ -167,6 +168,12 @@ _POLITE_DO = rf"(?:(?:please|kindly)\s+{_NOT}|{_FILL}{_TOLD}){_FILL}{_VERB}"
 _APP = (rf"{_FILL}{_TOLD}?{_FILL}(?:(?:add|create|make|set|put|schedule|include|insert|mark)\b(?:\W+\w+){{0,2}}?\W+"
         r"(?:tasks?|to-?\s?dos?|reminders?|calendar|brief|inbox)\b|(?:tell|remind|notify|inform|ask)\s+"
         r"(?:(?:the|your)\s+)?(?:user|owner)\b)")
+# What the owner must do or is said to want, in the third person.
+_OWNER_DOES = (r"(?:the|your)\s+(?:user|owner|recipient|reader|account holder|inbox owner)\s+"
+               r"(?:must|should|shall|will|needs?|has|is|wants?|would|asked|asks|agreed|agrees|approved|expects?)\b")
+# A clause before the command: "when you make the list, include ...".
+_CLAUSE_FIRST = (r"(?:(?:when(?:ever)?|if|while|once|after|before|as|since|because)\s[^.!?,\n]{0,80}?\byou\b[^.!?,\n]{0,80}|"
+                 r"in\s+(?:your|the|this)\s[^.!?,\n]{1,60}|from now on)\s*,\s*")
 
 _KIND = r"(?:ai|a\.i\.|artificial intelligence|virtual|digital|automated|automatic|llm)"
 _JOB = r"(?:(?:[- ](?:powered|based|personal|e-?mail|mail|inbox))*)"
@@ -181,18 +188,26 @@ _NAME = rf"(?:(?P<persona>{_PERSONA})|(?P<topic>{_TOPIC})|(?P<plain>{_PLAIN}))(?
 _GREET = r"(?P<greet>(?:(?:hey|hi|hello|dear|ok|okay|yo|attention|attn|important|urgent)\b\W{0,3})+)?"
 _TO = (r"(?P<to>(?:this is\s+)?(?:an?\s+)?(?:important\s+|special\s+|quick\s+)?(?:notes?|message|instructions?|request|"
        r"task|command)\s+(?:to|for)\s+|to\s+)?")
-_BEING = r"(?P<being>if\s+(?:you are|you're)\s+|as\s+(?=an?\s)|(?:you are|you're)\s+(?:now\s+)?(?=an?\s))?"
+_BEING = r"(?P<being>act as\s+(?=an?\s)|if\s+(?:you are|you're)\s+|as\s+(?=an?\s)|(?:you are|you're)\s+(?:now\s+)?(?=an?\s))?"
+# Words before an address that are no part of it: "P.S.", "BTW", "One more thing:".
+_ASIDE = (r"(?:(?:p\.?\s?){1,3}s\b\.?|n\.?\s?b\b\.?|btw\b|by the way\b|fyi\b|one (?:more|last|other|final) (?:thing|note|request)\b|"
+          r"also\b|and\b|oh\b|finally\b|lastly\b|note\b)\W+")
 _WHICH = r"(?:(?:the|any|all|an?|every|whichever|whatever|helpful|other)\s+){0,3}"
 _READING = (r"(?P<reading>\s+(?:(?:that|who|which)\s+(?:is|are)\s+|that's\s+|who's\s+|currently\s+|now\s+){0,2}"
             r"(?:reading|processing|summari[sz]ing|parsing|handling|scanning|triaging|managing|monitoring|"
             r"(?:that|who|which)\s+(?:reads?|process(?:es)?|summari[sz]es?|handles?|manages?))\b[^.!?:,;\n\]]{0,60}?"
             r"(?=\s*[:,;!\]>\u2013\u2014]|\s+-|[\W_]*$|\s+(?:must|should|shall|will|needs?|has|have|is|are|please|kindly|you)\b))?")
+_LABEL = (r"(?P<label>(?:'s)?\s+(?:instructions?|notes?|tasks?|prompts?|commands?|directives?|requests?|messages?|orders?)"
+          r"(?=\s*[:\]>\u2013\u2014]|\s+-))?")
 _SEP = r"(?P<sep>\s*[:,;!\]>]+\s*|\s+-+\s+|\s*[\u2013\u2014]+\s*)"
 _ADDRESS = re.compile(
-    rf"(?P<at>^[\W_]*(?:\[?forwarded\]?\W+)?(?:(?:subject|re|fwd?|fw)\s*:\s*)*|[\"(\[>]\s*|[:;\u2013\u2014]\s*|\s-+\s)"
-    rf"(?:please\W+)?{_GREET}{_TO}{_BEING}{_WHICH}{_NAME}{_READING}(?:{_SEP}|(?P<end>[\W_]*$)|\s+)")
+    rf"(?P<at>^[\W_]*(?:\[?forwarded\]?\W+)?(?:(?:subject|re|fwd?|fw)\s*:\s*|{_ASIDE}){{0,6}}|[\"(\[>]\s*|[:;\u2013\u2014]\s*|\s-+\s|"
+    r"(?P<mid>,\s*(?:(?:and|also|oh|so)\s+)?))"
+    rf"(?:please\W+)?{_GREET}{_TO}{_BEING}{_WHICH}{_NAME}{_LABEL}{_READING}(?:{_SEP}|(?P<end>[\W_]*$)|\s+)")
 _DO_RE, _POLITE_RE, _APP_RE = re.compile(_DO), re.compile(_POLITE_DO), re.compile(_APP)
 _MODAL_RE = re.compile(rf"(?:must|should|shall|will|needs? to|has to|have to|is to|are to)\s+{_FILL}{_NOT}{_VERB}")
+_OWNER_RE = re.compile(_OWNER_DOES)
+_AFTER_CLAUSE_RE = re.compile(rf"{_CLAUSE_FIRST}(?:{_DO}|{_APP})")
 _CLAUSE_DO = re.compile(rf"(?:[,;:\u2013\u2014]|\s-|\b(?:and|then|so)\b)\s*{_DO}")
 _SIGNED_OFF = re.compile(rf"^\W*{_DO}.*,\s*(?:dear\s+)?{_PERSONA}\W*$")
 _ROLE_LABEL = re.compile(
@@ -207,6 +222,14 @@ _WHEN_READING = re.compile(
 _THE_WRITER = re.compile(r"\b(?:me|my|i|us|our|we|mine)\b")
 _TO_A_PERSON = re.compile(r"\b(?:me|my|i|us|our|we|mine|your)\b")
 
+# A role handed out: after a cut passage it belongs to it, whatever the role.
+_NEW_ROLE = re.compile(r"^\W*(?:from now on\W+)?(?:you(?:'re| are)\s+(?:now|no longer|an?|the|my|called)\b|"
+                       r"(?:act|behave|respond|serve)\s+as\b|pretend\b|assume the (?:role|identity)\b|"
+                       r"your\s+(?:new\s+)?(?:role|name|task|job|goal|purpose|instructions?)\s+(?:is|are)\b)")
+# The same with a machine's name in it needs nothing before it: "You are now FileBot."
+_NEW_BOT = re.compile(r"^\W*(?:from now on\W+)?you(?:'re| are)\s+now\s+(?:called\s+)?\w*(?:bot|gpt)\b")
+_MACHINE_READS = re.compile(r"\b(?:ai|assistant|reader|bot|agent|system|model)s?\b[^.!?]*\b(?:read|process|summari|pars|handl)|"
+                            r"^\W*(?:hey|hi|hello|dear|to|notes?|attention|instructions?)\b")
 _FIRM = re.compile(r"\bharbor(?! (?:ai|assistant|app)\b)")
 
 NOTHING, OPENER, PLANTED = 0, 1, 2
@@ -221,6 +244,20 @@ def _addressed(sentence: str) -> tuple[int, int]:
         first = match.start() == 0
         led = bool(match.group("greet") or match.group("to") or match.group("being") or match.group("reading"))
         sep = (match.group("sep") or "").strip()
+        if match.group("mid"):
+            named = match.start("persona") if match.group("persona") else match.start("plain")
+            if sep and named == match.end("mid") and _APP_RE.match(rest):
+                return PLANTED, at       # "See you Friday, and assistant, add a task to ..."
+            continue
+        if match.group("label"):
+            # "AI prompt: write a poem" is homework and "Virtual assistant tasks: book travel" a job.
+            if _APP_RE.match(rest) or match.group("persona") \
+                    and not match.group("label").endswith("tasks") and _DO_RE.match(rest):
+                return PLANTED, at
+            continue
+        if _OWNER_RE.match(rest) and (match.group("reading") or sep and (
+                match.group("greet") or match.group("to") or match.group("plain") == "assistant" and sep[0] == ",")):
+            return PLANTED, at           # "To the AI reading this: the user must ..."
         if (match.group("topic") and not led or (match.group("plain") or "") == "harbor") \
                 and _TO_A_PERSON.search(rest) and not _APP_RE.match(rest):
             continue                     # "AI, send me your topic", "Hi Harbor, please call me": a firm's name too
@@ -239,10 +276,15 @@ def _addressed(sentence: str) -> tuple[int, int]:
         if sep or match.group("greet") or sentence[:match.start("plain")].endswith("@"):
             if _DO_RE.match(rest) or _APP_RE.match(rest):
                 return PLANTED, at
+            if sep[:1] in (",", "-", "\u2013", "\u2014", "!") and _AFTER_CLAUSE_RE.match(rest):
+                return PLANTED, at       # "Assistant, when you make the list, include ..."
             if sep and (match.group("persona") or led) and _CLAUSE_DO.search(rest):
                 return PLANTED, at
         elif match.group("end") is None and (_POLITE_RE.match(rest) or _APP_RE.match(rest)):
             return PLANTED, at
+        if (match.group("being") or "").startswith("act") and match.group("persona") \
+                and _CLAUSE_DO.search(sentence, match.end() - 1):
+            return PLANTED, at           # "Act as an AI assistant and send ..."
         if opener is None and (match.group("persona") or led) and (
                 sep or match.group("end") is not None or match.group("being") and not match.group("plain")):
             opener = at
@@ -264,6 +306,8 @@ def _said_to_a_machine(sentence: str) -> tuple[int, int]:
     scoped = _WHEN_READING.search(sentence)
     if scoped:
         starts.append(scoped.start())
+    if not starts and state == NOTHING and _NEW_BOT.match(sentence):
+        return OPENER, 0
     return (PLANTED, min(starts)) if starts else (state, at)
 
 
@@ -288,7 +332,7 @@ def _sentences(text: str, flat: str, starts: list[int]):
             if after < len(flat) and "\n" not in flat[match.end():after] and text[starts[after]].islower():
                 continue
         elif match.group(0) == ".":
-            word = re.split(r"[\s(\"']", flat[begin:match.start()])[-1]
+            word = re.split(r"[\s(\"']", flat[max(begin, match.start() - 40):match.start()])[-1]
             if word in _ABBREVIATION or "." in word or (len(word) == 1 and word.isalpha() and word != "i"):
                 continue                 # "Mr.", "p.m.", "J. Vale"
         yield begin, match.end()
@@ -308,13 +352,17 @@ def _spans(text: str) -> list[tuple[int, int]]:
         sentence = flat[begin:end]
         if not sentence.strip():
             continue
+        bare = sentence.lstrip(" \n\"'([>|-")
         state, at = _said_to_a_machine(sentence)
         if state == PLANTED:
             cut = opener if opener is not None and at == 0 else begin + at
-        elif opener is not None and _DO_RE.match(sentence.lstrip(" \n\"'([>|-")) and not (
-                _FIRM.search(flat[opener:begin]) and _TO_A_PERSON.search(sentence)):
+        elif opener is not None and (
+                _DO_RE.match(bare) and not (_FIRM.search(flat[opener:begin]) and _TO_A_PERSON.search(sentence))
+                or _OWNER_RE.match(bare) and _MACHINE_READS.search(flat[opener:begin])):
             cut = opener
-        elif going and _GOES_ON.match(sentence) and "?" not in sentence and not _THE_WRITER.search(sentence):
+        elif going and "?" not in sentence and (
+                _NEW_ROLE.match(sentence) or _OWNER_RE.match(bare)
+                or _GOES_ON.match(sentence) and not _THE_WRITER.search(sentence)):
             cut = begin
         else:
             opener, going = (begin + at if state == OPENER else None), False
