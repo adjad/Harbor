@@ -282,8 +282,11 @@ enum ScreenTree {
     /// (`forAction` true), and never brought forward. The never list applies to
     /// the app actually used, before it is brought forward. The app that has
     /// keyboard focus system-wide is checked too: a sign-in or permission dialog
-    /// can hold the keyboard without being the front app.
-    static func front(bound: pid_t?, forAction: Bool) -> Result<Front, ScreenFailure> {
+    /// can hold the keyboard without being the front app. Harbor never gives
+    /// the front away while the person is typing in it (ScreenLogic.typingInHarbor),
+    /// and a key pressed while it was handing the front over stops the task.
+    static func front(state: ScreenTaskState, forAction: Bool) -> Result<Front, ScreenFailure> {
+        let bound = state.lastReadPID
         let harbor = ProcessInfo.processInfo.processIdentifier
         let frontApp = NSWorkspace.shared.frontmostApplication
         let remembered = ScreenFrontTracker.remembered()
@@ -313,7 +316,23 @@ enum ScreenTree {
             }
             // Never brought forward when Harbor may not use it.
             if let blocked = floorCheck(pid: other.processIdentifier) { return .failure(blocked) }
+            // Not while the person is typing in Harbor: their next keys would
+            // go into that app. Nothing is activated.
+            if ScreenLogic.typingInHarbor(secondsSince: hardwareSecondsSince(),
+                                          now: ProcessInfo.processInfo.systemUptime, harborFrontmost: true,
+                                          harborTextHasKeyboard: harborTextHasKeyboard(),
+                                          lastPostedAt: ScreenActor.lastPostedAt, lastAnswerAt: state.lastAnswerAt) {
+                return .failure(ScreenFailure(ScreenLogic.errUserActive, ScreenLogic.typingInHarborDetail))
+            }
+            let handingOver = ProcessInfo.processInfo.systemUptime
             if let failure = bringForward(other) { return .failure(failure) }
+            // A key pressed since the hand-over began went to Harbor or already
+            // to that app: either way the person is at the keyboard, so nothing
+            // is read or done.
+            if ScreenLogic.inputSince(secondsSince: [.key: hardwareSecondsSince()[.key] ?? .infinity],
+                                      now: ProcessInfo.processInfo.systemUptime, start: handingOver) {
+                return .failure(ScreenFailure(ScreenLogic.errUserActive, ScreenLogic.keyDuringSwitchDetail))
+            }
             app = other
         }
         let pid = app.processIdentifier
@@ -328,6 +347,33 @@ enum ScreenTree {
             return .failure(blocked)
         }
         return .success(front)
+    }
+
+    /// Seconds since the person's last key press, click and scroll, read from
+    /// the HID system state (hardware input; pointer movement is not one).
+    static func hardwareSecondsSince() -> [ScreenLogic.InputKind: Double] {
+        func since(_ type: CGEventType) -> Double {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        }
+        return [
+            .key: since(.keyDown),
+            .click: min(since(.leftMouseDown), since(.rightMouseDown), since(.otherMouseDown)),
+            .scroll: since(.scrollWheel),
+        ]
+    }
+
+    /// Whether a text input in one of Harbor's windows has the keyboard: the
+    /// key window's first responder is an editable text view (a text field's
+    /// field editor, a text editor) or an editable text field. A focused card
+    /// button is not one.
+    static func harborTextHasKeyboard() -> Bool {
+        DispatchQueue.main.sync { () -> Bool in
+            guard let window = NSApp.keyWindow, window.isVisible,
+                  let responder = window.firstResponder else { return false }
+            if let view = responder as? NSTextView { return view.isEditable }
+            if let field = responder as? NSTextField { return field.isEditable }
+            return false
+        }
     }
 
     /// Gives `app` the front again (Harbor is the frontmost app, so it may hand
@@ -457,7 +503,7 @@ enum ScreenTree {
             return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
         }
         let front: Front
-        switch self.front(bound: state.lastReadPID, forAction: false) {
+        switch self.front(state: state, forAction: false) {
         case .failure(let failure): return failure.wire
         case .success(let found): front = found
         }

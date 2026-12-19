@@ -411,6 +411,30 @@ struct ScreenControlChecks {
         check(L.harborReceived(lastHarborEventAt: 97, inputAt: 97.02) && !L.harborReceived(lastHarborEventAt: 96, inputAt: 97)
               && !L.harborReceived(lastHarborEventAt: nil, inputAt: 97), "Harbor's own windows got it")
 
+        // Harbor in front never gives the front away while the person types in it.
+        // A task answered at 95; now is 100.
+        func typing(_ ages: [L.InputKind: Double], front: Bool = true, text: Bool = true,
+                    posted: Double? = nil, answered: Double? = 95) -> Bool {
+            L.typingInHarbor(secondsSince: ages, now: 100, harborFrontmost: front, harborTextHasKeyboard: text,
+                             lastPostedAt: posted, lastAnswerAt: answered)
+        }
+        check(typing(ages(.key, 0.2)), "typing in Harbor's text input after the last answer refuses")
+        check(typing(ages(.key, 4)), "even a key 4 s ago, after the last answer")
+        check(!typing(ages(.click, 0.5)), "a card click, no key since the answer, goes ahead")
+        check(!typing([.key: 2, .click: 0.5, .scroll: 50]), "typed, then clicked a card: goes ahead")
+        check(!typing([.key: 1, .click: 1, .scroll: 50]), "a click at the moment of the key counts as the click")
+        check(typing([.key: 0.5, .click: 2, .scroll: 50]), "clicked a card, then typed again: refuses")
+        check(typing([.key: 0.5, .click: 50, .scroll: 0.1]), "a scroll after the key doesn't make it a card click")
+        check(!typing(quiet), "no recent input goes ahead")
+        check(!typing(ages(.key, 6)), "a key before the last answer goes ahead")
+        check(!typing(ages(.key, 0.2), front: false), "Harbor not frontmost: unchanged, never refuses")
+        check(!typing(ages(.key, 0.2), text: false), "a key on a focused card button, not in a text input, goes ahead")
+        check(!typing(ages(.key, 0.2), answered: nil), "the task's first event: the Return that sent the request")
+        check(!typing(ages(.key, 0.1), posted: 99.8, answered: 95), "a key within the grace of Harbor's own event")
+        check(typing(ages(.key, 0.1), posted: 99.5, answered: 95), "a key after that grace is the person's")
+        check(!typing(ages(.key, .infinity)) && !typing(ages(.key, -1)), "never seen or unreadable key time")
+        check(L.typingInHarborDetail == "You're typing in Harbor", "the sentence the person reads")
+
         // Every action is bound to the app the last snapshot was read from.
         check(L.frontBindingProblem(snapshotPID: nil, frontPID: 10, keyboardPID: nil) != nil, "no snapshot is stale")
         check(L.frontBindingProblem(snapshotPID: 10, frontPID: 10, keyboardPID: nil) == nil
