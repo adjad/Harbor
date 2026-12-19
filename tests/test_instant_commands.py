@@ -911,8 +911,15 @@ DEICTIC_TASKS = [
     # the person says where
     "start a new note called Packing in this app", "create a new folder in this app",
     "add a new row in this window",
-    # player controls mac_media does not have
+    # player controls mac_media does not have (an unnamed one is bound to the players: tools.run)
     "turn on shuffle in Music", "turn on shuffle", "turn repeat off", "shuffle on in Spotify",
+    "turn on repeat", "repeat off", "repeat on", "set shuffle on", "switch repeat off",
+    "turn on shuffle in Apple Music",
+    # sort keys are column words
+    "sort this by due date", "sort this by date modified", "sort this by size descending",
+    # document-like things made "in this app"
+    "open a new tab in this window", "make a new playlist called Road Trip in this app",
+    "create a blank document in this app",
 ]
 
 
@@ -947,6 +954,20 @@ DEICTIC_NOT_INSTANT = [
     # no pointer at the window
     "insert a table", "zoom in", "print", "sort by date", "make a new note called Packing",
     "start a new note in Notes",
+    # review 8c C: a sort key that is not a column
+    "sort this by Friday", "sort this by noon", "sort this by hand", "sort this by me", "sort this by myself",
+    "sort this by yourself", "sort this by Harbor", "sort this by Adam", "sort this by fecha",
+    # review 8c D: things Harbor's own tools or the model have, made "in this app"
+    "add a new event called Lunch With Sam in this app", "add an event called Dentist in this app",
+    "add a contact called Sam in this app", "add Sam in this app", "add a friend in this app",
+    "open settings in this app", "start a new chat in this app", "open a new chat called Mom in this app",
+    "add a reminder called Milk in this app", "send a new message in this app",
+    # review 8c E: money
+    "make a payment in this app", "make a purchase in this app", "add a payment in this app",
+    "add a card in this app", "make a transfer called Rent in this app", "start a new order in this app",
+    "create an account in this app", "add a new subscription in this app",
+    # review 8c F: formatting a thing that is not text
+    "make this song bold", "make this slide centered", "make this page centered",
 ]
 
 

@@ -1025,6 +1025,19 @@ def judge(action: Action, snapshot: Snapshot, *, request: str, read_untrusted: b
     return Verdict("allow")             # scroll
 
 
+# Cyrillic and Greek letters drawn like Latin ones, for telling a look-alike title.
+_LOOKS_LATIN = str.maketrans({"а": "a", "р": "p", "е": "e", "о": "o", "с": "c", "х": "x", "у": "y", "і": "i",
+                              "ӏ": "l", "ɩ": "l", "α": "a", "ρ": "p", "ε": "e", "ο": "o", "ι": "i", "ⅼ": "l"})
+
+
+def _apple_like(title: str) -> bool:
+    """The Apple menu's title, its logo, or a title drawn to look like "Apple"."""
+    if "\uf8ff" in (title or ""):
+        return True
+    word = canonical(title).translate(_LOOKS_LATIN).removesuffix(" menu").strip()
+    return word == "apple"
+
+
 def _menu_verdict(action: Action, snapshot: Snapshot, app: str, *, read_untrusted: bool,
                   request: str = "") -> Verdict:
     path = list(action.path)
@@ -1036,8 +1049,11 @@ def _menu_verdict(action: Action, snapshot: Snapshot, app: str, *, read_untruste
     # The Apple menu (Sleep, Restart, Shut Down, Lock Screen, Log Out, System
     # Settings, Force Quit) is the Mac's, not the app's: never, on every path. The app
     # refuses it too (a first title "apple" or index 0); this holds without it.
-    if path and " ".join(path[0].split()).casefold().removesuffix(" menu") in ("apple", "\uf8ff"):
+    if path and _apple_like(path[0]):
         return _never("Harbor doesn't use the Apple menu.", f'Choose "{shown}"')
+    # A first title that mixes alphabets is a look-alike of a real one: never, on every path.
+    if path and mixes_scripts(path[0]):
+        return _never("Harbor doesn't choose a menu whose title mixes alphabets.", f'Choose "{shown}"')
     if read_untrusted:
         if any(canonical(p).startswith("paste") for p in path):
             return Verdict("confirm", reason="This pastes what is on the clipboard.", title=title)

@@ -111,7 +111,7 @@ _LEADS = {"stopped": "Stopped", "unavailable": "Could not use the app", "failed"
 
 # Harbor's own first words of a reason, the only ones lowered after a colon. Any
 # other first word may be a control's or an app's name ("Bold is already on").
-_OWN_FIRST_WORDS = frozenset({"You", "Typing", "Pressing", "Turning", "Scrolling", "Opening", "Choosing",
+_OWN_FIRST_WORDS = frozenset({"You", "You're", "Typing", "Pressing", "Turning", "Scrolling", "Opening", "Choosing",
                               "There's", "Nothing", "That", "The", "This", "Another", "It"})
 
 
@@ -160,7 +160,11 @@ def result_text(outcome: Outcome) -> str:
         question = safe_question(outcome.summary) if outcome.summary.strip() else "What should Harbor do next?"
         said = f"Needs an answer: {ASKED_BY_HELPER} {question}"
         if acted:
-            return f"{said} ({_ran(acted)} already.)"
+            ran = sum(1 for s in outcome.steps if s.outcome == "ok")
+            bits = [f"{_ran(ran)} already."] if ran else []
+            if (maybe := _may_have(outcome.steps).strip()):
+                bits.append(maybe)
+            return f"{said} ({' '.join(bits)})"
         return not_done(said, question=question)
     lead = _LEADS.get(outcome.status, "Could not finish")
     # "Stopped" alone (the person pressed Stop) needs no second word for it.
@@ -256,9 +260,10 @@ async def run(task: Any, *, run_task=None, driver=None, completer=None, language
         from service.screen.loop import run_task
     # An order that names its app ("duplicate this in Photos") runs only while that
     # app is in front: the task is bound to it (loop.run_task allowed_app), so an
-    # always-allowed app that happens to be in front is never acted on instead.
+    # always-allowed app that happens to be in front is never acted on instead. A
+    # shuffle or repeat that names no player runs only in Music or Spotify.
     from service.router import instant
-    bound = instant.app_named_in(request, instant.installed_app_names)
+    bound = instant.bound_to(request, instant.installed_app_names)
     extra = {"allowed_app": bound} if bound else {}
     gate = host.TurnGate(turn, request=request)
     wrapped = host.FirstUseDriver(driver if driver is not None else host.HostDriver(), ask=gate.first_use)
