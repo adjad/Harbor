@@ -91,7 +91,15 @@ def test_read_only_survives_a_restart_the_same_way(tmp_path):
 
 
 def test_a_missing_file_means_the_yaml_default(tmp_path):
-    assert _boot(tmp_path) == _yaml_default()
+    assert _yaml_default() == {"read_only": False, "full_access": False}
+    assert _boot(tmp_path) == {"read_only": False, "full_access": False}
+
+
+def test_existing_saved_full_access_true_is_preserved_across_restart(tmp_path):
+    path = tmp_path / "moe" / "access_mode.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"read_only": False, "full_access": True}))
+    assert _boot(tmp_path) == {"read_only": False, "full_access": True}
 
 
 @pytest.mark.parametrize("contents", [

@@ -1624,7 +1624,7 @@ final class SettingsLoader: ObservableObject {
         }
         let state = on ? "Commands, file changes, drafts and mailbox tidying run without asking. Sending, "
                            + "calendar and contacts changes, deleting folders, AppleScript, skills and MCP tools still ask."
-                       : "Risky actions pause for your confirmation."
+                       : "Off by default — risky actions pause for your confirmation. Power users can turn this on to auto-run routine commands, file changes, drafts, and mailbox tidying without asking."
         guard let problem = fullAccessSaveProblem else { return state }
         return state + " " + problem
     }
