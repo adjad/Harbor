@@ -1422,6 +1422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appItem.submenu = app
         let settingsItem = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
+        let updatesItem = app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updatesItem.target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Harbor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
