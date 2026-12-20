@@ -240,7 +240,8 @@ async def _status() -> dict[str, Any]:
         "unsupported_reason": reason,
         "running": running,
         "omlx_version": _omlx_version() if bundled and mode.engine_present() else None,
-        "admin_url": (f"http://127.0.0.1:{BUNDLED_PORT}/admin" if bundled and available
+        # The packaged built-in engine is headless (no dashboard), so it has no admin page to open.
+        "admin_url": (f"http://127.0.0.1:{BUNDLED_PORT}/admin" if bundled and available and mode.engine_dashboard()
                       else "http://127.0.0.1:8000/admin" if not bundled and (installed or running)
                       else None),
         "external_omlx_installed": installed,

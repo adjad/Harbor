@@ -2,13 +2,17 @@
 
 Opt-in (`harbor-build ... --engine-app <oMLX.app>`); builds without the flag are unchanged.
 
-The engine is oMLX's own signed release, pruned to the text/embedding/rerank server:
+The engine is oMLX's own signed release, pruned to a headless server (the HTTP API and the
+admin JSON API Harbor signs in to; no browser dashboard):
 
     engine/py/        CPython 3.11 (oMLX's interpreter: py/bin/python3 -> python3.11, no re-exec)
-    engine/sp/        site-packages minus build-support/engine-prune.json
+    engine/sp/        site-packages minus engine-prune.json "drop"
     engine/omlx/      the oMLX server package
-    engine/omlx_web/  admin UI (oMLX 0.7.1 and later; 0.7.0 keeps it in omlx/admin)
     engine/ENGINE.json  provenance and the engine's own minimum macOS
+
+engine-prune.json "drop_paths" removes further files and directories under py/, omlx/ and
+omlx_web/ (the admin dashboard, oMLX 0.7.1 and later; 0.7.0 keeps it in omlx/admin). Removing
+all of omlx_web leaves the engine API-only, which oMLX supports.
 
 Supply-chain pin: engine.lock.json holds a digest of the exact source files selected from
 the oMLX release (tree digest, independent of archive format); a release build refuses a
@@ -59,6 +63,26 @@ class EngineBuildError(RuntimeError):
 
 
 # ---------------------------------------------------------------- source ----------------
+# Pieces validate_structure, the manager and the guard overlay rely on: never pruned, nor any
+# directory holding one.
+REQUIRED = ("py/bin/python3", "py/bin/python3.11", "omlx/server.py", "omlx/cli.py",
+            "sp/mlx/core.cpython-311-darwin.so", "sp/mlx/lib/mlx.metallib")
+_PATH_ROOTS = ("py", "omlx", "omlx_web")
+
+
+def _protected(path: str) -> bool:
+    held = (*REQUIRED, *guard_overlay.TARGETS, *guard_overlay.ADDITIONS)
+    return any(item == path or item.startswith(path + "/") for item in held)
+
+
+def _validate_drop_path(name: str) -> None:
+    parts = name.split("/")
+    if (not re.fullmatch(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*", name)
+            or any(part in (".", "..") for part in parts) or parts[0] not in _PATH_ROOTS
+            or (len(parts) == 1 and parts[0] != "omlx_web") or _protected(name)):
+        raise EngineBuildError(f"Unsafe drop path: {name!r}")
+
+
 def load_prune(path: Path = PRUNE) -> dict:
     doc = json.loads(path.read_text())
     if doc.get("schema") != 1 or not isinstance(doc.get("drop"), dict):
@@ -66,6 +90,11 @@ def load_prune(path: Path = PRUNE) -> dict:
     for name in doc["drop"]:
         if not re.fullmatch(r"[A-Za-z0-9_.]+", name):
             raise EngineBuildError(f"Unsafe prune entry: {name!r}")
+    paths = doc.setdefault("drop_paths", {})
+    if not isinstance(paths, dict):
+        raise EngineBuildError("engine-prune.json drop_paths is malformed")
+    for name in paths:
+        _validate_drop_path(name)
     return doc
 
 
@@ -128,6 +157,12 @@ def _unwanted(path: Path, prune: dict) -> bool:
             or path.suffix in prune["always_remove_suffixes"])
 
 
+def _path_dropped(destination: str, prune: dict) -> bool:
+    """Is this engine-relative path (or a directory above it) in drop_paths?"""
+    return any(destination == name or destination.startswith(name + "/")
+               for name in prune.get("drop_paths", {}))
+
+
 def _admin_ui_location(resources: Path) -> str:
     """Where this oMLX release keeps its admin UI: a separate omlx_web package (0.7.1 and later) or
     omlx/admin/templates inside the server package (0.7.0). A release with neither is refused."""
@@ -138,10 +173,11 @@ def _admin_ui_location(resources: Path) -> str:
     raise EngineBuildError("oMLX source is missing omlx_web")
 
 
-def _tree_layout(resources: Path) -> list[tuple[str, Path, bool]]:
+def _tree_layout(resources: Path, prune: dict) -> list[tuple[str, Path, bool]]:
     layout = [("py", resources / INTERPRETER, False), ("sp", resources / SITE_PACKAGES, True),
               ("omlx", resources / "omlx", False)]
-    if _admin_ui_location(resources) == "omlx_web":
+    # The source must still be a whole oMLX release, even when its dashboard is not shipped.
+    if _admin_ui_location(resources) == "omlx_web" and not _path_dropped("omlx_web", prune):
         layout.append(("omlx_web", resources / "omlx_web", False))
     return layout
 
@@ -152,20 +188,23 @@ def select_files(app: Path, prune: dict | None = None) -> list[tuple[str, Path]]
     prune = prune or load_prune()
     resources = _resources(app).resolve(strict=True)
     dropped = set(prune["drop"])
-    layout = _tree_layout(resources)
+    layout = _tree_layout(resources, prune)
     pairs: list[tuple[str, Path]] = []
     for dest, root, is_site in layout:
         if not root.is_dir():
             raise EngineBuildError(f"oMLX source is missing {root.relative_to(resources)}")
         for current, directories, files in os.walk(root):
             here = Path(current)
-            directories[:] = sorted(d for d in directories if not _unwanted(here / d, prune))
+            relative = here.relative_to(root)
+            prefix = dest if relative == Path(".") else f"{dest}/{relative.as_posix()}"
+            directories[:] = sorted(d for d in directories if not _unwanted(here / d, prune)
+                                    and not _path_dropped(f"{prefix}/{d}", prune))
             if is_site and here == root:
                 directories[:] = [d for d in directories if not _top_entry_dropped(d, dropped)]
                 files = [f for f in files if not _top_entry_dropped(f, dropped)]
             for name in sorted(files):
                 source = here / name
-                if _unwanted(source, prune):
+                if _unwanted(source, prune) or _path_dropped(f"{prefix}/{name}", prune):
                     continue
                 if source.is_symlink():
                     target = source.resolve(strict=True)
@@ -184,7 +223,7 @@ def link_entries(app: Path, prune: dict | None = None) -> list[tuple[str, str]]:
     resources = _resources(app).resolve(strict=True)
     dropped = set(prune["drop"])
     links = []
-    for dest, root, _ in _tree_layout(resources):
+    for dest, root, _ in _tree_layout(resources, prune):
         for current, directories, files in os.walk(root):
             here = Path(current)
             directories[:] = [d for d in directories if not _unwanted(here / d, prune)]
@@ -195,9 +234,13 @@ def link_entries(app: Path, prune: dict | None = None) -> list[tuple[str, str]]:
                 relative = path.relative_to(root)
                 if dest == "sp" and _top_entry_dropped(relative.parts[0], dropped):
                     continue
+                if _path_dropped(f"{dest}/{relative.as_posix()}", prune):
+                    continue
                 target = os.readlink(path)
                 if os.path.isabs(target) or not path.resolve(strict=True).is_relative_to(root):
                     raise EngineBuildError(f"Non-relocatable symlink in the engine: {path}")
+                if _path_dropped(f"{dest}/{path.resolve(strict=True).relative_to(root).as_posix()}", prune):
+                    raise EngineBuildError(f"A kept symlink points at a dropped path: {path}")
                 links.append((f"{dest}/{relative}", target))
     return sorted(links)
 
@@ -531,6 +574,7 @@ def stage(bundle: Path, app: Path, *, lock: dict | None, release: bool,
                 "source_tree_sha256": digest, "locked": lock is not None, "release_eligible": lock is not None,
                 "minimum_macos": minimum, "signing_identifier": ENGINE_SIGNING_ID,
                 "files": len(effective_pairs), "dropped": sorted(prune["drop"]),
+                "dropped_paths": sorted(prune["drop_paths"]),
                 "guard_overlay": overlay, "effective_tree_sha256": effective_digest}
     (engine / "ENGINE.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     os.chmod(engine / "ENGINE.json", 0o644)
@@ -560,12 +604,20 @@ def validate_structure(bundle: Path, expected: dict | None = None) -> dict:
         guard_overlay.verify(engine, document.get("guard_overlay"))
     except (guard_overlay.OverlayError, OSError, ValueError) as exc:
         raise EngineBuildError("The staged engine guard overlay is missing or changed") from exc
-    for name in ("py/bin/python3", "py/bin/python3.11", "omlx/server.py", "omlx/cli.py",
-                 "sp/mlx/core.cpython-311-darwin.so", "sp/mlx/lib/mlx.metallib"):
+    for name in REQUIRED:
         if not (engine / name).exists():
             raise EngineBuildError(f"Engine is missing {name}")
-    if not ((engine / "omlx_web").is_dir() or (engine / "omlx/admin/templates").is_dir()):
+    dropped_paths = document.get("dropped_paths", [])
+    if not isinstance(dropped_paths, list) or not all(isinstance(name, str) for name in dropped_paths):
+        raise EngineBuildError("ENGINE.json dropped_paths is malformed")
+    for name in dropped_paths:
+        _validate_drop_path(name)
+    headless = "omlx_web" in dropped_paths
+    if not (headless or (engine / "omlx_web").is_dir() or (engine / "omlx/admin/templates").is_dir()):
         raise EngineBuildError("Engine is missing omlx_web")
+    leaked_paths = [name for name in dropped_paths if os.path.lexists(engine / name)]
+    if leaked_paths:
+        raise EngineBuildError(f"Pruned paths are present: {leaked_paths}")
     python = engine / "py/bin/python3.11"
     if python.is_symlink() or not os.access(python, os.X_OK) or not _is_macho(python):
         raise EngineBuildError("Engine interpreter must be one real executable (attribution refuses a re-exec)")

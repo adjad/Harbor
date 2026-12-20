@@ -261,7 +261,8 @@ def _slug(record: dict) -> str:
     return re.sub(r"[^A-Za-z0-9_.+-]+", "-", f"{record['name']}-{record['version']}")
 
 
-def notice_text(records: list[dict], reviewed: dict, omlx_version: str | None) -> str:
+def notice_text(records: list[dict], reviewed: dict, omlx_version: str | None,
+                admin_ui: bool = True) -> str:
     entries = {_canonical(name): entry for name, entry in reviewed["packages"].items()}
     omlx = reviewed["omlx"]
     lines = [
@@ -294,12 +295,14 @@ def notice_text(records: list[dict], reviewed: dict, omlx_version: str | None) -
                   "`Contents/Resources/engine/sp/`. For any package whose compiled parts you want rebuilt, "
                   "the source at the address listed with it is the corresponding source for the version named.", ""]
     components = reviewed.get("components", [])
-    if components or reviewed.get("vendored_javascript"):
+    # The dashboard's JavaScript is only mentioned when the dashboard ships (headless engines leave it out).
+    vendored = reviewed.get("vendored_javascript") if admin_ui else None
+    if components or vendored:
         lines += ["## Other bundled components", ""]
         for component in components:
             lines.append(f"- {component['name']}: {component['license']} (`{LICENSES_DIR}/{component['copy_as']}`)")
-        if reviewed.get("vendored_javascript"):
-            lines.append(f"- {reviewed['vendored_javascript']}")
+        if vendored:
+            lines.append(f"- {vendored}")
         lines.append("")
     lines += ["## All packages", "", "| Package | Version | Licence | Class | Licence files |", "|---|---|---|---|---|"]
     for record in records:
@@ -355,7 +358,9 @@ def write_notices(bundle: Path, reviewed: dict | None = None) -> list[dict]:
         if source.is_symlink() or not source.is_file():
             raise LicenseError(f"Bundled component licence missing: {component['path']}")
         shutil.copyfile(source, licences / component["copy_as"])
-    (docs / NOTICE_NAME).write_text(notice_text(records, reviewed, omlx_version), encoding="utf-8")
+    (docs / NOTICE_NAME).write_text(notice_text(records, reviewed, omlx_version,
+                                                admin_ui=(engine_root / "omlx_web").is_dir()),
+                                    encoding="utf-8")
     return records
 
 

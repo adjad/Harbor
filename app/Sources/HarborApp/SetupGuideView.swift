@@ -1067,7 +1067,10 @@ struct SetupGuideView: View {
                     Text(folder).font(.harbor(.footnote, design: .monospaced)).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                action("Open engine settings") { model.open(s.omlx.adminUrl) }
+                // The headless built-in engine has no dashboard (admin_url ""): the folder above is the whole step.
+                if !s.omlx.adminUrl.isEmpty {
+                    action("Open engine settings") { model.open(s.omlx.adminUrl) }
+                }
             }
         }
     }

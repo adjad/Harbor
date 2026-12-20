@@ -132,6 +132,14 @@ def engine_present(root: Path | None = None) -> bool:
     return (root / "py" / "bin" / "python3").is_file() and (root / "ENGINE.json").is_file()
 
 
+def engine_dashboard(root: Path | None = None) -> bool:
+    """Does the built-in engine ship oMLX's browser dashboard? Harbor's packaged engine is
+    headless (build-support/engine-prune.json drops omlx_web), so its /admin page is absent
+    and Harbor never links to it. oMLX 0.7.0 kept the dashboard in omlx/admin/templates."""
+    root = root or engine_code_root()
+    return (root / "omlx_web").is_dir() or (root / "omlx" / "admin" / "templates").is_dir()
+
+
 def _configured_mode(external_installed: Callable[[], bool] | None = None) -> str:
     from service import hostplatform
     if hostplatform.IS_LINUX:

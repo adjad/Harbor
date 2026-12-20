@@ -59,7 +59,12 @@ def make_app(tmp: Path, *, version: str = "0.7.1", bundle_id: str = "app.omlx") 
     os.symlink("python3.11", py / "bin/python3")
     os.symlink("python3.11", py / "bin/python")
     write(py / "lib/libpython3.11.dylib", MACHO, 0o755)
+    write(py / "lib/libtcl9.0.dylib", MACHO, 0o755)
+    write(py / "lib/tcl9.0/init.tcl", "# tcl")
     write(py / "lib/python3.11/os.py", "# os")
+    write(py / "lib/python3.11/tkinter/__init__.py", "# tk")
+    write(py / "lib/python3.11/lib-dynload/_tkinter.cpython-311-darwin.so", MACHO, 0o755)
+    write(py / "lib/python3.11/lib-dynload/_json.cpython-311-darwin.so", MACHO, 0o755)
     write(py / "lib/python3.11/__pycache__/os.cpython-311.pyc", b"pyc")
     sp = res / "Python/framework-mlx-base/lib/python3.11/site-packages"
     write(sp / "mlx/__init__.py", "")
@@ -76,6 +81,9 @@ def make_app(tmp: Path, *, version: str = "0.7.1", bundle_id: str = "app.omlx") 
     write(sp / "__pycache__/x.cpython-311.pyc", b"pyc")
     write(res / "omlx/server.py", "# server")
     write(res / "omlx/cli.py", "# cli")
+    write(res / "omlx/admin/routes.py", "# admin api")
+    write(res / "omlx/eval/datasets/mmlu.json", "{}")
+    write(res / "omlx/oq_calibration_data.json", "{}")
     write(res / "omlx/__pycache__/server.cpython-311.pyc", b"pyc")
     write(res / "omlx_web/index.html", "<html>")
     return app
@@ -124,7 +132,15 @@ def test_selection_and_pruning() -> None:
         have = names(bundle)
         check("kept packages staged", {"sp/mlx/core.cpython-311-darwin.so", "sp/numpy/__init__.py",
                                        "sp/numpy-2.0.dist-info/METADATA", "omlx/server.py",
-                                       "omlx_web/index.html", "py/bin/python3.11"} <= have)
+                                       "omlx/admin/routes.py", "py/bin/python3.11",
+                                       "py/lib/python3.11/lib-dynload/_json.cpython-311-darwin.so"} <= have)
+        check("headless: the dashboard is not staged", not any(n.startswith("omlx_web") for n in have))
+        check("dropped paths gone", not any(n.startswith(("omlx/eval", "omlx/oq_calibration_data.json",
+                                                          "py/lib/libpython3.11.dylib", "py/lib/libtcl9.0.dylib",
+                                                          "py/lib/tcl9.0", "py/lib/python3.11/tkinter",
+                                                          "py/lib/python3.11/lib-dynload/_tkinter"))
+                                            for n in have))
+        check("ENGINE.json records the dropped paths", {"omlx_web", "omlx/eval"} <= set(doc["dropped_paths"]))
         check("pruned package directories gone", not any(n.startswith(("sp/cv2", "sp/onnxruntime")) for n in have))
         check("pruned dist-info gone", not any("cv2-4.9" in n or "onnxruntime-1.0" in n for n in have))
         check("pruned module file gone", "sp/modelscope.py" not in have)
@@ -378,6 +394,13 @@ def test_validate_structure() -> None:
         refuses("missing metallib refused", metal.unlink, lambda: metal.write_bytes(metal_bytes))
         leak = eng / "sp/cv2"
         refuses("pruned package present refused", lambda: write(leak / "__init__.py", ""), lambda: shutil.rmtree(leak))
+        web = eng / "omlx_web"
+        refuses("a dropped dashboard present refused", lambda: write(web / "index.html", "<html>"),
+                lambda: shutil.rmtree(web))
+        dylib = eng / "py/lib/libpython3.11.dylib"
+        refuses("a dropped file present refused", lambda: write(dylib, MACHO), dylib.unlink)
+        refuses("a malformed dropped_paths refused", lambda: (eng / "ENGINE.json").write_text(
+            json.dumps(dict(doc, dropped_paths="omlx_web"))), lambda: (eng / "ENGINE.json").write_text(json.dumps(doc)))
         refuses("ENGINE.json mismatch refused", lambda: (eng / "ENGINE.json").write_text(
             json.dumps(dict(doc, omlx_version="other"))), lambda: (eng / "ENGINE.json").write_text(json.dumps(doc)))
         refuses("wrong signing identifier refused", lambda: (eng / "ENGINE.json").write_text(
@@ -547,17 +570,81 @@ def test_smoke_plan() -> None:
 def test_prune_file() -> None:
     prune = engine.load_prune()
     check("prune list is non-empty and safe", len(prune["drop"]) > 20)
-    for essential in ("mlx", "mlx_lm", "transformers", "numpy", "tokenizers", "fastapi", "uvicorn",
-                      "pydantic", "jinja2", "huggingface_hub", "mlx_embeddings", "safetensors", "xgrammar"):
+    for essential in ("mlx", "mlx_lm", "mlx_vlm", "mlx_audio", "transformers", "numpy", "tokenizers", "fastapi",
+                      "uvicorn", "pydantic", "jinja2", "huggingface_hub", "hf_xet", "mlx_embeddings",
+                      "safetensors", "xgrammar", "scipy", "soundfile", "PIL", "httpx", "httpcore", "licensing"):
         check(f"{essential} is never pruned", essential not in prune["drop"])
     check("bytecode is always removed", ".pyc" in prune["always_remove_suffixes"])
+    paths = prune["drop_paths"]
+    check("the engine is headless (dashboard dropped)", "omlx_web" in paths)
+    check("the admin API Harbor signs in to is kept", not any(p.startswith("omlx/admin") for p in paths))
+    check("no drop path holds a required piece", not any(engine._protected(p) for p in paths))
+    check("every drop path says why", all(isinstance(v, str) and v for v in paths.values()))
+
+
+def test_drop_path_refusals() -> None:
+    base = json.loads(engine.PRUNE.read_text())
+    with tempfile.TemporaryDirectory() as t:
+        for bad in ("../outside", "/etc", "omlx/../sp", "sp/mlx", "omlx", "py", "py/bin",
+                    "py/bin/python3.11", "omlx/server.py", "omlx/harbor_guard.py", "omlx/engine",
+                    "omlx/engine/vlm.py", "omlx//eval", "omlx/eval/", "omlx/e val"):
+            path = Path(t) / "prune.json"
+            path.write_text(json.dumps(dict(base, drop_paths={bad: "x"})))
+            try:
+                engine.load_prune(path)
+                check(f"unsafe drop path {bad!r} refused", False)
+            except engine.EngineBuildError:
+                check(f"unsafe drop path {bad!r} refused", True)
+        path.write_text(json.dumps(dict(base, drop_paths=["omlx_web"])))
+        try:
+            engine.load_prune(path)
+            check("a drop_paths list (not a mapping) refused", False)
+        except engine.EngineBuildError:
+            check("a drop_paths list (not a mapping) refused", True)
+        legacy = {k: v for k, v in base.items() if k != "drop_paths"}
+        path.write_text(json.dumps(legacy))
+        check("a prune file without drop_paths still loads", engine.load_prune(path)["drop_paths"] == {})
+
+
+def test_symlink_into_dropped_path() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        app = make_app(tmp)
+        os.symlink("tcl9.0/init.tcl", app / "Contents/Resources/Python/cpython-3.11/lib/tcl-init")
+        try:
+            stage(tmp, app)
+            check("a kept symlink into a dropped path refused", False)
+        except engine.EngineBuildError as exc:
+            check("a kept symlink into a dropped path refused", "dropped path" in str(exc), str(exc))
+
+
+def test_dashboard_kept_when_not_dropped() -> None:
+    """A prune file without omlx_web in drop_paths still ships the dashboard (the pre-headless layout)."""
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        app = make_app(tmp)
+        base = json.loads(engine.PRUNE.read_text())
+        prune_path = tmp / "prune.json"
+        prune_path.write_text(json.dumps(dict(base, drop_paths={})))
+        bundle, doc = stage(tmp, app, prune=engine.load_prune(prune_path))
+        have = names(bundle)
+        check("dashboard staged when not dropped", "omlx_web/index.html" in have)
+        check("and ENGINE.json lists no dropped paths", doc["dropped_paths"] == [])
+        check("and that engine validates", bool(fixture_validate(bundle, doc)))
+        shutil.rmtree(bundle / engine.ENGINE_DIR / "omlx_web")
+        try:
+            fixture_validate(bundle, doc)
+            check("a dashboard missing without being dropped is refused", False)
+        except engine.EngineBuildError:
+            check("a dashboard missing without being dropped is refused", True)
 
 
 def main() -> int:
     for fn in (test_selection_and_pruning, test_digest_and_lock, test_lock_writer,
                test_third_party_inventory, test_smoke_arguments_and_port_refusal, test_source_identity,
                test_structural_refusals, test_validate_structure, test_signing_hooks,
-               test_runtime_gate, test_prune_file, test_pinned_download, test_smoke_plan):
+               test_runtime_gate, test_prune_file, test_drop_path_refusals, test_symlink_into_dropped_path,
+               test_dashboard_kept_when_not_dropped, test_pinned_download, test_smoke_plan):
         print(fn.__name__)
         fn()
     print(f"\n{PASS} passed, {FAIL} failed")
