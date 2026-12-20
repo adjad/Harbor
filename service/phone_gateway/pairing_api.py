@@ -47,16 +47,12 @@ _lock = threading.RLock()
 _active_pairing: dict[str, Any] | None = None
 _pending_expirations: dict[str, float] = {}
 _ts_cache: dict[str, Any] = {"at": 0.0, "status": None}
-_sweep_timer: threading.Timer | None = None
 
 
 def reset_state_for_tests() -> None:
-    """Clear in-memory pairing/status caches and cancel any pending sweep timer."""
-    global _active_pairing, _sweep_timer
+    """Clear in-memory pairing/status caches between isolated tests."""
+    global _active_pairing
     with _lock:
-        if _sweep_timer is not None:
-            _sweep_timer.cancel()
-            _sweep_timer = None
         _active_pairing = None
         _pending_expirations.clear()
         _ts_cache["at"] = 0.0
@@ -131,24 +127,6 @@ def sweep_expired(now: float | None = None) -> int:
                 if _active_pairing and _active_pairing.get("device_id") == device_id:
                     _active_pairing = None
     return removed
-
-
-def _arm_sweep_timer(delay: float) -> None:
-    global _sweep_timer
-
-    def _run() -> None:
-        try:
-            sweep_expired()
-        except Exception:  # noqa: BLE001 — next API call sweeps again
-            pass
-
-    with _lock:
-        if _sweep_timer is not None:
-            _sweep_timer.cancel()
-        timer = threading.Timer(max(1.0, delay), _run)
-        timer.daemon = True
-        _sweep_timer = timer
-        timer.start()
 
 
 def _pairing_snapshot(devices: list[dict[str, Any]], now_ts: float) -> dict[str, Any]:
@@ -316,7 +294,9 @@ def _start_pairing_sync(name: str) -> dict[str, Any]:
             detail="Harbor couldn't save the new pairing. Check the permissions on Harbor's data folder.",
         ) from None
 
-    _arm_sweep_timer(PAIR_TTL_SECONDS + 2.0)
+    # Expiry is enforced immediately at the gateway via DeviceStore's `claim_by`
+    # check and swept on the next status/devices/start call (no background Timer
+    # writer thread needed).
     host = ts.name or ts.ip
     qr_payload = cli.build_pair_url(
         host=host,
