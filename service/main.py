@@ -1085,7 +1085,7 @@ async def _await_omlx(seconds: float) -> bool:
                     await asyncio.sleep(0.1)
                 except Exception:
                     await asyncio.sleep(delay)
-                    delay = min(2.0, delay * 2.0)
+                    delay = min(0.5, delay * 2.0)
     except TimeoutError:
         return False
 

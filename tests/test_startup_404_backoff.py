@@ -19,7 +19,9 @@ from service.inference.inference_errors import (
 )
 from service.inference.omlx_client import (
     LOCAL_404_BASE_COOLDOWN_S,
+    LOCAL_404_DIRECT_PROBE_AFTER,
     LOCAL_404_MAX_COOLDOWN_S,
+    LOCAL_404_MISSING_NOTICE_FAILURES,
     OMLXClient,
     local_circuit_state,
     reset_local_circuits,
@@ -99,13 +101,10 @@ class Startup404BackoffTests(unittest.TestCase):
         reset_local_circuits()
         self.clock = FakeClock()
         self._orig_clock = omlx_client._circuit_clock
-        self._orig_sleep = omlx_client._circuit_sleep
         omlx_client._circuit_clock = self.clock
-        omlx_client._circuit_sleep = self.clock.sleep
 
     def tearDown(self) -> None:
         omlx_client._circuit_clock = self._orig_clock
-        omlx_client._circuit_sleep = self._orig_sleep
         reset_local_circuits()
 
     def test_tight_loop_404_chat_does_not_storm_engine(self) -> None:
@@ -167,7 +166,7 @@ class Startup404BackoffTests(unittest.TestCase):
         self.assertEqual(calls, [("POST", "/v1/chat/completions")])
 
     def test_exponential_backoff_rechecks_v1_models_and_caps_at_max(self) -> None:
-        """Half-open checks GET /v1/models instead of POST /v1/chat/completions and doubles cooldown up to 30s."""
+        """Half-open checks GET /v1/models up to the 30s cap, then allows at most one direct probe per 30s."""
         calls: list[tuple[str, str]] = []
         available = [OTHER_MODEL]
 
@@ -188,12 +187,26 @@ class Startup404BackoffTests(unittest.TestCase):
                 self.assertIsNotNone(state)
                 observed_cooldowns.append(state[1])
 
-                # Attempts 2..7: advance right past each cooldown; each re-checks /v1/models only.
-                for expected_wait in (1.0, 2.0, 4.0, 8.0, 16.0, 30.0):
+                # Attempts 2..6: advance right past each cooldown; each re-checks /v1/models only.
+                for expected_wait in (1.0, 2.0, 4.0, 8.0, 16.0):
                     self.clock.advance(expected_wait + 0.01)
                     with self.assertRaises(ModelUnavailableCooldownError) as caught:
                         await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
                     observed_cooldowns.append(caught.exception.retry_after)
+
+                # Attempt 7 (failures == 6, 30s ceiling reached): allows ONE bounded direct POST probe.
+                self.clock.advance(30.01)
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                state7 = local_circuit_state(TEST_URL, "model_404", TARGET_MODEL)
+                self.assertIsNotNone(state7)
+                observed_cooldowns.append(state7[1])
+
+                # Rapid retries during the 30s window fast-fail with zero HTTP traffic.
+                for _ in range(25):
+                    with self.assertRaises(ModelUnavailableCooldownError) as caught:
+                        await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    self.assertIn("isn't available", str(caught.exception))
             finally:
                 await client.aclose()
             return observed_cooldowns
@@ -202,12 +215,16 @@ class Startup404BackoffTests(unittest.TestCase):
         self.assertEqual(observed, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
         self.assertEqual(
             [c for c in calls if c == ("POST", "/v1/chat/completions")],
-            [("POST", "/v1/chat/completions")],
+            [("POST", "/v1/chat/completions")] * 2,
         )
         self.assertEqual(
             [c for c in calls if c == ("GET", "/v1/models")],
             [("GET", "/v1/models")] * 6,
         )
+        self.assertEqual(LOCAL_404_BASE_COOLDOWN_S, 1.0)
+        self.assertEqual(LOCAL_404_MAX_COOLDOWN_S, 30.0)
+        self.assertEqual(LOCAL_404_MISSING_NOTICE_FAILURES, 3)
+        self.assertEqual(LOCAL_404_DIRECT_PROBE_AFTER, 6)
 
     def test_recovery_once_model_appears_in_v1_models(self) -> None:
         """Once oMLX finishes registering the model, half-open /v1/models check succeeds and chat resumes."""
@@ -415,46 +432,405 @@ class Startup404BackoffTests(unittest.TestCase):
             ("GET", "/v1/models"),
         ])
 
-    def test_wait_for_model_uses_bounded_exponential_backoff_without_chat_posts(self) -> None:
-        """wait_for_model polls GET /v1/models with exponential backoff and zero real sleeping."""
-        calls: list[str] = []
-        checks = {"n": 0}
+    def test_loaded_models_clears_connect_circuit_for_foreground_turn(self) -> None:
+        """Background connect failures at 30s cooldown do not block a turn once loaded_models() succeeds."""
+        engine_up = False
+        calls: list[tuple[str, str]] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
-            calls.append(request.url.path)
-            checks["n"] += 1
-            if checks["n"] >= 4:
+            calls.append((request.method, request.url.path))
+            if not engine_up:
+                raise httpx.ConnectError("Connection refused", request=request)
+            if request.url.path == "/v1/models/status":
+                return httpx.Response(200, json={"models": [{"id": TARGET_MODEL, "loaded": True}]})
+            if request.url.path == "/v1/models":
                 return httpx.Response(200, json={"data": [{"id": TARGET_MODEL}]})
-            return httpx.Response(200, json={"data": [{"id": OTHER_MODEL}]})
+            return httpx.Response(200, content=_stream_ok_bytes("hello"))
 
-        async def scenario() -> bool:
+        async def scenario() -> str:
+            nonlocal engine_up
             client = _make_local_client(handler)
             try:
-                return await client.wait_for_model(TARGET_MODEL, max_attempts=6)
+                for _ in range(6):
+                    with self.assertRaises((httpx.ConnectError, ModelUnavailableCooldownError)):
+                        await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    self.clock.advance(31.0)
+                self.clock.advance(-31.0)
+                state = local_circuit_state(TEST_URL, "connect")
+                self.assertEqual(state, (6, 30.0))
+
+                engine_up = True
+                calls.clear()
+                self.assertEqual(await client.loaded_models(), [TARGET_MODEL])
+                self.assertIsNone(local_circuit_state(TEST_URL, "connect"))
+
+                chunks: list[str] = []
+                async for ev in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}]):
+                    if ev["kind"] == "content":
+                        chunks.append(ev["text"])
+                return "".join(chunks)
             finally:
                 await client.aclose()
 
-        self.assertTrue(asyncio.run(scenario()))
-        self.assertEqual(calls, ["/v1/models"] * 4)
-        self.assertEqual(self.clock.sleeps, [1.0, 2.0, 4.0])
+        self.assertEqual(asyncio.run(scenario()), "hello")
+        self.assertEqual(calls, [("GET", "/v1/models/status"), ("POST", "/v1/chat/completions")])
 
-        # Also verify bounded cap when the model never appears.
-        self.clock.sleeps.clear()
+    def test_loaded_models_and_load_clear_model_404_circuit_when_ready(self) -> None:
+        """status()/loaded_models() reporting a model newly loaded, or load() succeeding, clears 404 cooldown."""
+        registered = False
+        loaded = False
+        calls: list[tuple[str, str]] = []
 
-        def always_missing(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"data": []})
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append((request.method, request.url.path))
+            if request.url.path == "/v1/models/status":
+                rows = [{"id": TARGET_MODEL, "loaded": loaded}] if registered else []
+                return httpx.Response(200, json={"models": rows})
+            if request.url.path == "/v1/models":
+                rows = [{"id": TARGET_MODEL}] if registered else []
+                return httpx.Response(200, json={"data": rows})
+            if request.url.path == f"/v1/models/{TARGET_MODEL}/load":
+                return httpx.Response(200, json={"status": "loaded"})
+            if registered and loaded:
+                return httpx.Response(200, content=_stream_ok_bytes("loaded-ok"))
+            return httpx.Response(404, json={"detail": "not found"})
 
-        async def never_ready() -> bool:
-            client = _make_local_client(always_missing)
+        async def scenario() -> tuple[str, str]:
+            nonlocal registered, loaded
+            client = _make_local_client(handler)
             try:
-                return await client.wait_for_model(TARGET_MODEL, max_attempts=8)
+                for _ in range(6):
+                    with self.assertRaises((httpx.HTTPStatusError, ModelUnavailableCooldownError)):
+                        await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    self.clock.advance(31.0)
+                self.clock.advance(-31.0)
+                self.assertEqual(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL), (6, 30.0))
+
+                # Installed on disk (loaded=False) does NOT clear the 404 cooldown yet.
+                registered = True
+                loaded = False
+                self.assertEqual(await client.loaded_models(), [])
+                self.assertIsNotNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+
+                # Once loaded=True, loaded_models() clears the cooldown immediately.
+                loaded = True
+                calls.clear()
+                self.assertEqual(await client.loaded_models(), [TARGET_MODEL])
+                self.assertIsNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+                first_chunks = [
+                    ev["text"]
+                    async for ev in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    if ev["kind"] == "content"
+                ]
+
+                # Also verify explicit load() clears an open 404 circuit.
+                registered = False
+                loaded = False
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                self.assertIsNotNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+                registered = True
+                loaded = True
+                await client.load(TARGET_MODEL)
+                self.assertIsNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+                second_chunks = [
+                    ev["text"]
+                    async for ev in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    if ev["kind"] == "content"
+                ]
+                return "".join(first_chunks), "".join(second_chunks)
             finally:
                 await client.aclose()
 
-        self.assertFalse(asyncio.run(never_ready()))
-        self.assertEqual(self.clock.sleeps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
-        self.assertEqual(LOCAL_404_BASE_COOLDOWN_S, 1.0)
-        self.assertEqual(LOCAL_404_MAX_COOLDOWN_S, 30.0)
+        self.assertEqual(asyncio.run(scenario()), ("loaded-ok", "loaded-ok"))
+
+    def test_slow_background_chat_after_probe_does_not_block_user_stream(self) -> None:
+        """Releasing the half-open probe before generation keeps concurrent user turns unblocked."""
+        registered = False
+        chat_started = asyncio.Event()
+        release_bg_chat = asyncio.Event()
+        calls: list[tuple[str, str]] = []
+
+        class SlowGenerationTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                calls.append((request.method, request.url.path))
+                if request.url.path == "/v1/models":
+                    rows = [{"id": TARGET_MODEL}] if registered else []
+                    return httpx.Response(200, json={"data": rows})
+                if not registered:
+                    return httpx.Response(404, json={"detail": "not found"})
+                body = request.content.decode("utf-8") if request.content else ""
+                if '"stream": true' in body or '"stream":true' in body:
+                    return httpx.Response(200, content=_stream_ok_bytes("user-answer"))
+                chat_started.set()
+                await release_bg_chat.wait()
+                return httpx.Response(200, json=_ok_completion("bg-answer"))
+
+        async def scenario() -> tuple[str, str]:
+            nonlocal registered
+            client = _make_local_client(lambda r: httpx.Response(404))
+            await client.aclose()
+            client._client = httpx.AsyncClient(
+                base_url=TEST_URL,
+                transport=SlowGenerationTransport(),
+                trust_env=False,
+            )
+            try:
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                self.clock.advance(2.0)
+                registered = True
+
+                bg_task = asyncio.create_task(
+                    client.chat(TARGET_MODEL, [{"role": "user", "content": "bg"}])
+                )
+                await chat_started.wait()
+                # Probe flag must already be released once /v1/models succeeded.
+                state = omlx_client._LOCAL_CIRCUITS.get((TEST_URL, "model_404", TARGET_MODEL))
+                self.assertTrue(state is None or not state.probing)
+
+                # User's foreground stream must run immediately while background chat is still generating.
+                self.clock.advance(60.0)
+                user_chunks = [
+                    ev["text"]
+                    async for ev in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "ask"}])
+                    if ev["kind"] == "content"
+                ]
+                release_bg_chat.set()
+                bg_resp = await bg_task
+                return "".join(user_chunks), bg_resp["choices"][0]["message"]["content"]
+            finally:
+                await client.aclose()
+
+        self.assertEqual(asyncio.run(scenario()), ("user-answer", "bg-answer"))
+
+    def test_unlisted_model_switches_message_and_recovers_via_bounded_direct_probe(self) -> None:
+        """A model omitted from /v1/models gets an 'unavailable' error and can recover on a bounded direct probe."""
+        registered = False
+        chat_posts = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal chat_posts
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": OTHER_MODEL}]})
+            chat_posts += 1
+            if registered:
+                return httpx.Response(200, json=_ok_completion("alias-ok"))
+            return httpx.Response(404, json={"detail": "not found"})
+
+        async def scenario() -> tuple[list[str], str]:
+            nonlocal registered
+            client = _make_local_client(handler)
+            messages: list[str] = []
+            try:
+                # 12 attempts spaced 31s apart while unlisted & unregistered.
+                for _ in range(12):
+                    try:
+                        await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    except ModelUnavailableCooldownError as exc:
+                        messages.append(str(exc))
+                    except httpx.HTTPStatusError:
+                        pass
+                    self.clock.advance(31.0)
+                # After the 2nd failure it still says "isn't ready", by the 3rd it says "isn't available".
+                self.assertIn("isn't ready", messages[0])
+                self.assertIn("isn't available", messages[1])
+
+                # Even if /v1/models still omits this alias, once the engine serves it the next
+                # 30s direct probe recovers instead of locking the model out forever.
+                registered = True
+                resp = await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                self.assertIsNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+                return messages, resp["choices"][0]["message"]["content"]
+            finally:
+                await client.aclose()
+
+        _msgs, reply = asyncio.run(scenario())
+        self.assertEqual(reply, "alias-ok")
+        # 1 initial + 6 bounded direct probes (attempts 7..12) + 1 recovery = 8 (never storms).
+        self.assertEqual(chat_posts, 8)
+
+    def test_cancelled_generation_and_abandoned_stream_release_probe(self) -> None:
+        """Cancelling mid-generation or closing an unstarted/probing stream never leaves probing stuck."""
+        registered = False
+        probe_entered = asyncio.Event()
+        hold_probe = asyncio.Event()
+        gen_entered = asyncio.Event()
+        hold_gen = asyncio.Event()
+        should_hold_probe = False
+
+        class CancellableTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/v1/models":
+                    if should_hold_probe:
+                        probe_entered.set()
+                        await hold_probe.wait()
+                    rows = [{"id": TARGET_MODEL}] if registered else []
+                    return httpx.Response(200, json={"data": rows})
+                if not registered:
+                    return httpx.Response(404, json={"detail": "not found"})
+                body = request.content.decode("utf-8") if request.content else ""
+                if '"stream": true' in body or '"stream":true' in body:
+                    return httpx.Response(200, content=_stream_ok_bytes("stream-ok"))
+                gen_entered.set()
+                await hold_gen.wait()
+                return httpx.Response(200, json=_ok_completion("ok"))
+
+        async def scenario() -> str:
+            nonlocal registered, should_hold_probe
+            client = _make_local_client(lambda r: httpx.Response(404))
+            await client.aclose()
+            client._client = httpx.AsyncClient(
+                base_url=TEST_URL,
+                transport=CancellableTransport(),
+                trust_env=False,
+            )
+            try:
+                # 1. Open circuit; create unstarted stream generator and close it -> probing stays False.
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                self.clock.advance(2.0)
+                unstarted = client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                await unstarted.aclose()
+                state = omlx_client._LOCAL_CIRCUITS[(TEST_URL, "model_404", TARGET_MODEL)]
+                self.assertFalse(state.probing)
+
+                # 2. Cancel a stream_events() task while its /v1/models probe is in flight -> probing resets.
+                should_hold_probe = True
+                async def consume_stream():
+                    async for _ in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}]):
+                        pass
+
+                probing_task = asyncio.create_task(consume_stream())
+                await probe_entered.wait()
+                self.assertTrue(state.probing)
+                probing_task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await probing_task
+                self.assertFalse(state.probing)
+                should_hold_probe = False
+
+                # 3. Cancel a chat() mid-generation -> circuit stays open=False/probing=False, stream succeeds.
+                registered = True
+                gen_task = asyncio.create_task(
+                    client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                )
+                await gen_entered.wait()
+                gen_task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await gen_task
+                self.assertIsNone(local_circuit_state(TEST_URL, "model_404", TARGET_MODEL))
+
+                chunks = [
+                    ev["text"]
+                    async for ev in client.stream_events(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                    if ev["kind"] == "content"
+                ]
+                return "".join(chunks)
+            finally:
+                await client.aclose()
+
+        self.assertEqual(asyncio.run(scenario()), "stream-ok")
+
+    def test_turn_inference_client_succeeds_after_readiness_for_connect_and_model_404(self) -> None:
+        """TurnInferenceClient succeeds immediately once readiness passes after 6 connect or 404 failures."""
+        from service.inference.readiness import TurnInferenceClient
+
+        for kind in ("connect", "model_404"):
+            with self.subTest(kind=kind):
+                reset_local_circuits()
+                up = kind == "model_404"
+                ready = False
+                calls: list[tuple[str, str]] = []
+
+                def handler(request: httpx.Request) -> httpx.Response:
+                    calls.append((request.method, request.url.path))
+                    if not up:
+                        raise httpx.ConnectError("Connection refused", request=request)
+                    if request.url.path == "/v1/models/status":
+                        rows = [{"id": TARGET_MODEL, "loaded": True}] if ready else []
+                        return httpx.Response(200, json={"models": rows})
+                    if request.url.path == "/v1/models":
+                        rows = [{"id": TARGET_MODEL}] if ready else []
+                        return httpx.Response(200, json={"data": rows})
+                    if not ready:
+                        return httpx.Response(404, json={"detail": "not found"})
+                    return httpx.Response(200, content=_stream_ok_bytes(f"ok-{kind}"))
+
+                async def scenario() -> tuple[list[int], list[dict], list[tuple[str, str]]]:
+                    nonlocal up, ready
+                    client = _make_local_client(handler)
+                    try:
+                        for _ in range(6):
+                            with self.assertRaises((httpx.HTTPError, ModelUnavailableCooldownError)):
+                                await client.chat(TARGET_MODEL, [{"role": "user", "content": "hi"}])
+                            self.clock.advance(31.0)
+                        self.clock.advance(-31.0)
+
+                        up = True
+                        ready = True
+                        calls.clear()
+                        started: list[int] = []
+
+                        async def start_engine() -> None:
+                            started.append(1)
+
+                        turn = TurnInferenceClient(client, start_engine)
+                        events = [
+                            ev async for ev in turn.stream_events(
+                                TARGET_MODEL, [{"role": "user", "content": "hi"}]
+                            )
+                        ]
+                        return started, events, list(calls)
+                    finally:
+                        await client.aclose()
+
+                started, events, seen_calls = asyncio.run(scenario())
+                self.assertEqual(started, [])
+                self.assertEqual(
+                    "".join(ev["text"] for ev in events if ev.get("kind") == "content"),
+                    f"ok-{kind}",
+                )
+                self.assertEqual(
+                    seen_calls,
+                    [("GET", "/v1/models/status"), ("POST", "/v1/chat/completions")],
+                )
+
+    def test_await_omlx_caps_backoff_at_half_second(self) -> None:
+        """service.main._await_omlx caps poll backoff at 0.5s so a ready engine is noticed promptly."""
+        import ast
+        from pathlib import Path
+
+        source_path = Path(__file__).resolve().parents[1] / "service" / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+        fn_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_await_omlx"
+        )
+        sleeps: list[float] = []
+        attempts = {"n": 0}
+
+        class FakeClient:
+            async def health(self):
+                attempts["n"] += 1
+                if attempts["n"] < 6:
+                    raise httpx.ConnectError("down")
+                return {"status": "ok"}
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        fake_asyncio = SimpleNamespace(timeout=asyncio.timeout, sleep=fake_sleep)
+        ns = {
+            "asyncio": fake_asyncio,
+            "client": FakeClient(),
+            "ModelLoadError": ModelLoadError,
+        }
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(source_path), "exec"), ns)
+        ok = asyncio.run(ns["_await_omlx"](seconds=5.0))
+
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, [0.25, 0.5, 0.5, 0.5, 0.5])
 
     def test_proactive_triage_and_mail_gists_stand_down_on_404_instead_of_looping(self) -> None:
         """A 404 or cooldown error makes triage_item/judge/prepare stand down immediately."""

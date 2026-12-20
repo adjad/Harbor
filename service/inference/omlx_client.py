@@ -5,7 +5,6 @@ just talks to its /v1/chat/completions endpoint, with streaming support.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import math
@@ -452,29 +451,55 @@ _REMOTE_READY: dict[tuple, float] = {}
 # per-(endpoint, model) or per-endpoint cooldown with bounded exponential
 # backoff (1s -> 2s -> 4s -> 8s -> 16s -> 30s), fast-fail during cooldown, and
 # re-check GET /v1/models on half-open before allowing another chat request.
+# Any successful readiness call (health, models, status, loaded_models, load)
+# clears matching circuits immediately so a newly ready engine never refuses
+# a user turn, and `probing` is held ONLY across the /v1/models check (never
+# across generation). Once a model stays absent from /v1/models through the
+# backoff ramp, one bounded direct chat probe is allowed per 30s cooldown so
+# an unlisted alias is never locked out permanently and the error states clearly
+# that the model isn't available.
 LOCAL_404_BASE_COOLDOWN_S = 1.0
 LOCAL_404_MAX_COOLDOWN_S = 30.0
 LOCAL_CONNECT_BASE_COOLDOWN_S = 1.0
 LOCAL_CONNECT_MAX_COOLDOWN_S = 30.0
+LOCAL_404_MISSING_NOTICE_FAILURES = 3
+LOCAL_404_DIRECT_PROBE_AFTER = 6
+_RECENT_READINESS_S = 5.0
 
 # Injectable in tests so backoff and cooldown behavior are deterministic with zero real sleep.
 _circuit_clock: Callable[[], float] = time.monotonic
-_circuit_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 class _LocalCircuit:
-    __slots__ = ("failures", "cooldown_until", "probing")
+    __slots__ = (
+        "failures",
+        "cooldown_until",
+        "open",
+        "probing",
+        "missing_in_inventory",
+        "seen_in_status",
+        "seen_in_models",
+    )
 
     def __init__(self) -> None:
         self.failures: int = 0
         self.cooldown_until: float = 0.0
+        self.open: bool = False
         self.probing: bool = False
+        self.missing_in_inventory: bool = False
+        self.seen_in_status: bool = False
+        self.seen_in_models: bool = False
 
 
 # Keyed by (base_url, kind, model):
 #   kind == "connect"   -> model == "" (engine unreachable / connection refused)
 #   kind == "model_404" -> model == <model id> (model not yet registered/loaded)
 _LOCAL_CIRCUITS: dict[tuple[str, str, str], _LocalCircuit] = {}
+# Last-seen readiness timestamps per endpoint so a genuine newly-loaded / newly-listed
+# model closes an open 404 circuit immediately, while an endpoint whose /v1/models/status
+# already claimed `loaded=True` immediately before a 404 cannot defeat cooldown backoff.
+_LAST_STATUS_LOADED: dict[str, dict[str, float]] = {}
+_LAST_MODELS_LISTED: dict[str, dict[str, float]] = {}
 
 
 def _backoff_seconds(failures: int, base: float, maximum: float) -> float:
@@ -488,34 +513,72 @@ def _circuit_bounds(kind: str) -> tuple[float, float]:
     return LOCAL_404_BASE_COOLDOWN_S, LOCAL_404_MAX_COOLDOWN_S
 
 
+def _cooldown_message(kind: str, model: str, *, missing_in_inventory: bool, failures: int) -> str:
+    if kind == "connect":
+        return "Harbor's local AI engine isn't reachable yet. Try again in a moment."
+    label = _model_label(model)
+    if missing_in_inventory and failures >= LOCAL_404_MISSING_NOTICE_FAILURES:
+        return (
+            f"Harbor's model ({label}) isn't available in the local AI engine. "
+            "Check Settings → Models to install or choose an available model."
+        )
+    return f"Harbor's model ({label}) isn't ready in the local AI engine yet. Try again in a moment."
+
+
 def reset_local_circuits(base_url: str | None = None) -> None:
     """Clear local startup circuit-breaker state (all endpoints, or just `base_url`)."""
     if base_url is None:
         _LOCAL_CIRCUITS.clear()
+        _LAST_STATUS_LOADED.clear()
+        _LAST_MODELS_LISTED.clear()
         return
     for key in [k for k in _LOCAL_CIRCUITS if k[0] == base_url]:
         _LOCAL_CIRCUITS.pop(key, None)
+    _LAST_STATUS_LOADED.pop(base_url, None)
+    _LAST_MODELS_LISTED.pop(base_url, None)
 
 
 def local_circuit_state(base_url: str, kind: str, model: str = "") -> tuple[int, float] | None:
-    """Return `(failures, remaining_seconds)` for an active circuit, else None."""
+    """Return `(failures, remaining_seconds)` for an open circuit, else None."""
     state = _LOCAL_CIRCUITS.get((base_url, kind, model))
-    if state is None:
+    if state is None or not state.open:
         return None
     return state.failures, max(0.0, state.cooldown_until - _circuit_clock())
 
 
-def _record_local_circuit_failure(base_url: str, kind: str, model: str = "") -> tuple[int, float]:
+def _recently_seen(cache: dict[str, dict[str, float]], base_url: str, model: str, now: float) -> bool:
+    seen_at = cache.get(base_url, {}).get(model)
+    return seen_at is not None and (now - seen_at) <= _RECENT_READINESS_S
+
+
+def _record_local_circuit_failure(base_url: str, kind: str, model: str = "", *,
+                                  missing_in_inventory: bool | None = None) -> tuple[int, float]:
     key = (base_url, kind, model)
     state = _LOCAL_CIRCUITS.get(key)
     if state is None:
         state = _LocalCircuit()
         _LOCAL_CIRCUITS[key] = state
+    now = _circuit_clock()
     state.failures += 1
     base, maximum = _circuit_bounds(kind)
     cooldown = _backoff_seconds(state.failures, base, maximum)
-    state.cooldown_until = _circuit_clock() + cooldown
+    state.cooldown_until = now + cooldown
+    state.open = True
     state.probing = False
+    if kind == "connect":
+        _LAST_STATUS_LOADED.pop(base_url, None)
+        _LAST_MODELS_LISTED.pop(base_url, None)
+    elif kind == "model_404":
+        if missing_in_inventory is not None:
+            state.missing_in_inventory = missing_in_inventory
+            if missing_in_inventory:
+                state.seen_in_models = False
+                listed = _LAST_MODELS_LISTED.get(base_url)
+                if listed is not None:
+                    listed.pop(model, None)
+        else:
+            state.seen_in_status = _recently_seen(_LAST_STATUS_LOADED, base_url, model, now)
+            state.seen_in_models = _recently_seen(_LAST_MODELS_LISTED, base_url, model, now)
     return state.failures, cooldown
 
 
@@ -523,16 +586,59 @@ def _clear_local_circuit(base_url: str, kind: str, model: str = "") -> None:
     _LOCAL_CIRCUITS.pop((base_url, kind, model), None)
 
 
-def _clear_local_circuits_for_models(base_url: str, installed: list[str] | set[str]) -> None:
-    """Clear idle connect/404 circuits proven healthy by a successful /v1/models read."""
+def _clear_idle_connect_circuit(base_url: str) -> None:
     connect = _LOCAL_CIRCUITS.get((base_url, "connect", ""))
     if connect is not None and not connect.probing:
         _LOCAL_CIRCUITS.pop((base_url, "connect", ""), None)
+
+
+def _note_local_models(base_url: str, installed: list[str] | set[str]) -> None:
+    """Update readiness memory after a successful GET /v1/models read."""
+    _clear_idle_connect_circuit(base_url)
+    now = _circuit_clock()
     present = set(installed)
+    _LAST_MODELS_LISTED[base_url] = {m: now for m in present}
     for key in list(_LOCAL_CIRCUITS):
-        if key[0] == base_url and key[1] == "model_404" and key[2] in present:
-            if not _LOCAL_CIRCUITS[key].probing:
-                _LOCAL_CIRCUITS.pop(key, None)
+        if key[0] != base_url or key[1] != "model_404":
+            continue
+        state = _LOCAL_CIRCUITS[key]
+        if state.probing:
+            continue
+        if key[2] in present:
+            if not state.seen_in_models:
+                state.open = False
+                state.missing_in_inventory = False
+                state.seen_in_models = True
+        else:
+            state.seen_in_models = False
+
+
+def _note_local_status(base_url: str, rows: list[dict[str, Any]]) -> None:
+    """Update readiness memory after a successful GET /v1/models/status read."""
+    _clear_idle_connect_circuit(base_url)
+    now = _circuit_clock()
+    loaded = {row["id"] for row in rows if row.get("loaded", False)}
+    _LAST_STATUS_LOADED[base_url] = {m: now for m in loaded}
+    for key in list(_LOCAL_CIRCUITS):
+        if key[0] != base_url or key[1] != "model_404":
+            continue
+        state = _LOCAL_CIRCUITS[key]
+        if state.probing:
+            continue
+        if key[2] in loaded:
+            if not state.seen_in_status:
+                state.open = False
+                state.missing_in_inventory = False
+                state.seen_in_status = True
+        else:
+            state.seen_in_status = False
+
+
+def _note_local_load(base_url: str, model: str) -> None:
+    """Clear circuits after an explicit POST /v1/models/{model}/load succeeds."""
+    _clear_idle_connect_circuit(base_url)
+    _LOCAL_CIRCUITS.pop((base_url, "model_404", model), None)
+    _LAST_STATUS_LOADED.setdefault(base_url, {})[model] = _circuit_clock()
 
 
 # About one prompt token per 300 base64 characters of 16 kHz, 16-bit mono WAV
@@ -842,97 +948,110 @@ class OMLXClient:
     def _circuit_base(self) -> str:
         return getattr(self, "base_url", "") or f"instance:{id(self)}"
 
-    async def _guard_local_chat_circuit(self, model: str) -> list[_LocalCircuit]:
+    async def _guard_local_chat_circuit(self, model: str) -> None:
         """Enforce the managed local circuit breaker before POST /chat/completions.
 
-        - While cooldown is open (or another caller is probing), fast-fails with
-          `ModelUnavailableCooldownError` so zero chat requests hit the engine.
-        - Once cooldown expires (half-open), re-checks `GET /v1/models` first:
-          if the engine is still unreachable or the model is still absent,
-          advances exponential backoff and raises without sending a chat POST.
-        - Returns the circuit state object(s) held in `probing=True` so the
-          caller clears `probing` in a `finally` block (or clears the circuit
-          completely on a 2xx response).
+        - While cooldown is open (or another caller is probing `/v1/models`),
+          fast-fails with `ModelUnavailableCooldownError` so zero chat requests
+          hit the engine.
+        - Once cooldown expires (half-open), re-checks `GET /v1/models` with
+          single-flight `probing` held ONLY across that probe (never across
+          generation, so a slow background answer cannot block user turns).
+        - If `model` is now listed, closes the circuit (`open = False`) so
+          concurrent callers can proceed while retaining `failures` until 2xx
+          clears it (catching flapping 404s).
+        - If `model` stays unlisted past `LOCAL_404_DIRECT_PROBE_AFTER` failures
+          (30s cap reached), permits one bounded direct chat probe per 30s
+          window so an unlisted model/alias is never locked out permanently.
         """
         if not getattr(self, "managed", False):
-            return []
+            return
         base = self._circuit_base()
         connect_state = _LOCAL_CIRCUITS.get((base, "connect", ""))
         model_state = _LOCAL_CIRCUITS.get((base, "model_404", model))
-        if connect_state is None and model_state is None:
-            return []
+        connect_open = connect_state is not None and connect_state.open
+        model_open = model_state is not None and model_state.open
+        if not connect_open and not model_open:
+            return
 
         now = _circuit_clock()
-        for kind, state in (("connect", connect_state), ("model_404", model_state)):
+        for kind, state in (("connect", connect_state if connect_open else None),
+                            ("model_404", model_state if model_open else None)):
             if state is None:
                 continue
             if state.probing or now < state.cooldown_until:
                 remaining = max(0.0, state.cooldown_until - now)
-                label = _model_label(model)
-                msg = (
-                    "Harbor's local AI engine isn't reachable yet. Try again in a moment."
-                    if kind == "connect" else
-                    f"Harbor's model ({label}) isn't ready in the local AI engine yet. Try again in a moment."
-                )
                 raise ModelUnavailableCooldownError(
-                    msg, retry_after=remaining, failures=state.failures, model=model, cause=kind,
+                    _cooldown_message(kind, model, missing_in_inventory=state.missing_in_inventory,
+                                      failures=state.failures),
+                    retry_after=remaining, failures=state.failures, model=model, cause=kind,
                 )
 
-        # Half-open: single-flight re-check against GET /v1/models before any chat POST.
+        # Half-open: single-flight re-check against GET /v1/models.
+        # Release `probing` in `finally` immediately after `/v1/models` returns.
         held: list[_LocalCircuit] = []
-        if connect_state is not None:
+        if connect_open and connect_state is not None:
             connect_state.probing = True
             held.append(connect_state)
-        if model_state is not None:
+        if model_open and model_state is not None:
             model_state.probing = True
             held.append(model_state)
 
         try:
-            installed = await self.models()
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            try:
+                installed = await self.models()
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                failures, cooldown = _record_local_circuit_failure(base, "connect", "")
+                log.warning("local engine still unreachable on /v1/models probe; backing off %.1fs (attempt %d)",
+                            cooldown, failures)
+                raise ModelUnavailableCooldownError(
+                    _cooldown_message("connect", model, missing_in_inventory=False, failures=failures),
+                    retry_after=cooldown, failures=failures, model=model, cause="connect",
+                ) from exc
+            except (httpx.HTTPError, ModelLoadError, TimeoutError, OSError) as exc:
+                fail_kind = "connect" if connect_open else "model_404"
+                fail_model = "" if fail_kind == "connect" else model
+                failures, cooldown = _record_local_circuit_failure(base, fail_kind, fail_model)
+                log.warning("local engine /v1/models probe failed (%s); backing off %.1fs (attempt %d)",
+                            type(exc).__name__, cooldown, failures)
+                raise ModelUnavailableCooldownError(
+                    _cooldown_message(fail_kind, model, missing_in_inventory=False, failures=failures),
+                    retry_after=cooldown, failures=failures, model=model, cause=fail_kind,
+                ) from exc
+        finally:
             for s in held:
                 s.probing = False
-            failures, cooldown = _record_local_circuit_failure(base, "connect", "")
-            log.warning("local engine still unreachable on /v1/models probe; backing off %.1fs (attempt %d)",
-                        cooldown, failures)
-            raise ModelUnavailableCooldownError(
-                "Harbor's local AI engine isn't reachable yet. Try again in a moment.",
-                retry_after=cooldown, failures=failures, model=model, cause="connect",
-            ) from exc
-        except (httpx.HTTPError, ModelLoadError, TimeoutError, OSError) as exc:
-            for s in held:
-                s.probing = False
-            fail_kind = "connect" if connect_state is not None else "model_404"
-            fail_model = "" if fail_kind == "connect" else model
-            failures, cooldown = _record_local_circuit_failure(base, fail_kind, fail_model)
-            log.warning("local engine /v1/models probe failed (%s); backing off %.1fs (attempt %d)",
-                        type(exc).__name__, cooldown, failures)
-            raise ModelUnavailableCooldownError(
-                f"Harbor's model ({_model_label(model)}) isn't ready in the local AI engine yet. "
-                "Try again in a moment.",
-                retry_after=cooldown, failures=failures, model=model, cause=fail_kind,
-            ) from exc
-        except BaseException:
-            for s in held:
-                s.probing = False
-            raise
 
         # /v1/models succeeded: the engine is reachable again.
-        if connect_state is not None:
+        if connect_open:
             _clear_local_circuit(base, "connect", "")
-            held = [s for s in held if s is not connect_state]
 
-        if model_state is not None and model not in installed:
-            model_state.probing = False
-            failures, cooldown = _record_local_circuit_failure(base, "model_404", model)
+        if model_open and model_state is not None:
+            if model in installed:
+                # Model is listed: allow chat traffic immediately without holding any
+                # probe lock across generation. Keep `failures` until 2xx clears the
+                # entry so a flapping 404 right after /v1/models keeps doubling backoff.
+                model_state.open = False
+                model_state.missing_in_inventory = False
+                model_state.seen_in_models = True
+                return
+            model_state.missing_in_inventory = True
+            model_state.seen_in_models = False
+            if model_state.failures >= LOCAL_404_DIRECT_PROBE_AFTER:
+                # Backoff has reached the 30s ceiling: allow ONE bounded direct chat
+                # probe for this caller while holding the 30s cooldown against any
+                # concurrent callers until a 2xx clears the circuit.
+                model_state.cooldown_until = _circuit_clock() + LOCAL_404_MAX_COOLDOWN_S
+                return
+            failures, cooldown = _record_local_circuit_failure(
+                base, "model_404", model, missing_in_inventory=True,
+            )
             log.warning("local model %s still absent from /v1/models; backing off %.1fs (attempt %d)",
                         model, cooldown, failures)
             raise ModelUnavailableCooldownError(
-                f"Harbor's model ({_model_label(model)}) isn't ready in the local AI engine yet. "
-                "Try again in a moment.",
+                _cooldown_message("model_404", model, missing_in_inventory=True, failures=failures),
                 retry_after=cooldown, failures=failures, model=model, cause="model_404",
             )
-        return held
 
     def _record_local_chat_404(self, model: str) -> None:
         if not getattr(self, "managed", False):
@@ -954,33 +1073,6 @@ class OMLXClient:
         base = self._circuit_base()
         _clear_local_circuit(base, "connect", "")
         _clear_local_circuit(base, "model_404", model)
-
-    async def wait_for_model(self, model: str, *, max_attempts: int = 6,
-                             timeout: float | None = None) -> bool:
-        """Poll `GET /v1/models` with bounded exponential backoff until `model` is
-        registered, instead of hammering `/v1/chat/completions` during startup.
-
-        Returns True once `model` appears in `/v1/models`, or False if `max_attempts`
-        or `timeout` is exhausted. Never raises on transient startup failures.
-        """
-        deadline = None if timeout is None else _circuit_clock() + max(0.0, float(timeout))
-        for attempt in range(1, max(1, int(max_attempts)) + 1):
-            try:
-                if model in await self.models():
-                    self._clear_local_chat_circuits(model)
-                    return True
-            except (httpx.HTTPError, ModelLoadError, TimeoutError, OSError):
-                pass
-            if attempt >= max_attempts:
-                return False
-            delay = _backoff_seconds(attempt, LOCAL_404_BASE_COOLDOWN_S, LOCAL_404_MAX_COOLDOWN_S)
-            if deadline is not None:
-                remaining = deadline - _circuit_clock()
-                if remaining <= 0:
-                    return False
-                delay = min(delay, remaining)
-            await _circuit_sleep(delay)
-        return False
 
     def _check_response(self, response):
         if self.managed and response.headers.get("x-harbor-guard-refusal") == "1":
@@ -1375,34 +1467,39 @@ class OMLXClient:
         if data.get("status") not in ("ok", "healthy"):
             raise ModelLoadError("Inference health unavailable")
         if getattr(self, "managed", False):
-            connect = _LOCAL_CIRCUITS.get((self._circuit_base(), "connect", ""))
-            if connect is not None and not connect.probing:
-                _clear_local_circuit(self._circuit_base(), "connect", "")
+            _clear_idle_connect_circuit(self._circuit_base())
         return {"status": "ok"}
 
     async def models(self) -> list[str]:
         if getattr(self, "_owned_engine", False):
             ids = [row["id"] for row in (await self.status())["models"]]
-            _clear_local_circuits_for_models(self._circuit_base(), ids)
+            _note_local_models(self._circuit_base(), ids)
             return ids
         data = await self._readiness_mapping(self.api_prefix + "/models", self.provider.inventory_bytes)
         ids = [m["id"] for m in self._model_rows(data, "data", self.provider.inventory_rows)]
         if getattr(self, "managed", False):
-            _clear_local_circuits_for_models(self._circuit_base(), ids)
+            _note_local_models(self._circuit_base(), ids)
         return ids
 
     async def status(self) -> dict[str, Any]:
         if getattr(self, "_owned_engine", False):
             import asyncio
             from service.engine.linux import runtime
-            return {"models": await asyncio.to_thread(runtime.current().rows)}
+            rows = await asyncio.to_thread(runtime.current().rows)
+            _note_local_status(self._circuit_base(), rows)
+            return {"models": rows}
         if self._plain_engine():
             # One process, one model, always resident: what it lists is what is loaded.
-            return {"models": [{"id": model, "loaded": True} for model in await self.models()]}
+            rows = [{"id": model, "loaded": True} for model in await self.models()]
+            if getattr(self, "managed", False):
+                _note_local_status(self._circuit_base(), rows)
+            return {"models": rows}
         if not self.provider.omlx_health:
             raise EndpointConfigurationError("Provider has no oMLX residency API")
         data = await self._readiness_mapping("/v1/models/status", 1024 * 1024)
-        self._model_rows(data, "models")
+        rows = self._model_rows(data, "models")
+        if getattr(self, "managed", False):
+            _note_local_status(self._circuit_base(), rows)
         return data
 
     async def loaded_models(self) -> list[str]:
@@ -1437,6 +1534,7 @@ class OMLXClient:
         if getattr(self, "_owned_engine", False):
             from service.engine.linux import runtime
             await runtime.ensure_chat()
+            _note_local_load(self._circuit_base(), model)
             return
         if self._plain_engine():
             await self._served(model)
@@ -1453,6 +1551,7 @@ class OMLXClient:
             # the load route still reports its plain HTTP error instead.
             raise ModelNotDownloadedError(await _download_progress(model)) from None
         self._check_response(r)
+        _note_local_load(self._circuit_base(), model)
 
     async def _served(self, model: str) -> None:
         """llama-server loads nothing on request: `model` must be the one it serves."""
@@ -1712,8 +1811,8 @@ class OMLXClient:
         # engine activity for every readiness proof (see engine_epoch).
         # Its wall time teaches the speed estimate only when nothing else used the
         # engine from start to end (no other generation, load or unload).
-        guard_circuit = getattr(self, "_guard_local_chat_circuit", None)
-        probing_circuits = await guard_circuit(model) if (self.managed and guard_circuit is not None) else []
+        if self.managed:
+            await self._guard_local_chat_circuit(model)
         alone = self.managed and _epoch_call(engine_epoch, "quiet", False)
         engine_epoch.begin()
         epoch_at_start = _epoch_call(engine_epoch, "current", None)
@@ -1729,15 +1828,12 @@ class OMLXClient:
                     else:
                         r = await self._client.post(self.api_prefix + "/chat/completions", json=payload)
                 except (httpx.ConnectError, httpx.ConnectTimeout):
-                    if (rec := getattr(self, "_record_local_connect_error", None)) is not None:
-                        rec()
+                    self._record_local_connect_error()
                     raise
                 if r.status_code == 404:
-                    if (rec := getattr(self, "_record_local_chat_404", None)) is not None:
-                        rec(model)
+                    self._record_local_chat_404(model)
                 self._check_response(r)
-                if (clr := getattr(self, "_clear_local_chat_circuits", None)) is not None:
-                    clr(model)
+                self._clear_local_chat_circuits(model)
                 data = self._completion_data(r)
             else:
                 output_limit, wire_limit = self._remote_limits(max_tokens)
@@ -1784,8 +1880,6 @@ class OMLXClient:
                 _observe_local_call(messages, data, time.monotonic() - started)
             return data
         finally:
-            for circuit in probing_circuits:
-                circuit.probing = False
             _power_call_ended(power_call)
             idle.end(self.activity_key(model))
             engine_epoch.end()
@@ -1917,8 +2011,8 @@ class OMLXClient:
         output_size = 0
         metadata_size = 0
         output_limit, wire_limit = self._remote_limits(max_tokens)
-        guard_circuit = getattr(self, "_guard_local_chat_circuit", None)
-        probing_circuits = await guard_circuit(model) if (self.managed and guard_circuit is not None) else []
+        if self.managed:
+            await self._guard_local_chat_circuit(model)
         engine_epoch.begin()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
@@ -1929,12 +2023,10 @@ class OMLXClient:
                                                 json=payload, headers=headers)
                 async with stream_cm as r:
                     if self.managed and r.status_code == 404:
-                        if (rec := getattr(self, "_record_local_chat_404", None)) is not None:
-                            rec(model)
+                        self._record_local_chat_404(model)
                     await self._check_stream_response(r)
                     if self.managed:
-                        if (clr := getattr(self, "_clear_local_chat_circuits", None)) is not None:
-                            clr(model)
+                        self._clear_local_chat_circuits(model)
                     lines = (r.aiter_lines() if self.managed
                              else self._remote_lines(r, wire_limit))
                     async for line in lines:
@@ -2028,12 +2120,9 @@ class OMLXClient:
                                 slot["arguments"] += fn["arguments"]
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if self.managed:
-                    if (rec := getattr(self, "_record_local_connect_error", None)) is not None:
-                        rec()
+                    self._record_local_connect_error()
                 raise
         finally:
-            for circuit in probing_circuits:
-                circuit.probing = False
             _power_call_ended(power_call)
             idle.end(self.activity_key(model))
             engine_epoch.end()
