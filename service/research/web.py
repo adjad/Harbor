@@ -27,7 +27,9 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlparse, urlunparse
 
 import httpx
-from pypdf import PdfReader
+# Lazy-loaded from pypdf on first PDF extraction so cold boot avoids importing
+# pypdf + Pillow (~8-10 MB). Kept as a module attribute so tests can patch it.
+PdfReader = None
 
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36 HarborResearch/1.0")
@@ -786,7 +788,11 @@ def _extract_pdf(data: bytes) -> tuple[str, str]:
         except ValueError as exc:
             raise WebError(f"could not read PDF: {exc}") from None
     try:
-        reader = PdfReader(io.BytesIO(data))
+        reader_cls = PdfReader
+        if reader_cls is None:
+            from pypdf import PdfReader as _PdfReader
+            reader_cls = _PdfReader
+        reader = reader_cls(io.BytesIO(data))
         title = str((reader.metadata or {}).get("/Title") or "")
         pages = []
         for page in reader.pages[:80]:

@@ -112,13 +112,40 @@ final class HarborWindowController {
             closeObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: win, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.closing = true }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.closing = true
+                    self.store.trimIdleConversations(keepSelected: true)
+                    // Tear down the NSWindow + NSHostingView backing store on the
+                    // next run-loop turn (after AppKit finishes willClose) so a
+                    // closed companion window doesn't hold Retina CoreAnimation
+                    // surfaces and SwiftUI state in memory while Harbor sits in the notch.
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.closing else { return }
+                        self.releaseBackingWindow()
+                    }
+                }
             }
         }
         closing = false
         NSApp.activate(ignoringOtherApps: true)
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Release the backing NSWindow and SwiftUI hosting view when closed.
+    /// All state lives in `store` and `navigation`, and AppKit's frame autosave
+    /// restores the exact size/position the next time the window opens.
+    func releaseBackingWindow() {
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
+        }
+        if let win = window {
+            win.contentView = nil
+            window = nil
+        }
+        closing = false
     }
 
     static let preferredSize = NSSize(width: 1120, height: 740)

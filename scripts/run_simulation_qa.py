@@ -795,6 +795,9 @@ ADDITIONAL_FULL_TESTS = {
     # Save memory: a fake client and clock, settings in tmp_path; one read-only
     # sysctl of macOS memory pressure (unknown when denied), no engine or model.
     "tests/test_memory_saver.py",
+    # Non-model memory trim: lazy imports, compact Smart Search arrays, SQLite shrink,
+    # idle Laya/MCP sleep, and /diagnostics/memory; isolated tmp_path and fake sh child.
+    "tests/test_memory_trim.py",
     # Other models on the user's oMLX.app: fake clients and mock transports, settings
     # in tmp_path, no engine, model or port. Same one read-only sysctl as above.
     "tests/test_omlx_other_models.py",

@@ -38,6 +38,19 @@ async def _pass(client: OMLXClient, resync: Callable[[], None] | None = None) ->
     (service/stage_mode.py) the timer unloads nothing; the saved minutes are untouched.
     `resync` re-pins keep-warm first: the roles can move to a model downloaded since
     the last Settings save, and both the saver and the timer go by keep-warm."""
+    try:
+        from service import memory_trim
+        memory_trim.maybe_trim_idle()
+    except Exception as exc:  # noqa: BLE001 — non-model trim is always best-effort
+        log.debug("non-model memory trim failed: %s", type(exc).__name__)
+    if not idle.foreground_busy():
+        try:
+            import sys
+            mcp_mod = sys.modules.get("service.mcp")
+            if mcp_mod is not None and hasattr(mcp_mod, "manager"):
+                await mcp_mod.manager.sleep_idle_servers()
+        except Exception as exc:  # noqa: BLE001 — best-effort sidecar sleep
+            log.debug("idle MCP sleep failed: %s", type(exc).__name__)
     if not getattr(client, "managed", True):
         return
     if resync is not None:

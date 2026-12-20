@@ -104,6 +104,15 @@ class _LexicalIndex:
 _LEXICAL: _LexicalIndex | None = None
 
 
+def clear_lexical_index() -> bool:
+    """Drop the cached BM25 tool index during deep-idle memory trims."""
+    global _LEXICAL
+    if _LEXICAL is None:
+        return False
+    _LEXICAL = None
+    return True
+
+
 def _signature() -> tuple[tuple[str, tuple[str, ...], str], ...]:
     return tuple((name, tuple(tool.aliases), tool.effective_retrieval_description)
                  for name, tool in _registry.REGISTRY.items() if is_tool_searchable(name))

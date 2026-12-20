@@ -144,6 +144,7 @@ class ResearchStore:
             try:
                 db = sqlite3.connect(str(path), check_same_thread=False)
                 db.row_factory = sqlite3.Row
+                db.execute("PRAGMA cache_size=-1000")
                 self._db = db
                 db.executescript(_SCHEMA)
                 self._migrate()
