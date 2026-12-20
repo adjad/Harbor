@@ -2007,5 +2007,104 @@ struct FirstRunSetupChecks {
         check(EngineSettingsView.externalChoiceTitle(offered: true) == "My installed oMLX"
               && EngineSettingsView.externalChoiceTitle(offered: false).contains("not found"),
               "Greyed out, the item says why")
+
+        // UpdaterBundlePruner: automatic pruning of .Harbor-backup-*.app and stale .Harbor-staged-*.app
+        // bundles, strictly validated with lstat and disposable temp folders only.
+        check(UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Applications/Harbor.app", home: "/Users/sam")
+              && UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Users/sam/Applications/Harbor.app", home: "/Users/sam"),
+              "Launch pruning runs for Harbor.app in /Applications or ~/Applications")
+        check(!UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Applications/.Harbor-backup-123.app", home: "/Users/sam")
+              && !UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Users/sam/Downloads/Harbor.app", home: "/Users/sam")
+              && !UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Users/sam/code/Harbor/.build/Harbor.app", home: "/Users/sam")
+              && !UpdaterBundlePruner.shouldPruneOnLaunch(bundlePath: "/Applications/Sub/Harbor.app", home: "/Users/sam"),
+              "Launch pruning refuses backups, Downloads, build trees, and nested subfolders")
+        check(UpdaterBundlePruner.isBackupBundleName(".Harbor-backup-4545581455af768739d3dec7fabb1b06.app")
+              && !UpdaterBundlePruner.isBackupBundleName(".Harbor-backup-.app")
+              && !UpdaterBundlePruner.isBackupBundleName(".Harbor-backup-a..b.app")
+              && !UpdaterBundlePruner.isBackupBundleName("Harbor.app")
+              && UpdaterBundlePruner.isStagedBundleName(".Harbor-staged-abc123.app")
+              && UpdaterBundlePruner.isStagedBundleName(".Harbor-moving-1234-ABCD.app")
+              && !UpdaterBundlePruner.isStagedBundleName(".Harbor-staged-.app"),
+              "Backup and staged bundle name matching is strict")
+
+        let pruneScratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("harbor-prune-\(UUID().uuidString)")
+        let pruneApps = pruneScratch.appendingPathComponent("Applications")
+        let preciousDir = pruneScratch.appendingPathComponent("precious")
+        defer { try? FileManager.default.removeItem(at: pruneScratch) }
+        try! FileManager.default.createDirectory(at: pruneApps, withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: preciousDir, withIntermediateDirectories: true)
+        let preciousFile = preciousDir.appendingPathComponent("keep.txt")
+        try! Data("keep".utf8).write(to: preciousFile)
+
+        let baseNow = Date(timeIntervalSince1970: 1_700_010_000)
+        func makePruneBundle(_ name: String, mtime: Date) -> URL {
+            let url = pruneApps.appendingPathComponent(name)
+            try! FileManager.default.createDirectory(at: url.appendingPathComponent("Contents"),
+                                                     withIntermediateDirectories: true)
+            try! FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+            return url
+        }
+
+        let activeHarbor = makePruneBundle("Harbor.app", mtime: baseNow.addingTimeInterval(-9000))
+        let safariApp = makePruneBundle("Safari.app", mtime: baseNow.addingTimeInterval(-9000))
+        let fiveBackups = (0..<5).map { i in
+            makePruneBundle(".Harbor-backup-000\(i).app", mtime: baseNow.addingTimeInterval(Double(-5000 + i * 60)))
+        }
+        let staleStaged = makePruneBundle(".Harbor-staged-old.app", mtime: baseNow.addingTimeInterval(-7200))
+        let staleMoving = makePruneBundle(".Harbor-moving-old.app", mtime: baseNow.addingTimeInterval(-7200))
+        let recentStaged = makePruneBundle(".Harbor-staged-recent.app", mtime: baseNow.addingTimeInterval(-120))
+        let excludedStaged = makePruneBundle(".Harbor-staged-active.app", mtime: baseNow.addingTimeInterval(-9000))
+        let symBackup = pruneApps.appendingPathComponent(".Harbor-backup-link.app")
+        let symStaged = pruneApps.appendingPathComponent(".Harbor-staged-link.app")
+        try! FileManager.default.createSymbolicLink(at: symBackup, withDestinationURL: preciousDir)
+        try! FileManager.default.createSymbolicLink(at: symStaged, withDestinationURL: preciousDir)
+        let regularBackupFile = pruneApps.appendingPathComponent(".Harbor-backup-plain.app")
+        try! Data("plain".utf8).write(to: regularBackupFile)
+
+        var pruneLogs: [String] = []
+        let pruneReport = UpdaterBundlePruner.prune(
+            in: pruneApps,
+            excludeNames: [excludedStaged.lastPathComponent],
+            now: baseNow,
+            environment: [:],
+            log: { pruneLogs.append($0) }
+        )
+        check(pruneReport.keptBackups.map(\.lastPathComponent) == [fiveBackups[4].lastPathComponent],
+              "Swift pruner keeps only the 1 newest backup out of 5")
+        check(Set(pruneReport.removedBackups.map(\.lastPathComponent))
+              == Set(fiveBackups.prefix(4).map(\.lastPathComponent)),
+              "Swift pruner removes the 4 older backups")
+        check(Set(pruneReport.removedStaged.map(\.lastPathComponent))
+              == Set([staleStaged.lastPathComponent, staleMoving.lastPathComponent]),
+              "Swift pruner removes stale staged and moving bundles")
+        check(pruneReport.skippedStaged.map(\.lastPathComponent) == [recentStaged.lastPathComponent],
+              "Swift pruner skips recent staged bundles")
+        check(FileManager.default.fileExists(atPath: activeHarbor.path)
+              && FileManager.default.fileExists(atPath: safariApp.path)
+              && FileManager.default.fileExists(atPath: excludedStaged.path)
+              && FileManager.default.fileExists(atPath: regularBackupFile.path)
+              && FileManager.default.fileExists(atPath: preciousFile.path)
+              && (try? FileManager.default.destinationOfSymbolicLink(atPath: symBackup.path)) != nil
+              && (try? FileManager.default.destinationOfSymbolicLink(atPath: symStaged.path)) != nil,
+              "Swift pruner never touches Harbor.app, unrelated apps, excluded paths, regular files, or symlinks")
+
+        // Symlinked apps directory itself is refused.
+        let symAppsDir = pruneScratch.appendingPathComponent("AppsLink")
+        try! FileManager.default.createSymbolicLink(at: symAppsDir, withDestinationURL: pruneApps)
+        let symDirReport = UpdaterBundlePruner.prune(
+            in: symAppsDir, keepBackups: 0, staleStagedAge: 0, now: baseNow, environment: [:],
+            log: { pruneLogs.append($0) }
+        )
+        check(symDirReport.removedBackups.isEmpty && !symDirReport.errors.isEmpty
+              && FileManager.default.fileExists(atPath: fiveBackups[4].path),
+              "Swift pruner refuses symlinked Applications directories")
+
+        // Invalid HARBOR_KEEP_APP_BACKUPS logs and defaults safely to 1.
+        var badEnvLogs: [String] = []
+        check(UpdaterBundlePruner.resolveKeepBackups(environment: ["HARBOR_KEEP_APP_BACKUPS": "nope"],
+                                                     log: { badEnvLogs.append($0) }) == 1
+              && !badEnvLogs.isEmpty,
+              "Invalid HARBOR_KEEP_APP_BACKUPS falls back to 1 with a log message")
     }
 }

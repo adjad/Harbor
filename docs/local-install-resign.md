@@ -90,5 +90,15 @@ its peer requirement from configuration per browser; nothing calls `SecCodeCopyS
 `build-info.json` and the bundle manifest are compared only against artifacts; the gate's
 host-busy detection and the pipeline's `distributed-signature` steps act on the artifact.
 
+**Automatic backup and staging pruning.** Pass `--swap` to atomically move `--output` into
+`--installed` (backing up the previous bundle to `.Harbor-backup-<hex>.app` in the same
+directory). Both verified `resign_local_install.py` runs (and `--prune-only`) and Harbor
+itself on launch from `/Applications/Harbor.app` or `~/Applications/Harbor.app`
+(`UpdaterBundlePruner.swift`) retain at most `HARBOR_KEEP_APP_BACKUPS` (default `1`) newest
+`.Harbor-backup-*.app` bundle and remove abandoned `.Harbor-staged-*.app` bundles older than
+`HARBOR_STALE_STAGED_AGE_SECONDS` (default `3600` seconds). Symlinks, `Harbor.app`, active
+staging outputs, and unrelated `.app` bundles are never touched, and permission errors log a
+warning without failing the install or launch.
+
 **Live pass criterion.** Install main re-signed; grant Calendar/Reminders/FDA once; do a
 second no-op reinstall of the same main, re-signed; the grants must stay with no prompt.
