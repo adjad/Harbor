@@ -1194,6 +1194,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_quality_022.py",
     "tests/test_day_quality_022.py",
     "tests/test_ask_quality_022.py",
+    # Live streaming for read-only Ask turns, inline think/claim gates, and live status labels:
+    # scripted chunked clients and synthetic tools only; no model, Keychain, or network.
+    "tests/test_readonly_ask_streaming.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
