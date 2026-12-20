@@ -135,8 +135,10 @@ from service import skills
 from service.browser.link import turn as browser_turn
 from service.mcp import manager as mcp_manager
 from service.search import engine as search_engine, embedder as search_embedder
-from service.research import ResearchManager
 from service.research import cache as research_cache
+# Lazy-loaded on first research use so cold boot doesn't pull research.orchestrator
+# or open research.db until needed. Kept as a module attribute so tests can patch it.
+ResearchManager = None
 
 _LOCAL_PROVIDER_PROBE_TIMEOUT_SECONDS = 35
 _local_provider_operation_lock = threading.Lock()
@@ -335,13 +337,31 @@ class _ResearchUnavailable:
 
 def _open_research():
     try:
-        return ResearchManager()
+        cls = ResearchManager
+        if cls is None:
+            from service.research.orchestrator import ResearchManager as cls
+        return cls()
     except Exception as exc:  # noqa: BLE001 — research must never keep the service down
         print(f"[research] storage unavailable ({type(exc).__name__}: {exc})", flush=True)
         return _ResearchUnavailable()
 
 
-research_manager = _open_research()
+class _LazyResearchManager:
+    """Defers importing ResearchManager and opening research.db until first use."""
+
+    def __init__(self) -> None:
+        self._target = None
+
+    def _resolve(self):
+        if self._target is None:
+            self._target = _open_research()
+        return self._target
+
+    def __getattr__(self, name: str):
+        return getattr(self._resolve(), name)
+
+
+research_manager = _LazyResearchManager()
 
 ROLE_SYSTEM = {
     "coding": "You are an expert software engineer. Write correct, idiomatic, "
@@ -606,7 +626,11 @@ async def lifespan(app: FastAPI):
     # a fresh install has nothing to purge, and a failure here must not block
     # startup.
     try:
-        research_manager.store.purge_stale_bodies()
+        from service.paths import MOE_DIR
+        if (not isinstance(research_manager, _LazyResearchManager)
+                or research_manager._target is not None
+                or (MOE_DIR / "research.db").exists()):
+            research_manager.store.purge_stale_bodies()
         research_cache.purge_older_than()
     except Exception:  # noqa: BLE001
         pass
@@ -2504,6 +2528,13 @@ async def models_memory() -> dict[str, Any]:
             size += extra
         resident.append({"id": row["id"], "bytes": size if measured else None})
     return {"available": True, "models": resident}
+
+
+@app.get("/diagnostics/memory")
+async def diagnostics_memory() -> dict[str, Any]:
+    """Read-only non-model backend memory summary (footprint, RSS, caches, last trim)."""
+    from service import memory_trim
+    return memory_trim.process_memory_snapshot()
 
 
 @app.post("/unload_agent")

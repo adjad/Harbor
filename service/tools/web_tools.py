@@ -25,12 +25,14 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from service.research.web import (WebError, _SSRF_MESSAGE_PREFIXES,
-                                  fetch_page as research_fetch_page,
-                                  render_search_results, search_web, short_text_fetch)
 from service import region
 from service.tools.registry import DisplayOnlyToolResult, PublicSearchToolResult, register
 from service.tools.untrusted import WEB_PAGE, fence, neutralize
+
+
+def _research_web():
+    from service.research import web as research_web
+    return research_web
 
 MAX_CHARS = 3000
 _TAG_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.I | re.S)
@@ -111,11 +113,12 @@ def _fetch_failure_hint(url: str, exc: Exception) -> str:
     A refusal gets none: a blocked local address must not be retried another
     way, and a refused redirect already names the host to ask for.
     """
+    rw = _research_web()
     message = str(exc)
-    if isinstance(exc, WebError) and (message.startswith(_SSRF_MESSAGE_PREFIXES)
-                                      or message.startswith("redirect to a different host")):
+    if isinstance(exc, rw.WebError) and (message.startswith(rw._SSRF_MESSAGE_PREFIXES)
+                                        or message.startswith("redirect to a different host")):
         return ""
-    status = _HTTP_STATUS_RE.match(message) if isinstance(exc, WebError) else None
+    status = _HTTP_STATUS_RE.match(message) if isinstance(exc, rw.WebError) else None
     return _recovery_hint(url, status=int(status.group(1)) if status else None)
 
 
@@ -1782,9 +1785,10 @@ async def web_search(query: str, limit: int = 6) -> str:
     try:
         if _current_news_intent(query):
             return await current_news(query, limit=limit)
-        hits = await search_web(query, limit=max(1, min(int(limit), 10)))
+        rw = _research_web()
+        hits = await rw.search_web(query, limit=max(1, min(int(limit), 10)))
         return PublicSearchToolResult(
-            render_search_results(hits),
+            rw.render_search_results(hits),
             model_text=_public_search_model_evidence(hits),
             cloud_display=_public_search_display(hits))
     except Exception as exc:  # noqa: BLE001
@@ -2836,8 +2840,9 @@ async def web_fetch(url: str) -> str:
         # Research drops pages under 120 characters as too thin to cite. Here a
         # short body is often the whole answer (the crypto recipe above returns
         # about 26 characters of JSON), so any non-empty response comes back.
-        with short_text_fetch():
-            page = await research_fetch_page(url)
+        rw = _research_web()
+        with rw.short_text_fetch():
+            page = await rw.fetch_page(url)
     except Exception as exc:  # noqa: BLE001
         return f"(fetch failed: {type(exc).__name__}: {exc}){_fetch_failure_hint(url, exc)}"
     # The page is fenced as untrusted, as web_search's snippets already are

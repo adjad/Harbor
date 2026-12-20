@@ -173,6 +173,8 @@ class FactStore:
         # unlinked from the row. Per connection; this store does the deletes.
         self._db.execute('PRAGMA secure_delete=ON')
         self._lock = threading.RLock()
+        from service.memory_trim import configure_sqlite_connection
+        configure_sqlite_connection(self._db, self._lock)
         self._fts = True
         # DDL and data migration share one rollback boundary. Legacy provenance
         # stays unknown: migration does not claim that old rows were user quotes.

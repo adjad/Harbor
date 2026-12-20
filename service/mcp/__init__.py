@@ -39,6 +39,7 @@ import asyncio
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 from service import mcp_file
@@ -54,6 +55,10 @@ _LINE_LIMIT_BYTES = 16 * 1024 * 1024
 _HANDSHAKE_TIMEOUT_S = 20.0
 _CALL_TIMEOUT_S = 90.0
 _MAX_RESULT_CHARS = 8000
+# Idle timeout before sleeping the heavy google_workspace MCP subprocess
+# (reclaiming its Python child process and retiring its temp credential files
+# until the next Workspace tool call wakes it transparently).
+_IDLE_SLEEP_S = 900.0
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -81,6 +86,10 @@ class MCPServer:
         self._pending: dict[int, asyncio.Future] = {}
         self._reader: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
+        self._wake_lock = asyncio.Lock()
+        self._last_used_at: float = 0.0
+        self._in_flight: int = 0
+        self.sleeping: bool = False
 
     @property
     def running(self) -> bool:
@@ -138,6 +147,8 @@ class MCPServer:
             await self.stop()
             return False
         self.error = ""
+        self.sleeping = False
+        self._last_used_at = time.monotonic()
         return True
 
     async def _handshake(self) -> None:
@@ -218,13 +229,51 @@ class MCPServer:
         finally:
             self._pending.pop(mid, None)
 
+    async def ensure_running(self) -> bool:
+        """Wake a sleeping MCP server on demand before a tool call."""
+        if self.running:
+            return True
+        if not self.sleeping:
+            return False
+        async with self._wake_lock:
+            if self.running:
+                return True
+            if not self.sleeping:
+                return False
+            return await self.start()
+
+    async def sleep_if_idle(self, idle_seconds: float = _IDLE_SLEEP_S) -> bool:
+        """Stop an idle subprocess while preserving its registered tool specs."""
+        if not self.running or self._in_flight > 0 or self._pending:
+            return False
+        if idle_seconds > 0 and self._last_used_at and (time.monotonic() - self._last_used_at) < idle_seconds:
+            return False
+        async with self._wake_lock:
+            if not self.running or self._in_flight > 0 or self._pending:
+                return False
+            if idle_seconds > 0 and self._last_used_at and (time.monotonic() - self._last_used_at) < idle_seconds:
+                return False
+            await self.stop()
+            self.sleeping = True
+            return True
+
     async def call_tool(self, tool_name: str, args: dict) -> str:
-        result = await self._call("tools/call",
-                                  {"name": tool_name, "arguments": args},
-                                  timeout=_CALL_TIMEOUT_S)
-        return _render_content(result)
+        if not self.running and self.sleeping:
+            await self.ensure_running()
+        self._in_flight += 1
+        self._last_used_at = time.monotonic()
+        try:
+            result = await self._call("tools/call",
+                                      {"name": tool_name, "arguments": args},
+                                      timeout=_CALL_TIMEOUT_S)
+            return _render_content(result)
+        finally:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._last_used_at = time.monotonic()
 
     async def stop(self) -> None:
+        self.sleeping = False
+        self._next_id = 0
         if self._reader:
             self._reader.cancel()
             self._reader = None
@@ -369,12 +418,20 @@ class MCPManager:
     async def reload(self) -> dict:
         return await self.start()
 
+    async def sleep_idle_servers(self, idle_seconds: float = _IDLE_SLEEP_S) -> list[str]:
+        """Put idle workspace-mcp sidecar to sleep without unregistering its tools."""
+        slept: list[str] = []
+        server = self.servers.get(_WORKSPACE_SERVER)
+        if server is not None and await server.sleep_if_idle(idle_seconds=idle_seconds):
+            slept.append(_WORKSPACE_SERVER)
+        return slept
+
     def status(self) -> dict:
         return {
             "configured": bool(self._read_config()),
             "config_path": str(CONFIG_PATH),
             "servers": [
-                {"name": s.name, "running": s.running, "error": s.error,
+                {"name": s.name, "running": s.running, "sleeping": s.sleeping, "error": s.error,
                  "tools": [t.get("name") for t in s.tools]}
                 for s in self.servers.values()
             ],
@@ -462,7 +519,7 @@ def _make_caller(server: MCPServer, remote_name: str, schema: dict | None = None
         if _blocked(server.name, remote_name):
             return (f"({remote_name} isn't available through Google Workspace: "
                     "Harbor changes Google Tasks itself, with the reminder tools)")
-        if not server.running:
+        if not server.running and not await server.ensure_running():
             return (f"(the '{server.name}' MCP server isn't running"
                     + (f": {server.error}" if server.error else "") + ")")
         if server.name == "google_workspace":

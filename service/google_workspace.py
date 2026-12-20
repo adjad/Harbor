@@ -436,7 +436,7 @@ def status() -> dict:
             "has_secret": bool(env.get("GOOGLE_OAUTH_CLIENT_SECRET")),
             "uvx": bool(find_uvx()),
             "prepare": dict(_prepare),
-            "running": bool(live and live["running"]),
+            "running": bool(live and (live["running"] or live.get("sleeping"))),
             "error": (live or {}).get("error", ""),
             "tools": len((live or {}).get("tools", []))}
 
@@ -483,7 +483,7 @@ async def signin(email: str) -> dict:
     if _linux():
         return {"ok": False, "error": UNAVAILABLE}
     server = manager.servers.get(SERVER)
-    if not server or not server.running:
+    if not server or (not server.running and not await server.ensure_running()):
         return {"ok": False, "error": "The Google Workspace server isn't running yet."}
     spec = next((t for t in server.tools if t.get("name") == "start_google_auth"), None)
     if not spec:

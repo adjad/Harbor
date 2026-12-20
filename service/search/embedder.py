@@ -11,10 +11,12 @@ millisecond, and it keeps numpy out of the bundled venv.
 from __future__ import annotations
 
 import asyncio
+from array import array
 import hashlib
 import math
 import time
 from collections import OrderedDict
+from typing import Sequence
 
 import httpx
 
@@ -40,11 +42,64 @@ _QUERY_INSTRUCT = (
 _BATCH = 32
 
 # Per-document vector cache, keyed by sha256 of the extracted text, so
-# re-invoking search on the same page is instant. LRU-bounded because these are
-# ~4KB per chunk and a day of browsing would otherwise grow without limit.
-_CACHE_MAX_DOCS = 200
-_cache: "OrderedDict[str, list[list[float]]]" = OrderedDict()
+# re-invoking search on the same page is instant. Vectors are stored as
+# compact C double arrays (`array('d')`: ~8 KB per 1024-dim chunk vs ~32.8 KB
+# for Python `list[float]`, exact IEEE-754 float64 fidelity) and bounded by
+# both document count and total vector bytes so long browsing sessions never
+# bloat the Python heap.
+_CACHE_MAX_DOCS = 64
+_CACHE_MAX_BYTES = 24 * 1024 * 1024
+_cache: "OrderedDict[str, list[array]]" = OrderedDict()
 _cache_lock = asyncio.Lock()
+
+
+def _pack_vectors(vecs: Sequence[Sequence[float]]) -> list[array]:
+    return [v if isinstance(v, array) else array("d", v) for v in vecs]
+
+
+def _unpack_vectors(vecs: Sequence[Sequence[float]]) -> list[list[float]]:
+    return [v.tolist() if isinstance(v, array) else list(v) for v in vecs]
+
+
+def _entry_bytes(vecs: Sequence[Sequence[float]]) -> int:
+    total = 0
+    for v in vecs:
+        if isinstance(v, array):
+            total += len(v) * v.itemsize
+        else:
+            total += len(v) * 32
+    return total
+
+
+def _enforce_cache_limits() -> int:
+    evicted = 0
+    while len(_cache) > _CACHE_MAX_DOCS:
+        _cache.popitem(last=False)
+        evicted += 1
+    if _CACHE_MAX_BYTES > 0 and len(_cache) > 1:
+        total = sum(_entry_bytes(v) for v in _cache.values())
+        while len(_cache) > 1 and total > _CACHE_MAX_BYTES:
+            _, dropped = _cache.popitem(last=False)
+            total -= _entry_bytes(dropped)
+            evicted += 1
+    return evicted
+
+
+def trim_cache(keep: int = 8) -> int:
+    """Evict least-recently-used document vector sets down to `keep` entries."""
+    keep = max(0, int(keep))
+    evicted = 0
+    while len(_cache) > keep:
+        _cache.popitem(last=False)
+        evicted += 1
+    return evicted
+
+
+def cache_stats() -> dict[str, int]:
+    return {
+        "docs": len(_cache),
+        "bytes": sum(_entry_bytes(v) for v in _cache.values()),
+    }
 
 
 def embedding_target() -> Target:
@@ -179,7 +234,7 @@ def _normalize(v: list[float]) -> list[float]:
     return [x / n for x in v]
 
 
-def _dot(a: list[float], b: list[float]) -> float:
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
@@ -212,7 +267,7 @@ async def index_document(key: str, chunks: list[Chunk], *,
         hit = _cache.get(key)
         if hit is not None:
             _cache.move_to_end(key)
-            return hit
+            return _unpack_vectors(hit)
         task = _inflight.get(key)
         if task is None:
             task = asyncio.ensure_future(_do_index(key, chunks, timeout, target))
@@ -222,19 +277,18 @@ async def index_document(key: str, chunks: list[Chunk], *,
             task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
     # Indexing belongs to the document, not the current keystroke. Let its
     # bounded HTTP pass finish as prewarm even if every current waiter leaves.
-    return await asyncio.shield(task)
+    return _unpack_vectors(await asyncio.shield(task))
 
 
-async def _do_index(key: str, chunks: list[Chunk], timeout: float, target: Target) -> list[list[float]]:
+async def _do_index(key: str, chunks: list[Chunk], timeout: float, target: Target) -> list[array]:
     """The actual embed pass, run at most once per key regardless of how many
     concurrent callers are waiting on it (see the _inflight coalescing above)."""
     try:
-        vecs = [_normalize(v) for v in await _embed([c.text for c in chunks], timeout=timeout, target=target)]
+        vecs = _pack_vectors([_normalize(v) for v in await _embed([c.text for c in chunks], timeout=timeout, target=target)])
         async with _cache_lock:
             _cache[key] = vecs
             _cache.move_to_end(key)
-            while len(_cache) > _CACHE_MAX_DOCS:
-                _cache.popitem(last=False)
+            _enforce_cache_limits()
         return vecs
     finally:
         async with _cache_lock:

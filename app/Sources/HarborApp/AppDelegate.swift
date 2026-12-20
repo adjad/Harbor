@@ -37,7 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // for; Harbor starts in the notch. Its sidebar opens the other parts of the app
     // through HarborRouter, like every other control (see open(_:)); its Settings
     // opens the notch's.
+    private var harborWindowCreated = false
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     private lazy var harborWindow: HarborWindowController = {
+        harborWindowCreated = true
         let window = HarborWindowController(
             backend: LiveChatBackend(client: client, access: settingsLoader),
             launchers: ChatLaunchers(
@@ -302,6 +305,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launch() {
         launched = true
+        // Harbor's URLSession talks to the local loopback service (JSON + SSE);
+        // cap URLCache tightly so HTTP response buffers don't bloat app RAM/disk.
+        URLCache.shared = URLCache(memoryCapacity: 512 * 1024, diskCapacity: 0)
+        installMemoryPressureHandler()
         LaunchTimeline.mark(.finishedLaunching)
         // Opened from Downloads (or macOS's temporary copy of a download): offer to
         // move into Applications first, before anything starts. Only the person's
@@ -1286,6 +1293,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    // MARK: - Memory Pressure Trim
+
+    private func installMemoryPressureHandler() {
+        guard memoryPressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let critical = source.data.contains(.critical)
+                self.handleMemoryPressure(critical: critical)
+            }
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    private func handleMemoryPressure(critical: Bool) {
+        URLCache.shared.removeAllCachedResponses()
+        if presentation.desired != .search && presentation.settled != .search {
+            capturedSearchPage = nil
+            if let existing = searchPanel {
+                existing.orderOut(nil)
+                searchModel.onResize = {}
+                searchPanel = nil
+            }
+        }
+        if harborWindowCreated {
+            harborWindow.store.trimIdleConversations(keepSelected: harborWindow.isOpen && !critical)
+            if !harborWindow.isOpen {
+                harborWindow.releaseBackingWindow()
+            }
+        }
+    }
+
     // MARK: - Smart Search (⌘⇧F)
 
     @objc private func toggleSearch() {
@@ -1894,6 +1938,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 searchPanel.orderOut(nil)
                 self.searchModel.reset()
+                // Release the closed search OverlayPanel + SwiftUI view tree so
+                // Smart Search holds zero CoreAnimation surface RAM when idle.
+                if self.searchPanel === searchPanel {
+                    self.searchModel.onResize = {}
+                    self.searchPanel = nil
+                }
                 if self.notchDocked { self.panel?.present() }
                 self.finishPresentation(step)
             }

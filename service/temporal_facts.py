@@ -179,7 +179,7 @@ _TIME_PART = (
 )
 _TIME_TAIL = rf"(?:\s*(?-i:{_ZONE}))?(?:\s*(?:-|–|—|to|until)\s*{_CLOCK}(?:\s*(?-i:{_ZONE}))?)?"
 _TIME_PREFIX = r"(?:at|from|after|before|by|until)"
-_EXPR = re.compile(
+_EXPR_PATTERN = (
     rf"(?<![\w/:-])(?:"
     rf"(?P<date>{_DATE})(?:\s*(?P<date_connector>to|through|until|–|—)\s*(?P<end_date>{_DATE}))?"
     rf"(?:(?:\s+(?:at\s+|from\s+)?|T){_TIME_PART})?"
@@ -188,9 +188,34 @@ _EXPR = re.compile(
     rf"|(?P<standalone>{_EXPLICIT_CLOCK}{_TIME_TAIL})"
     rf"|(?P<vague>tonight|(?:this |next )?(?:morning|afternoon|evening|week|month|year)|"
     rf"soon|later|end of (?:day|week|month)|in\s+\w+\s+(?:days?|weeks?|hours?|minutes?)))"
-    rf"(?![\w/:]|-\d)", re.I,
+    rf"(?![\w/:]|-\d)"
 )
-_TIME = re.compile(rf"(?:{_TIME_PREFIX}\s+)?{_TIME_PART}$", re.I)
+_TIME_PATTERN = rf"(?:{_TIME_PREFIX}\s+)?{_TIME_PART}$"
+_EXPR_COMPILED: re.Pattern[str] | None = None
+_TIME_COMPILED: re.Pattern[str] | None = None
+
+
+def _get_expr() -> re.Pattern[str]:
+    global _EXPR_COMPILED
+    if _EXPR_COMPILED is None:
+        _EXPR_COMPILED = re.compile(_EXPR_PATTERN, re.I)
+    return _EXPR_COMPILED
+
+
+def _get_time() -> re.Pattern[str]:
+    global _TIME_COMPILED
+    if _TIME_COMPILED is None:
+        _TIME_COMPILED = re.compile(_TIME_PATTERN, re.I)
+    return _TIME_COMPILED
+
+
+def _clear_compiled_patterns() -> None:
+    """Release the ~2.6 MB compiled regex bytecode during idle memory trims."""
+    global _EXPR_COMPILED, _TIME_COMPILED
+    _EXPR_COMPILED = None
+    _TIME_COMPILED = None
+
+
 _CLAUSE = re.compile(r"[^;\n.!?]+[.!?]?")
 _CUE = re.compile(
     r"\b(?P<due>due|deadline|submit|payable|deliver by)\b|"
@@ -388,7 +413,7 @@ def extract_temporal_facts(
         clause_text = clause.group()
         cues = list(_CUE.finditer(clause_text))
         clause_facts: list[TemporalFact] = []
-        for match in _EXPR.finditer(clause_text):
+        for match in _get_expr().finditer(clause_text):
             if len(facts) + len(clause_facts) >= MAX_FACTS:
                 return ExtractionResult(tuple(facts + clause_facts), "partial", _codes(issues, ("fact_limit_exceeded",)))
             prior_cues = [cue for cue in cues if cue.end() <= match.start()]
@@ -409,7 +434,7 @@ def extract_temporal_facts(
             end_zone = match["end_zone"] or zone_name
             connector = match["date_connector"] or match["time_connector"]
             if match["time_only"] or match["standalone"]:
-                time_match = _TIME.fullmatch(match["time_only"] or match["standalone"])
+                time_match = _get_time().fullmatch(match["time_only"] or match["standalone"])
                 clock, end_clock = time_match["clock"], time_match["end_clock"]
                 source_zone = time_match["zone"] or time_match["end_zone"]
                 zone_name = source_zone or timezone
