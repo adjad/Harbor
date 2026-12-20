@@ -314,16 +314,69 @@ class StreamUnmasker:
 # ---- per-conversation registry (memory only) ----
 
 _current: ContextVar[str | None] = ContextVar("harbor_cloud_mask_conversation", default=None)
+_turn_placeholders: ContextVar[set[str] | None] = ContextVar("harbor_cloud_mask_turn_placeholders", default=None)
 _registry: "OrderedDict[str, Masker]" = OrderedDict()
+
+
+def _collect_placeholders(value: Any, known: dict[str, str], found: set[str], _depth: int = 0) -> None:
+    if _depth > _MAX_DEPTH or not known:
+        return
+    if isinstance(value, str):
+        if "[" in value:
+            for match in _PLACEHOLDER.finditer(value):
+                token = f"[{match.group(1).upper()}_{match.group(2)}]"
+                if token in known:
+                    found.add(token)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                _collect_placeholders(k, known, found, _depth + 1)
+            _collect_placeholders(v, known, found, _depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_placeholders(item, known, found, _depth + 1)
+
+
+def count_masked_entities(masker: Masker, messages: list[dict[str, Any]]) -> int:
+    """Return how many distinct known placeholders appear in masked `messages`."""
+    found: set[str] = set()
+    _collect_placeholders(messages, masker._reverse, found)
+    return len(found)
+
+
+def record_masked_messages(masker: Masker, messages: list[dict[str, Any]]) -> int:
+    """Record distinct known placeholders seen in outbound cloud messages for this turn."""
+    found: set[str] = set()
+    _collect_placeholders(messages, masker._reverse, found)
+    bucket = _turn_placeholders.get()
+    if bucket is not None and found:
+        bucket.update(found)
+    return len(found)
+
+
+def turn_masked_count() -> int:
+    """Number of distinct masked entities sent to cloud during the active turn."""
+    bucket = _turn_placeholders.get()
+    return len(bucket) if bucket is not None else 0
+
+
+def preview_mask(text: str) -> tuple[str, int]:
+    """Locally preview PII masking for `text` without mutating any live conversation mapping."""
+    temp = Masker()
+    temp.seed_known_names()
+    masked = temp.mask(text or "")
+    return masked, len(temp)
 
 
 @contextmanager
 def conversation(key: str | None) -> Iterator[None]:
     """Bind the conversation whose mapping requests made inside this block use."""
     token = _current.set(str(key) if key else None)
+    turn_token = _turn_placeholders.set(set())
     try:
         yield
     finally:
+        _turn_placeholders.reset(turn_token)
         _current.reset(token)
 
 

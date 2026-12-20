@@ -1274,7 +1274,24 @@ struct OverlayView: View {
                 // result can land after it, so it is the newest turn that isn't one.
                 let awaitsDraft = turn.id == model.turns.last(where: { $0.nodeResultID == nil })?.id && (model.messageDraft.map { !$0.sent } ?? false)
                 let copyText = AnswerCopy.text(turn.text, finished: true, isError: turn.isError, awaitsDecision: awaitsDraft)
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    if let route = turn.route, !route.isEmpty, turn.nodeResultID == nil {
+                        TurnProvenancePill(
+                            route: route,
+                            model: turn.model ?? "",
+                            maskedEntitiesCount: turn.maskedEntitiesCount,
+                            providerLabel: turn.providerLabel ?? "",
+                            layaReason: turn.layaReason ?? ""
+                        )
+                    }
+                    if model.offersRetryWithCloud(turn) {
+                        Button { model.beginCloudRetryPreview(for: turn) } label: {
+                            Label("Retry with Cloud", systemImage: "cloud")
+                                .padding(.vertical, 6).contentShape(Rectangle())
+                        }
+                        .help("Review a PII-masked preview and retry this prompt with your cloud model")
+                        .accessibilityLabel("Retry with Cloud")
+                    }
                     if let copyText { AnswerCopyButton(text: copyText) }
                     if hasDetails {
                         Button {
@@ -1295,6 +1312,15 @@ struct OverlayView: View {
                 .buttonStyle(.plain).font(.harbor(.caption)).foregroundStyle(Theme.textMuted)
                 // Each link's hit area is 24 pt tall; the row is no taller than its text.
                 .padding(.vertical, -6)
+                if model.cloudRetryTurnID == turn.id {
+                    CloudRetryConsentCard(
+                        preview: model.cloudRetryPreview,
+                        loading: model.cloudRetryLoading,
+                        onConfirm: { model.confirmRetryWithCloud(for: turn) },
+                        onCancel: { model.cancelCloudRetry() }
+                    )
+                    .padding(.top, 4)
+                }
                 if showDetails { debugLine(for: turn) }
                 if model.report.snapshot?.key == OverlayModel.reportKey(for: turn) {
                     ReportDraftCard(draft: model.report, save: { model.saveReport(model.report) },

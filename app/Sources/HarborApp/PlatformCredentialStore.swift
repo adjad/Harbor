@@ -13,17 +13,13 @@ enum PlatformCredentialError: LocalizedError {
     }
 }
 
-/// Tokens for the connected chat apps (Settings › Apps; docs/platforms.md): a
-/// generic password in the login keychain, service `com.harbor.platforms`, one
-/// account per token (`slack-user`, `slack-bot`, `slack-app`, `discord-bot`).
-/// A token never crosses Harbor's local HTTP API, is never logged and never
-/// written to a file; the service reads it with
-/// `/usr/bin/security find-generic-password -s com.harbor.platforms -a <account> -w`
-/// (service/platforms/credentials.py).
+/// Tokens for the connected chat apps (Settings › Apps; docs/platforms.md) and
+/// modern generic-password Keychain storage used across Harbor (including cloud
+/// inference API keys via `saveGenericPassword` / `removeGenericPassword`).
 ///
-/// Written the way StudyCredentialStore writes Study keys: the file-based login
-/// keychain, never synchronized, an access list trusting Harbor and
-/// `/usr/bin/security`, and always re-created through SecretReplacement.
+/// Uses modern Security framework item APIs (`SecItemAdd`, `SecItemCopyMatching`,
+/// `SecItemUpdate`, `SecItemDelete`) with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
+/// and `kSecAttrSynchronizable = false`, without legacy macOS 10.10 access-list APIs.
 enum PlatformCredentialStore {
     static let service = "com.harbor.platforms"
     static let accounts: Set<String> = ["slack-user", "slack-bot", "slack-app", "discord-bot"]
@@ -51,7 +47,8 @@ enum PlatformCredentialStore {
         #if HARBOR_NOTCH_QA
         QATokens.values[account] = secret
         #else
-        try write(Data(secret.utf8), account: account)
+        try saveGenericPassword(Data(secret.utf8), service: service, account: account,
+                                label: "Harbor app token (\(account))")
         #endif
     }
 
@@ -60,8 +57,8 @@ enum PlatformCredentialStore {
         #if HARBOR_NOTCH_QA
         QATokens.values[account] = nil
         #else
-        _ = SecItemDelete(query(account: account) as CFDictionary)
-        _ = SecItemDelete(query(account: SecretReplacement.spare(for: account)) as CFDictionary)
+        _ = removeGenericPassword(service: service, account: account)
+        _ = removeGenericPassword(service: service, account: SecretReplacement.spare(for: account))
         #endif
     }
 
@@ -71,11 +68,19 @@ enum PlatformCredentialStore {
         #if HARBOR_NOTCH_QA
         return QATokens.values[account] != nil
         #else
-        var q = query(account: account)
-        q[kSecReturnAttributes as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        return SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess
+        return hasGenericPassword(service: service, account: account)
+        #endif
+    }
+
+    /// Read a saved platform token via `SecItemCopyMatching` (matches both newly
+    /// saved items and legacy login-keychain entries).
+    static func read(account: String) -> String? {
+        guard accounts.contains(account) else { return nil }
+        #if HARBOR_NOTCH_QA
+        return QATokens.values[account]
+        #else
+        guard let data = readGenericPassword(service: service, account: account) else { return nil }
+        return String(data: data, encoding: .utf8)
         #endif
     }
 
@@ -84,8 +89,11 @@ enum PlatformCredentialStore {
     private enum QATokens {
         static var values: [String: String] = [:]
     }
-    #else
-    private static func query(account: String) -> [String: Any] {
+    #endif
+
+    // MARK: - Modern SecItem Generic Password API
+
+    private static func baseQuery(service: String, account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -93,41 +101,62 @@ enum PlatformCredentialStore {
         ]
     }
 
-    /// See StudyCredentialStore.write: the same access list and replacement, for
-    /// the same reasons (the service reads through /usr/bin/security without a prompt).
-    private static func write(_ data: Data, account: String) throws {
-        var trusted: [SecTrustedApplication] = []
-        var me: SecTrustedApplication?
-        guard SecTrustedApplicationCreateFromPath(nil, &me) == errSecSuccess, let me else {
-            throw PlatformCredentialError.storage
-        }
-        trusted.append(me)
-        var reader: SecTrustedApplication?
-        guard SecTrustedApplicationCreateFromPath("/usr/bin/security", &reader) == errSecSuccess,
-              let reader else { throw PlatformCredentialError.storage }
-        trusted.append(reader)
-        let label = "Harbor app token (\(account))"
-        var access: SecAccess?
-        guard SecAccessCreate(label as CFString, trusted as CFArray, &access) == errSecSuccess,
-              let access else { throw PlatformCredentialError.storage }
+    /// Store or atomically replace a generic password using modern `SecItemAdd`,
+    /// `SecItemUpdate`, and `SecItemDelete` APIs with device-only accessibility.
+    static func saveGenericPassword(_ data: Data, service: String, account: String,
+                                    label: String? = nil) throws {
         let replacement = SecretReplacement(
             add: { name in
-                var item = query(account: name)
+                var item = baseQuery(service: service, account: name)
                 item[kSecValueData as String] = data
-                item[kSecAttrLabel as String] = label
+                item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
                 item[kSecAttrSynchronizable as String] = false
-                item[kSecAttrAccess as String] = access
+                if let label { item[kSecAttrLabel as String] = label }
                 return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
             },
             remove: { name in
-                let status = SecItemDelete(query(account: name) as CFDictionary)
+                let status = SecItemDelete(baseQuery(service: service, account: name) as CFDictionary)
                 return status == errSecSuccess || status == errSecItemNotFound
             },
             rename: { from, to in
-                SecItemUpdate(query(account: from) as CFDictionary,
+                SecItemUpdate(baseQuery(service: service, account: from) as CFDictionary,
                               [kSecAttrAccount as String: to] as CFDictionary) == errSecSuccess
             })
         guard replacement.replace(account: account) else { throw PlatformCredentialError.storage }
     }
-    #endif
+
+    /// Delete a generic password from Keychain (returns `errSecSuccess` or `errSecItemNotFound` on clean removal).
+    @discardableResult
+    static func removeGenericPassword(service: String, account: String) -> OSStatus {
+        SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+    }
+
+    /// Check whether a generic password exists (attributes-only query: never prompts for the secret).
+    static func hasGenericPassword(service: String, account: String) -> Bool {
+        var q = baseQuery(service: service, account: account)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess
+    }
+
+    /// Read a generic password's raw secret bytes via `SecItemCopyMatching`, with
+    /// backward-compatible fallback across legacy login-keychain items.
+    static func readGenericPassword(service: String, account: String) -> Data? {
+        var q = baseQuery(service: service, account: account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecAttrSynchronizable as String] = false
+        var result: CFTypeRef?
+        if SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data {
+            return data
+        }
+        // Backward-compatible read fallback for items written before synchronizable was explicitly set.
+        q.removeValue(forKey: kSecAttrSynchronizable as String)
+        var legacyResult: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &legacyResult) == errSecSuccess,
+              let legacyData = legacyResult as? Data else { return nil }
+        return legacyData
+    }
 }

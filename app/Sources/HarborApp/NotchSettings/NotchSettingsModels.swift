@@ -80,6 +80,9 @@ struct NotchSettingsModels: View {
         .task {
             guard refreshes else { return }
             await settings.refreshGeminiEverything()
+            if settings.cloudStateUnknown {
+                await settings.refreshCloud()
+            }
             geminiChecked = true
         }
     }
@@ -87,6 +90,12 @@ struct NotchSettingsModels: View {
     // MARK: Overview
 
     @ViewBuilder private var overview: some View {
+        NotchSettingsChrome.groupTitle("Smart Hybrid Mode")
+        NotchSettingsChrome.card {
+            SmartHybridModeCard(settings: settings, refreshes: refreshes,
+                                openCloudPage: { page = .cloud })
+        }
+
         NotchSettingsChrome.card {
             EngineSettingsView(refreshes: refreshes, reload: engineReload,
                                openSetup: setup == nil ? nil : openSetupPage)

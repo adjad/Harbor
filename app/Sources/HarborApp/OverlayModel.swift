@@ -128,6 +128,13 @@ final class OverlayModel: ObservableObject {
         var routeRole: String? = nil        // router's role classification: fast/agent/general/coding/reasoning
         var routeReason: String? = nil      // WHY the router picked that role/model
         var routeSource: String? = nil      // rules/fallback/default
+        // Per-turn provenance metadata emitted by /agent ("routed" / "provenance" SSE).
+        var route: String? = nil            // "local" | "cloud"
+        var layaReason: String? = nil
+        var layaFlaggedPrivate: Bool = false
+        var maskedEntitiesCount: Int = 0
+        var providerLabel: String? = nil
+        var sourcePrompt: String? = nil
         var neededTools: Bool? = nil
         var tokPerSec: Int? = nil
         var startedAt: Date? = nil          // when this turn's request was sent
@@ -821,7 +828,10 @@ final class OverlayModel: ObservableObject {
         }
         Task { [weak self] in
             guard let self else { return }
-            let inUse = ChatCloudUse.active(from: await self.client.cloudInference())
+            let cloud = await self.client.cloudInference()
+            let configured = cloud?["enabled"] as? Bool == true
+            if self.cloudConfigured != configured { self.cloudConfigured = configured }
+            let inUse = ChatCloudUse.active(from: cloud)
             self.cloudUse.answered(inUse, for: cloudRequest)
             let personal = Self.withGoal(self.starterPersonal, self.profileGoal, cloudInUse: self.cloudUse.inUse)
             if personal != self.starterPersonal { self.starterPersonal = personal }
@@ -894,7 +904,20 @@ final class OverlayModel: ObservableObject {
     private var turnModel: String?
     private var turnRouteRole: String?
     private var turnRouteReason: String?
+    private var turnRoute: String?
+    private var turnLayaReason: String?
+    private var turnLayaFlaggedPrivate: Bool = false
+    private var turnMaskedEntitiesCount: Int = 0
+    private var turnProviderLabel: String?
+    private var turnSourcePrompt: String?
     private var turnNeededTools: Bool?
+
+    /// True when a cloud provider is configured, enabling the 1-click "Retry with Cloud" action on local replies.
+    @Published var cloudConfigured = false
+    /// Active inline "Retry with Cloud" consent preview state (keyed to one local assistant turn).
+    @Published var cloudRetryTurnID: UUID? = nil
+    @Published var cloudRetryPreview: HarborClient.CloudMaskPreview? = nil
+    @Published var cloudRetryLoading = false
     private var turnToolCalls: [ToolCallRecord] = []
     private var turnRawIO: [RawModelIO] = []
     private var turnNeedsAccess: [String] = []
@@ -1290,6 +1313,9 @@ final class OverlayModel: ObservableObject {
         turnTraceID = nil
         turnStartedAt = Date(); turnFirstTokenAt = nil
         turnModel = nil; turnRouteRole = nil; turnRouteReason = nil; turnNeededTools = nil
+        turnRoute = nil; turnLayaReason = nil; turnLayaFlaggedPrivate = false
+        turnMaskedEntitiesCount = 0; turnProviderLabel = nil; turnSourcePrompt = prompt
+        cloudRetryTurnID = nil; cloudRetryPreview = nil; cloudRetryLoading = false
         turnToolCalls = []
         turnRawIO = []
         turnNeedsAccess = []
@@ -1301,12 +1327,16 @@ final class OverlayModel: ObservableObject {
         let document = submission.document?.wire
         let sid = sessionId   // continue the same conversation (empty -> server starts one)
         let wantsDebug = debugMode
+        let forceCloud = submission.forceCloud && submission.cloudConsentConfirmed
+        let cloudConsentConfirmed = submission.cloudConsentConfirmed
         streamTask?.cancel()
         streamTask = Task { [weak self] in
             await self?.client.runAgent(prompt: prompt, image: image, imageSource: imageSource,
                                         imageLabel: imageLabel,
                                         video: video, document: document, sessionId: sid,
-                                        debug: wantsDebug) { ev in
+                                        debug: wantsDebug,
+                                        forceCloud: forceCloud,
+                                        cloudConsentConfirmed: cloudConsentConfirmed) { ev in
                 Task { @MainActor in self?.handle(ev, dispatchID: dispatch.id) }
             }
         }
@@ -2479,6 +2509,14 @@ final class OverlayModel: ObservableObject {
             turnModel = ev.str("model")
             turnRouteRole = ev.str("role")
             turnRouteReason = ev.str("reason")
+            let r = ev.str("route")
+            turnRoute = r.isEmpty ? nil : r
+            let lr = ev.str("laya_reason")
+            turnLayaReason = lr.isEmpty ? nil : lr
+            turnLayaFlaggedPrivate = ev.bool("laya_flagged_private")
+            turnMaskedEntitiesCount = ev.int("masked_entities_count")
+            let pl = ev.str("provider_label")
+            turnProviderLabel = pl.isEmpty ? nil : pl
             turnNeededTools = ev.bool("needs_tools")
             if routeSource == "air_router" {
                 activity.append("Air router - \(role)")
@@ -2486,6 +2524,19 @@ final class OverlayModel: ObservableObject {
                 activity.append("Air router unavailable - local fallback")
             }
             phase = ev.bool("needs_tools") ? .working : .streaming
+        case "provenance":
+            let r = ev.str("route")
+            if !r.isEmpty { turnRoute = r }
+            let lr = ev.str("laya_reason")
+            if !lr.isEmpty { turnLayaReason = lr }
+            if let flagged = ev.payload["laya_flagged_private"] as? Bool {
+                turnLayaFlaggedPrivate = flagged
+            }
+            if let count = ev.payload["masked_entities_count"] as? Int {
+                turnMaskedEntitiesCount = count
+            }
+            let pl = ev.str("provider_label")
+            if !pl.isEmpty { turnProviderLabel = pl }
         case "tool_call":
             let mark = ["allow": "ok", "confirm": "needs ok", "deny": "blocked"][ev.str("decision")] ?? ""
             activity.append("\(ev.str("name")) — \(mark)")
@@ -2812,6 +2863,84 @@ final class OverlayModel: ObservableObject {
         submit()
     }
 
+    /// Offers 1-click "Retry with Cloud" on a finished local assistant reply whenever
+    /// a cloud provider is configured and we have the original user prompt.
+    func offersRetryWithCloud(_ turn: Turn) -> Bool {
+        guard cloudConfigured, !turn.isError, turn.nodeResultID == nil,
+              conversationSettled, !corpusBusy,
+              turn.route != "cloud",
+              let prompt = promptForTurn(turn), !prompt.isEmpty,
+              !QueuedPrompt.endsWithHistoryMarker(prompt) else { return false }
+        return true
+    }
+
+    private func promptForTurn(_ turn: Turn) -> String? {
+        if let saved = turn.sourcePrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
+            return saved
+        }
+        guard let idx = turns.firstIndex(where: { $0.id == turn.id }), idx > 0 else { return nil }
+        for i in stride(from: idx - 1, through: 0, by: -1) where turns[i].role == "user" {
+            let trimmed = turns[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    /// Opens the inline consent preview for "Retry with Cloud", fetching the local
+    /// PII-masked preview (`POST /inference/cloud/preview_mask`, zero network calls).
+    func beginCloudRetryPreview(for turn: Turn) {
+        guard offersRetryWithCloud(turn), let prompt = promptForTurn(turn) else { return }
+        if cloudRetryTurnID == turn.id && !cloudRetryLoading {
+            cancelCloudRetry()
+            return
+        }
+        cloudRetryTurnID = turn.id
+        cloudRetryPreview = nil
+        cloudRetryLoading = true
+        onResize()
+        let reason = turn.layaReason ?? ""
+        let flagged = turn.layaFlaggedPrivate
+        Task { [weak self] in
+            guard let self else { return }
+            let preview = await self.client.previewCloudMask(
+                prompt: prompt, layaReason: reason, layaFlaggedPrivate: flagged)
+            guard self.cloudRetryTurnID == turn.id else { return }
+            self.cloudRetryLoading = false
+            self.cloudRetryPreview = preview ?? HarborClient.CloudMaskPreview(
+                cloudConfigured: self.cloudConfigured,
+                providerLabel: "Cloud",
+                modelID: "",
+                maskedPrompt: prompt,
+                maskedEntitiesCount: 0,
+                flaggedPrivate: flagged,
+                layaReason: reason,
+                routerStatus: "not_loaded"
+            )
+            self.onResize()
+        }
+    }
+
+    func cancelCloudRetry() {
+        cloudRetryTurnID = nil
+        cloudRetryPreview = nil
+        cloudRetryLoading = false
+        onResize()
+    }
+
+    /// Runs the user-consented cloud retry for `turn` with `forceCloud` + `cloudConsentConfirmed`.
+    func confirmRetryWithCloud(for turn: Turn) {
+        guard offersRetryWithCloud(turn), let prompt = promptForTurn(turn) else { return }
+        cloudRetryTurnID = nil
+        cloudRetryPreview = nil
+        cloudRetryLoading = false
+        let submission = QueuedPrompt(text: prompt, image: nil, imageName: nil,
+                                      researchMode: false,
+                                      forceCloud: true, cloudConsentConfirmed: true)
+        let dispatch = submissionState.submit(submission)
+        syncQueue()
+        if let dispatch { start(dispatch) }
+    }
+
     private func completeSubmission(_ dispatchID: UInt64) {
         let next = submissionState.complete(dispatchID)
         syncQueue()
@@ -2825,6 +2954,12 @@ final class OverlayModel: ObservableObject {
         turn.routeRole = turnRouteRole
         turn.routeReason = turnRouteReason
         turn.routeSource = routeSource.isEmpty ? nil : routeSource
+        turn.route = turnRoute
+        turn.layaReason = turnLayaReason
+        turn.layaFlaggedPrivate = turnLayaFlaggedPrivate
+        turn.maskedEntitiesCount = turnMaskedEntitiesCount
+        turn.providerLabel = turnProviderLabel
+        turn.sourcePrompt = turnSourcePrompt
         turn.neededTools = turnNeededTools
         turn.tokPerSec = tokPerSec > 0 ? tokPerSec : nil
         turn.startedAt = turnStartedAt

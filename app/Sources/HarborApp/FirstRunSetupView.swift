@@ -2489,6 +2489,11 @@ struct FirstRunSetupView: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.bottom, 8)
             }
             modelCard
+            if !remoteOnly {
+                OnboardingSmartHybridCard(refreshes: !qaFixture)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+            }
             // What Harbor keeps, where it goes and how to delete it, in full. Opens in the browser.
             HStack(spacing: 14) {
                 Button {

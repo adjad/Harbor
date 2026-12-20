@@ -262,8 +262,9 @@ async def candidates(text: str, *, writing: bool, k: int = DEFAULT_K,
         key = target.endpoint.api_key()
     except (EndpointConfigurationError, ValueError) as exc:
         raise RerankUnavailable(str(exc)) from exc
-    headers = {"Authorization": f"Bearer {key}",
-               "Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"}
+    if (key or "").strip():
+        headers["Authorization"] = f"Bearer {key.strip()}"
     timeout_cfg = httpx.Timeout(timeout, connect=5.0)
     from service.inference.attributed_transport import bundled_transport
     checked = bundled_transport(target.endpoint.base_url, key)     # None unless the bundled engine

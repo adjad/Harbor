@@ -374,6 +374,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_r2_conftestpy_1.py",
     "tests/test_r2_sw_1.py",
     "tests/test_r2_sw_2.py",
+    # Workstream 3 (P1): Smart Hybrid Mode, empty-key /search fix, modern Keychain APIs,
+    # cloud routing consistency, per-turn provenance SSE, and Retry with Cloud consent.
+    "tests/test_smart_hybrid_ws3.py",
     # The audit's regression tests: pure Python over scratch stores, fakes and source text; the
     # reader-sandbox module starts real sandboxed children on synthetic files and skips where
     # a sandbox cannot be nested.

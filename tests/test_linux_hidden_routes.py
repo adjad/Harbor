@@ -708,6 +708,7 @@ UNGATED_CHANGES = {
     "POST /assistant/sync/unchanged",
     "POST /chat", "POST /config", "POST /encoders/prewarm", "POST /idle_timeout",
     "DELETE /inference/cloud", "POST /inference/cloud", "POST /inference/cloud/everything",
+    "POST /inference/cloud/preview_mask",
     "DELETE /inference/local-provider", "POST /inference/local-provider",
     "POST /inference/local-provider/probe", "POST /inference/local-provider/qualify",
     "POST /inference/warm", "POST /mcp/reload", "POST /mode", "POST /model/prewarm",

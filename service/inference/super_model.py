@@ -183,14 +183,36 @@ def start_laya_warmup() -> None:
         _warm_task = asyncio.create_task(warm_laya_classifier())
 
 
+def _laya_package_available() -> bool:
+    import importlib.util
+    import sys
+    if "laya_coreml" in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec("laya_coreml") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def laya_router_status() -> str:
     if _agent is not None:
         return "ready"
-    if _loading:
-        return "loading"
-    if _load_failed:
+    if _loading or (_warm_task is not None and not _warm_task.done()):
+        return "warming"
+    if _load_failed or not _laya_package_available():
         return "unavailable"
     return "not_loaded"
+
+
+def is_private_reason(reason: str) -> bool:
+    """Whether a Super Model fail-local reason indicates private/personal/local context."""
+    low = (reason or "").lower()
+    if not low:
+        return False
+    return any(marker in low for marker in (
+        "private", "personal", "secret", "local tool", "computer access",
+        "conversation context", "page reference", "requested local", "active local skill",
+    ))
 
 
 def _predict_with_laya(prompt: str) -> tuple[float, float, float]:

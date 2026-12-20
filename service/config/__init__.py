@@ -1151,12 +1151,13 @@ def cloud_provider_settings() -> dict:
         # Only "everything" runs on the cloud model's own larger window; one an earlier
         # disconnect left behind must not make every reply invalid.
         window = min(window, CLOUD_ROLE_WINDOW_LIMIT)
+    from service.inference.providers import provider_label as _provider_label
+    base_url_str = str(endpoint_cfg.get("base_url", "https://openrouter.ai"))
     return {
         "enabled": bool(endpoint_cfg) and endpoint_cfg.get("enabled", True) is True,
         "provider": provider_name,
-        "provider_label": {"openrouter": "OpenRouter", "gemini": "Gemini API"}.get(
-            provider_name, "OpenAI-compatible"),
-        "base_url": str(endpoint_cfg.get("base_url", "https://openrouter.ai")),
+        "provider_label": _provider_label(provider_name, base_url_str),
+        "base_url": base_url_str,
         "api_prefix": str(endpoint_cfg.get("api_prefix", "/api/v1")),
         "model_id": str((first.get("model_id") if everything else None)
                          or super_cfg.get("model_id") or first.get("model_id", "")),
