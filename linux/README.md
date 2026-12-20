@@ -1,25 +1,29 @@
-# Harbor for Linux (minimum build)
+# Harbor for Linux
 
-This is a first, small Linux build of Harbor. It runs Harbor's own service with a
-local model on the CPU and lets you ask questions in a terminal or in a small window.
-It is meant for trying Harbor on Linux, not yet as a full replacement for the Mac app.
+Harbor for Linux runs Harbor's Python service with a local `llama.cpp` engine and a GTK 4
+desktop shell (plus terminal commands). Linux packages are built in CI and not yet published
+as a public release; see [docs/linux/BUILD_PLAN.md](../docs/linux/BUILD_PLAN.md) and
+[docs/linux/RELEASE.md](../docs/linux/RELEASE.md).
 
-Tested target: Ubuntu 24.04 on x86-64, no GPU. An arm64 (aarch64) package is built
-too, but it is not yet a required target.
+Tested CI targets: Ubuntu 24.04, Debian 13, Fedora, openSUSE Tumbleweed and Arch on x86-64
+(container and headless compositor checks). An arm64 (aarch64) package is built too, but has
+not yet been verified on a real desktop.
 
 ## What is in the package
 
 - `bin/harbor`: the command.
-- `lib/harbor/backend/`: Harbor's Python service, unchanged from the Mac build.
+- `lib/harbor/backend/`: Harbor's Python service, shared with the Mac build plus Linux
+  platform modules (`service/linux/`).
 - `lib/harbor/python/`: its own CPython 3.13 (python-build-standalone), so your system
   Python is not touched.
 - `lib/harbor/site-packages/`: the service's Python packages, installed from a lock
-  file with pinned hashes.
-- `lib/harbor/engine/`: llama.cpp's `llama-server`, the release build pinned in
-  `share/harbor/engine.lock.json`.
+  file with pinned hashes (`build-support/requirements-linux-runtime.lock`).
+- `lib/harbor/engine/`: `llama.cpp`'s `llama-server` (Vulkan and CPU build pinned in
+  `share/harbor/engine.lock.json`, with optional CUDA runtime downloads in Settings).
 
-The model is **not** in the package. `harbor setup` downloads Google's Gemma 4 E2B
-(QAT Q4_0 GGUF, about 3.3 GB) from Hugging Face and checks its size and SHA-256.
+Models are **not** in the package. `harbor setup` (or the in-app Setup page) downloads
+Google's Gemma 4 E2B or E4B GGUF (with multimodal projector) and optional Qwen3 Embedding
+0.6B from Hugging Face and checks every file's size and SHA-256.
 
 ## Install
 
@@ -65,7 +69,8 @@ libraries are installed for; a pyenv, conda or venv `python3` earlier in your `P
 | `harbor` | The window if a display and GTK 4 are available, else `harbor chat`. |
 | `harbor ask "question"` | Starts Harbor, asks once, prints the answer and stops. |
 | `harbor chat` | A chat in the terminal. An empty line or Ctrl-D quits. |
-| `harbor window` | The window. |
+| `harbor window` | The GTK 4 shell (`--hidden` starts in the tray; `--self-test` verifies Send). |
+| `harbor ctl <command>` | Sends a fixed control action to the running Harbor (for desktop shortcuts). |
 | `harbor setup` | Downloads and checks the model. |
 | `harbor doctor` | Shows what is installed and what is missing. |
 | `harbor version` | Prints the version. |
@@ -125,23 +130,42 @@ window instead, or quit Harbor first.
 
 ## What Harbor can do here
 
-Answer questions, search and read the web, check the weather and stock prices, look up
-places and drive times, do arithmetic and unit and time-zone conversions, read and write
-files and documents in your home folder, and remember things you ask it to keep.
+- **Desktop shell and pages (`linux/harbor_shell/pages/`):** GTK 4 card/window with **Ask**,
+  **Brief** and **Day**, optional **Meet**, **Study** and **Ideate** tabs, plus **Research**,
+  **Search**, **Settings**, **What Harbor has learned** and **Set up Harbor**, inline
+  confirmation cards (`ConfirmCard`), system notifications and a GNOME extension / Wayland
+  helper (`linux/wl-helper/`).
+- **Local and cloud models (`service/linux/features/engine.py`):** Vulkan and CPU `llama-server`
+  (with optional CUDA download), Gemma 4 E2B and E4B with multimodal projectors, Qwen3
+  Embedding 0.6B for Search, and optional cloud/OpenAI-compatible providers.
+- **Personal sources and tools (`service/linux/features/`):** Mail (Google and IMAP/SMTP),
+  Calendar (Google, CalDAV, `.ics`), local Reminders and timers, Notes, Contacts, Messages
+  through a paired Android phone via KDE Connect, Slack and Discord, browser history and the
+  Linux browser extension (`browser-extension/linux/`), local files and document search, web
+  lookups, memory, MCP servers (`~/.moe/mcp.json`), phone linking, desktop controls (apps,
+  windows, volume/brightness levels, media, clipboard, screenshots) and local voice / meeting
+  notes (`service/linux/voice/`).
+- **Safety and privacy (`linux/jail/`, `service/config/policy.linux.yaml`):** Fresh Linux
+  installs start with confirm-per-action (`read_only: false`, `full_access: false`). Full
+  access is offered only when the `bubblewrap` sandbox (`harbor_jail.py`) works. Secrets use
+  the desktop keyring or encrypted passphrase store, with an optional encrypted vault
+  ([docs/linux/vault.md](../docs/linux/vault.md)).
 
 ## Not there yet
 
-- Mail, Messages, Contacts, Calendar, Reminders, timers, Notes, browser history and every
-  other part that uses macOS apps or system services. On a Mac the Harbor app reads these
-  and hands them to the service; there is no such reader on Linux yet. Their tools are not
-  offered to the model, and a question about one is answered with "not available in the
-  Linux build yet".
-- Brief, Day, settings, onboarding, voice, images and documents.
-- Approving actions: a request that needs confirmation is not approved.
-- Shell commands, document conversion and skills that need the macOS sandbox are
-  refused instead of running unguarded.
-- GPU (Vulkan or CUDA) engines, other models, automatic updates and a Flatpak.
-- Running two Harbors for one user at the same time.
+- **Public release and signed repositories:** Packages (`.deb`, `.rpm`, `.pkg.tar.zst`,
+  `.tar.xz`) are built and tested in CI containers, but no signed release, apt/rpm/pacman
+  repository or AUR package has been published yet ([docs/linux/RELEASE.md](../docs/linux/RELEASE.md)).
+- **Real desktop verification:** CI tests packages inside containers and headless compositors
+  (sway/Xvfb), not on a real desktop with GPU drivers, keyring prompts or login sessions.
+  arm64 packages are built but untested on desktop hardware.
+- **Packaging gaps:** No Flatpak yet, and no package installs an AppArmor profile yet
+  (`SHIP_APPARMOR_PROFILE = False` in `linux/packaging/build_packages.py`).
+- **Apple-only features (out of scope on Linux):** iMessage, AppleScript and Shortcuts, the
+  Safari extension, macOS notch hardware / GPU watt caps, Apple Maps arrival times, and
+  Harbor Air / mini nodes.
+- **Single instance per data folder:** Running two Harbors against the same `~/.moe` at the
+  same time is not supported.
 
 ## From a source checkout
 

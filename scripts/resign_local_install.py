@@ -45,20 +45,25 @@ modified.
 
 Usage:
   scripts/resign_local_install.py dist/preview/Harbor.app --output /Applications/Harbor.app.new --require
+  scripts/resign_local_install.py dist/preview/Harbor.app --output /Applications/.Harbor-staged-next.app --require --swap
+  scripts/resign_local_install.py --prune-only --installed /Applications/Harbor.app
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -83,6 +88,15 @@ RESIGNED_PATHS = ("Contents/MacOS/Harbor", "Contents/_CodeSignature")
 # (build-support/engine.py ENGINE_SIGNING_ID), absent from preview builds.
 NESTED = ("Contents/Resources/backend/.venv/bin/python3", "Contents/Resources/engine/py/bin")
 REQUIREMENT = re.compile(r'^identifier "' + re.escape(BUNDLE_ID) + r'" and certificate leaf = H"([0-9a-f]{40})"$')
+
+# Automatic pruning of hidden local-install/updater sibling bundles in the target Applications dir.
+BACKUP_KEEP_ENV = "HARBOR_KEEP_APP_BACKUPS"
+DEFAULT_KEEP_BACKUPS = 1
+STALE_STAGED_AGE_ENV = "HARBOR_STALE_STAGED_AGE_SECONDS"
+DEFAULT_STALE_STAGED_AGE_SECONDS = 3600
+# Strict single-component names: only Harbor's own hidden backup/staged .app directories.
+BACKUP_BUNDLE_RE = re.compile(r"^\.Harbor-backup-[A-Za-z0-9._-]+\.app$")
+STAGED_BUNDLE_RE = re.compile(r"^\.Harbor-staged-[A-Za-z0-9._-]+\.app$")
 
 
 def clean_env() -> dict:
@@ -337,7 +351,9 @@ def previous_requirement(log: Path | None, installed: Path | None = None, runner
 
 
 def resign(artifact: Path, output: Path, *, identity: str = DEFAULT_IDENTITY, log: Path | None = DEFAULT_LOG,
-           installed: Path | None = None, require: bool = False, runner=None, copier=None, now=None) -> Record:
+           installed: Path | None = None, require: bool = False, runner=None, copier=None, now=None,
+           prune: bool = True, keep_backups: int | None = None,
+           stale_age_seconds: float | None = None) -> Record:
     """See the module docstring. `installed`: the app whose grants should carry over
     (its requirement is read, never changed). `require`: raise NotResigned instead
     of staging and logging the ad-hoc fallback."""
@@ -471,6 +487,16 @@ def resign(artifact: Path, output: Path, *, identity: str = DEFAULT_IDENTITY, lo
             record.grants_carry_over = record.previous_requirement == record.installed_requirement
         record = _finish(record, log)
         done = True
+        if prune:
+            active_name = Path(installed).name if installed is not None else "Harbor.app"
+            prune_app_bundles(
+                output.parent,
+                keep_backups=keep_backups,
+                stale_age_seconds=stale_age_seconds,
+                active_app_name=active_name,
+                exclude=(output,),
+                now=now,
+            )
         return record
     except ResignError:
         raise
@@ -479,6 +505,332 @@ def resign(artifact: Path, output: Path, *, identity: str = DEFAULT_IDENTITY, lo
     finally:
         if not done and created:
             shutil.rmtree(output, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- backup & staged bundle pruning
+
+
+def _default_warn(message: str) -> None:
+    print(f"WARNING: {message}", file=sys.stderr)
+
+
+def is_backup_bundle_name(name: str) -> bool:
+    """True strictly for single-component hidden Harbor backup bundle names."""
+    return (
+        bool(BACKUP_BUNDLE_RE.fullmatch(name))
+        and "/" not in name
+        and "\\" not in name
+        and ".." not in name
+    )
+
+
+def is_staged_bundle_name(name: str) -> bool:
+    """True strictly for single-component hidden Harbor staged bundle names."""
+    return (
+        bool(STAGED_BUNDLE_RE.fullmatch(name))
+        and "/" not in name
+        and "\\" not in name
+        and ".." not in name
+    )
+
+
+def resolve_keep_backups(
+    keep: int | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    log_warning: Callable[[str], None] | None = None,
+) -> int:
+    """How many newest .Harbor-backup-*.app bundles to retain (default 1)."""
+    if keep is not None:
+        if isinstance(keep, bool) or keep < 0:
+            raise ValueError("keep_backups must be a non-negative integer")
+        return int(keep)
+    source = os.environ if env is None else env
+    raw = source.get(BACKUP_KEEP_ENV)
+    if raw is None or not str(raw).strip():
+        return DEFAULT_KEEP_BACKUPS
+    try:
+        parsed = int(str(raw).strip())
+        if parsed < 0:
+            raise ValueError("negative")
+        return parsed
+    except ValueError:
+        warn = log_warning or _default_warn
+        warn(f"Ignoring invalid {BACKUP_KEEP_ENV}={raw!r}; defaulting to {DEFAULT_KEEP_BACKUPS}")
+        return DEFAULT_KEEP_BACKUPS
+
+
+def resolve_stale_staged_age(
+    max_age: float | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    log_warning: Callable[[str], None] | None = None,
+) -> float:
+    """Age threshold (seconds) before a non-active .Harbor-staged-*.app is pruned."""
+    if max_age is not None:
+        if isinstance(max_age, bool) or not math.isfinite(max_age) or max_age < 0:
+            raise ValueError("stale_age_seconds must be a finite non-negative number")
+        return float(max_age)
+    source = os.environ if env is None else env
+    raw = source.get(STALE_STAGED_AGE_ENV)
+    if raw is None or not str(raw).strip():
+        return float(DEFAULT_STALE_STAGED_AGE_SECONDS)
+    try:
+        parsed = float(str(raw).strip())
+        if not math.isfinite(parsed) or parsed < 0:
+            raise ValueError("invalid")
+        return parsed
+    except ValueError:
+        warn = log_warning or _default_warn
+        warn(f"Ignoring invalid {STALE_STAGED_AGE_ENV}={raw!r}; defaulting to {DEFAULT_STALE_STAGED_AGE_SECONDS}s")
+        return float(DEFAULT_STALE_STAGED_AGE_SECONDS)
+
+
+@dataclass
+class PruneReport:
+    kept_backups: list[Path] = field(default_factory=list)
+    removed_backups: list[Path] = field(default_factory=list)
+    removed_staged: list[Path] = field(default_factory=list)
+    skipped_staged: list[Path] = field(default_factory=list)
+    errors: list[tuple[Path, str]] = field(default_factory=list)
+
+
+def _safe_remove_bundle(
+    apps_dir: Path,
+    candidate: Path,
+    *,
+    excluded_names: set[str],
+    kind: str,
+    report: PruneReport,
+    warn: Callable[[str], None],
+) -> bool:
+    """Strictly verify `candidate` is a direct non-symlink Harbor backup/staged directory and remove it."""
+    name = candidate.name
+    if candidate.parent != apps_dir or name in excluded_names:
+        return False
+    if not (is_backup_bundle_name(name) or is_staged_bundle_name(name)):
+        return False
+    try:
+        st = os.lstat(candidate)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        report.errors.append((candidate, str(exc)))
+        warn(f"Could not inspect old {kind} bundle {candidate}: {exc}")
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    try:
+        shutil.rmtree(candidate)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        report.errors.append((candidate, str(exc)))
+        warn(f"Could not remove old {kind} bundle {candidate}: {exc}")
+        return False
+
+
+def prune_app_bundles(
+    apps_dir: Path,
+    *,
+    keep_backups: int | None = None,
+    stale_age_seconds: float | None = None,
+    active_app_name: str = "Harbor.app",
+    exclude: Iterable[Path] = (),
+    prefer_backup: Path | None = None,
+    now: float | None = None,
+    env: Mapping[str, str] | None = None,
+    log_warning: Callable[[str], None] | None = None,
+) -> PruneReport:
+    """Prune excess .Harbor-backup-*.app and stale .Harbor-staged-*.app directories inside `apps_dir`.
+
+    Never follows symlinks, never touches `active_app_name` (Harbor.app), unrelated .app bundles,
+    or anything in `exclude`, and handles permission/OS errors gracefully without raising.
+    """
+    warn = log_warning or _default_warn
+    report = PruneReport()
+    keep = resolve_keep_backups(keep_backups, env=env, log_warning=warn)
+    max_age = resolve_stale_staged_age(stale_age_seconds, env=env, log_warning=warn)
+    current_time = time.time() if now is None else float(now)
+
+    apps_dir = Path(apps_dir)
+    try:
+        dir_st = os.lstat(apps_dir)
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError):
+            report.errors.append((apps_dir, str(exc)))
+            warn(f"Could not inspect applications directory {apps_dir}: {exc}")
+        return report
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        if stat.S_ISLNK(dir_st.st_mode):
+            warn(f"Refusing to prune symlinked applications directory: {apps_dir}")
+        return report
+
+    resolved_dir = apps_dir.resolve()
+    excluded_names: set[str] = {active_app_name}
+    for item in exclude:
+        p = Path(item)
+        if p.parent == apps_dir:
+            excluded_names.add(p.name)
+        else:
+            try:
+                if not p.parent.is_symlink() and p.parent.exists() and p.parent.resolve() == resolved_dir:
+                    excluded_names.add(p.name)
+            except OSError:
+                pass
+
+    backups: list[tuple[float, str, Path]] = []
+    staged: list[tuple[float, str, Path]] = []
+    try:
+        with os.scandir(apps_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if name in excluded_names:
+                    continue
+                is_backup = is_backup_bundle_name(name)
+                is_staged = is_staged_bundle_name(name)
+                if not (is_backup or is_staged):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    candidate = apps_dir / name
+                    report.errors.append((candidate, str(exc)))
+                    warn(f"Could not stat old bundle {candidate}: {exc}")
+                    continue
+                candidate = apps_dir / name
+                if is_backup:
+                    backups.append((st.st_mtime, name, candidate))
+                else:
+                    staged.append((st.st_mtime, name, candidate))
+    except OSError as exc:
+        report.errors.append((apps_dir, str(exc)))
+        warn(f"Could not scan applications directory {apps_dir}: {exc}")
+        return report
+
+    preferred_backup_name: str | None = None
+    if prefer_backup is not None:
+        pb = Path(prefer_backup)
+        if pb.parent == apps_dir:
+            preferred_backup_name = pb.name
+        else:
+            try:
+                if not pb.parent.is_symlink() and pb.parent.exists() and pb.parent.resolve() == resolved_dir:
+                    preferred_backup_name = pb.name
+            except OSError:
+                pass
+
+    # Keep the newest `keep` backups (preferring a freshly-created backup even under clock skew,
+    # then descending by mtime, with deterministic tie-break by name).
+    backups.sort(key=lambda item: (item[1] == preferred_backup_name, item[0], item[1]), reverse=True)
+    report.kept_backups = [path for _, _, path in backups[:keep]]
+    for _, _, candidate in backups[keep:]:
+        if _safe_remove_bundle(apps_dir, candidate, excluded_names=excluded_names, kind="backup",
+                               report=report, warn=warn):
+            report.removed_backups.append(candidate)
+
+    # Remove stale/abandoned .Harbor-staged-*.app directories.
+    staged.sort(key=lambda item: (item[0], item[1]))
+    for mtime, _, candidate in staged:
+        age = current_time - mtime
+        if max_age <= 0 or age >= max_age:
+            if _safe_remove_bundle(apps_dir, candidate, excluded_names=excluded_names, kind="staged",
+                                   report=report, warn=warn):
+                report.removed_staged.append(candidate)
+        else:
+            report.skipped_staged.append(candidate)
+
+    return report
+
+
+def swap_bundle(
+    staged: Path,
+    installed: Path,
+    *,
+    keep_backups: int | None = None,
+    stale_age_seconds: float | None = None,
+    now: float | None = None,
+    env: Mapping[str, str] | None = None,
+    log_warning: Callable[[str], None] | None = None,
+    prune: bool = True,
+) -> tuple[Path | None, PruneReport]:
+    """Atomically swap `staged` into `installed`, backing up any existing `installed` bundle
+    as `.Harbor-backup-<hex>.app` and automatically pruning excess backups & stale staged bundles."""
+    staged = Path(staged).absolute()
+    installed = Path(installed).absolute()
+    if staged.is_symlink() or not (staged.is_dir() and (staged / "Contents/Info.plist").is_file()):
+        raise ResignError(f"Staged path is not a valid app bundle: {staged}")
+    apps_dir = installed.parent
+    if apps_dir.is_symlink() or not apps_dir.is_dir():
+        raise ResignError(f"Install parent is not a real directory: {apps_dir}")
+    if staged.parent.resolve() != apps_dir.resolve():
+        raise ResignError(f"Staged bundle {staged} must be in the same directory as {installed}")
+    if staged.name == installed.name:
+        raise ResignError(f"Staged bundle and installed destination are the same path: {installed}")
+    if installed.is_symlink():
+        raise ResignError(f"Refusing to replace symlink at {installed}")
+
+    backup: Path | None = None
+    if installed.exists():
+        if not installed.is_dir():
+            raise ResignError(f"Existing destination is not a bundle directory: {installed}")
+        for _ in range(16):
+            candidate = apps_dir / f".Harbor-backup-{secrets.token_hex(16)}.app"
+            if not candidate.exists() and not candidate.is_symlink():
+                backup = candidate
+                break
+        if backup is None:
+            raise ResignError(f"Could not allocate unique backup name in {apps_dir}")
+        os.rename(installed, backup)
+        stamp = time.time() if now is None else float(now)
+        try:
+            os.utime(backup, (stamp, stamp))
+        except OSError:
+            pass
+
+    try:
+        os.rename(staged, installed)
+    except OSError as exc:
+        if backup is not None and backup.exists() and not installed.exists():
+            try:
+                os.rename(backup, installed)
+            except OSError:
+                pass
+        raise ResignError(f"Could not swap {staged} into {installed}: {exc}") from exc
+
+    if prune:
+        report = prune_app_bundles(
+            apps_dir,
+            keep_backups=keep_backups,
+            stale_age_seconds=stale_age_seconds,
+            active_app_name=installed.name,
+            exclude=(installed,),
+            prefer_backup=backup,
+            now=now,
+            env=env,
+            log_warning=log_warning,
+        )
+    else:
+        report = PruneReport(kept_backups=[backup] if backup is not None else [])
+    return backup, report
+
+
+def prune_summary(report: PruneReport) -> str | None:
+    parts = []
+    if report.removed_backups:
+        parts.append(f"removed {len(report.removed_backups)} old backup(s)")
+    if report.kept_backups:
+        parts.append(f"kept {len(report.kept_backups)} backup(s)")
+    if report.removed_staged:
+        parts.append(f"removed {len(report.removed_staged)} stale staged bundle(s)")
+    if report.errors:
+        parts.append(f"{len(report.errors)} permission/removal warning(s)")
+    if not parts:
+        return None
+    return "prune     " + "; ".join(parts)
 
 
 def _ditto(src: Path, dst: Path, runner=None) -> None:
@@ -527,19 +879,46 @@ def summary(record: Record) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("artifact", type=Path, help="the verified Harbor.app the pipeline built")
-    parser.add_argument("--output", type=Path, required=True, help="where the re-signed copy goes (must not exist), e.g. /Applications/Harbor.app.new")
+    parser.add_argument("artifact", nargs="?", type=Path, help="the verified Harbor.app the pipeline built")
+    parser.add_argument("--output", type=Path, help="where the re-signed copy goes (must not exist), e.g. /Applications/Harbor.app.new")
     parser.add_argument("--identity", default=DEFAULT_IDENTITY, help='common name of the code-signing identity (default "Harbor Dev", else "Wisp Dev" when only that exists)')
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG, help="JSONL install log (default ~/Library/Application Support/Harbor/local-installs.jsonl)")
     parser.add_argument("--installed", type=Path, default=Path("/Applications/Harbor.app"),
                         help="the app whose grants should carry over; its requirement is read, never changed (default /Applications/Harbor.app)")
     parser.add_argument("--require", action="store_true", help="exit 2 with nothing staged or logged when not re-signed")
+    parser.add_argument("--swap", action="store_true",
+                        help="after verified re-signing, atomically swap --output into --installed and prune excess backups & stale staged bundles")
+    parser.add_argument("--keep-backups", type=int, default=None,
+                        help=f"number of newest .Harbor-backup-*.app bundles to retain (default {BACKUP_KEEP_ENV} or {DEFAULT_KEEP_BACKUPS})")
+    parser.add_argument("--no-prune", action="store_true",
+                        help="skip automatic pruning of excess .Harbor-backup-*.app and stale .Harbor-staged-*.app bundles")
+    parser.add_argument("--prune-only", action="store_true",
+                        help="prune excess .Harbor-backup-*.app and stale .Harbor-staged-*.app bundles beside --installed and exit")
     args = parser.parse_args(argv)
+    if args.keep_backups is not None and args.keep_backups < 0:
+        parser.error("--keep-backups must be >= 0")
+    if args.prune_only:
+        report = prune_app_bundles(
+            args.installed.parent,
+            keep_backups=args.keep_backups,
+            active_app_name=args.installed.name,
+            exclude=(args.installed,),
+        )
+        line = prune_summary(report)
+        if line:
+            print(line)
+        return 0
+    if args.artifact is None:
+        parser.error("the following arguments are required: artifact")
+    if args.output is None:
+        parser.error("the following arguments are required: --output")
     # A kill mid-codesign must clean up this run's copy like Ctrl-C does (the finally in resign).
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         record = resign(args.artifact, args.output, identity=args.identity, log=args.log,
-                        installed=args.installed, require=args.require)
+                        installed=args.installed, require=args.require,
+                        prune=(not args.no_prune and not args.swap),
+                        keep_backups=args.keep_backups)
     except NotResigned as exc:
         print(f"RESIGN FAILED (--require): {exc}", file=sys.stderr)
         return 2
@@ -555,6 +934,23 @@ def main(argv=None) -> int:
         # Loud, and a failing exit: a swap script must not carry on as if the grants were kept.
         print(f"NOT RE-SIGNED: the copy at {args.output} is AD-HOC. {record.reason or ''}".rstrip(), file=sys.stderr)
         return 3
+    if args.swap:
+        try:
+            backup, report = swap_bundle(
+                args.output,
+                args.installed,
+                keep_backups=args.keep_backups,
+                prune=not args.no_prune,
+            )
+        except ResignError as exc:
+            print(f"SWAP FAILED: {exc}", file=sys.stderr)
+            return 1
+        if backup is not None:
+            print(f"backup    {backup}")
+        print(f"installed {args.installed}")
+        line = prune_summary(report)
+        if line:
+            print(line)
     return 0
 
 
