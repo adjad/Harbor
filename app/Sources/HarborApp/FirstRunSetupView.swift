@@ -2586,8 +2586,12 @@ struct FirstRunSetupView: View {
                 }
             }
         case .unavailable(let reason):
-            OnboardingCard(icon: "exclamationmark.triangle", title: "Harbor can't set this up on its own", detail: reason) {
-                Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle(primary: true))
+            if let status = setup.status, status.isOlderMacosForBundledEngine {
+                unsupportedMacosCard(status: status)
+            } else {
+                OnboardingCard(icon: "exclamationmark.triangle", title: "Harbor can't set this up on its own", detail: reason) {
+                    Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle(primary: true))
+                }
             }
         case .needsDownload(let model, let label, let size):
             OnboardingCard(icon: "arrow.down.circle", title: label + (size.map { String(format: " · %.1f GB", $0) } ?? ""),
@@ -2700,6 +2704,67 @@ struct FirstRunSetupView: View {
             Text(message).font(.system(size: 12)).foregroundStyle(Theme.bad).padding(.top, 6)
         } else if let note = transientNote {
             Text(note).font(.system(size: 12)).foregroundStyle(Theme.textSecondary).padding(.top, 6)
+        }
+    }
+
+    /// Guided 1-click fallback shown on Step 1 before any download when this Mac's
+    /// macOS version is below the bundled engine's macOS requirement (e.g. macOS 15.6
+    /// with a macOS 26.2+ bundled engine).
+    @ViewBuilder
+    private func unsupportedMacosCard(status: SetupStatus) -> some View {
+        let detected = status.runningExternalLocalEngines
+        VStack(alignment: .leading, spacing: 10) {
+            OnboardingCard(icon: "desktopcomputer",
+                           title: "Choose how Harbor runs on this Mac",
+                           detail: status.unsupportedMacosSummary) {
+                EmptyView()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if let engine = detected.first, let port = engine.port,
+                       let firstModel = engine.modelIds?.first {
+                        Button("1. Use \(engine.label) (\(FirstRunBrain.plainLabel(firstModel)))") {
+                            Task { await setup.connectExternal(port: port, model: firstModel) }
+                        }
+                        .buttonStyle(FirstRunButtonStyle(primary: true))
+                        .disabled(setup.busy != nil)
+                    } else if let engine = detected.first {
+                        Button("1. Use \(engine.label) on this Mac") { openDetailedSetup() }
+                            .buttonStyle(FirstRunButtonStyle(primary: true))
+                    } else {
+                        Button("1. Use Ollama / LM Studio on this Mac") { openDetailedSetup() }
+                            .buttonStyle(FirstRunButtonStyle(primary: true))
+                    }
+                    Button("Auto-detect local server") {
+                        Task { await setup.refresh() }
+                    }
+                    .buttonStyle(FirstRunButtonStyle())
+                    .disabled(setup.busy != nil)
+                }
+                if !detected.isEmpty {
+                    let names = detected.map { e in
+                        e.models > 0 ? "\(e.label) (\(e.models) \(e.models == 1 ? "model" : "models"))" : e.label
+                    }.joined(separator: ", ")
+                    Text("Detected running on this Mac: \(names)")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                } else {
+                    Text("Start Ollama or LM Studio on this Mac and click Auto-detect, or connect a cloud key below.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textMuted)
+                }
+                HStack(spacing: 8) {
+                    Button("2. Connect a cloud key") {
+                        if HarborRouter.shared.handler != nil {
+                            HarborRouter.shared.open(.settings)
+                        } else {
+                            openDetailedSetup()
+                        }
+                    }
+                    .buttonStyle(FirstRunButtonStyle())
+                    Button("Open detailed setup") { openDetailedSetup() }
+                        .buttonStyle(FirstRunButtonStyle())
+                }
+            }
+            .padding(.horizontal, 4)
         }
     }
 

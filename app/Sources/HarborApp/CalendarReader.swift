@@ -47,7 +47,10 @@ final class CalendarReader {
         ) { [weak self] _ in self?.scheduleChangeSync() }
         // Coming back to Harbor (after System Settings) or opening the Brief reads access
         // again at once, so a grant just made doesn't wait for the heartbeat.
-        for observer in recheckObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in recheckObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         recheckObservers = [NSApplication.didBecomeActiveNotification, NativeSyncPace.briefOpened].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self,
@@ -56,6 +59,11 @@ final class CalendarReader {
                 self.sync()
             }
         }
+        recheckObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.sync() }
+        )
         DispatchQueue.main.async { [weak self] in self?.sync() }
         // Beat the backend-startup race: the Python backend may not be listening
         // yet when the app launches, so the earliest sync POSTs fail silently.
@@ -70,7 +78,10 @@ final class CalendarReader {
 
     deinit {
         if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
-        for observer in recheckObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in recheckObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         pendingChangeSync?.cancel()
         timer?.invalidate()
     }

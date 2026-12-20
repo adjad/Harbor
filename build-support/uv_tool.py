@@ -16,18 +16,21 @@ other members and oversized entries are refused.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tarfile
 from typing import Callable
 
-# The uv bundled in Harbor.app for the Google tools. Not the uv that runs the build itself:
-# that one is build-support/toolchain.json "uv" (bootstrap_uv.py), pinned separately.
-UV_VERSION = "0.12.23"          # released 2026-10-03
+# Single source of truth for the pinned uv release: build-support/toolchain.json.
+# Both the build toolchain (bootstrap_uv.py) and the uv/uvx binaries bundled in
+# Harbor.app for the Google tools pin to this exact release.
+_TOOLCHAIN = json.loads((Path(__file__).resolve().parent / "toolchain.json").read_text(encoding="utf-8"))
+UV_VERSION: str = _TOOLCHAIN["uv"]
 UV_ASSET = "uv-aarch64-apple-darwin.tar.gz"
-UV_SIZE = 17044217
-UV_SHA256 = "50487ae565ccd96e499056b4674d438f4c53170202617b4c759defe0c6a1b544"
-UV_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/{UV_ASSET}"
+UV_SIZE: int = int(_TOOLCHAIN["uv_archive_size"])
+UV_SHA256: str = _TOOLCHAIN["uv_archive_sha256"]
+UV_URL: str = _TOOLCHAIN["uv_archive_url"]
 # Where the binaries go in the bundle; service/google_workspace.py looks there.
 BUNDLE_DIR = "Contents/Resources/bin"
 BINARIES = ("uv", "uvx")

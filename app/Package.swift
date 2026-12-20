@@ -12,7 +12,12 @@ let package = Package(
             // sqlite3: direct read of ~/Library/Messages/chat.db (Messages.app's
             // AppleScript API can't read message content, only chat names).
             linkerSettings: [.linkedLibrary("sqlite3")]
-        )
+        ),
+        .testTarget(
+            name: "HarborAppTests",
+            dependencies: ["HarborApp"],
+            path: "Tests/HarborAppTests"
+        ),
     ],
     swiftLanguageModes: [.v5]
 )

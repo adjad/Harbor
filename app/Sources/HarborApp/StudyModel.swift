@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -563,20 +564,48 @@ final class StudyModel: ObservableObject {
     // MARK: Decks still being read
 
     private var deckWatch: Task<Void, Never>?
+    private(set) var isVisible = true
+    private var wakeObserver: NSObjectProtocol?
     /// How often a deck still reading is looked at again, and how many looks
     /// before giving up (the service itself fails a stale read).
     static let deckWatchInterval: UInt64 = 4_000_000_000
     static let deckWatchLooks = 150
 
-    /// While any source's deck shows "reading", looks at the state again every
-    /// few seconds so the row shows the real status without a manual refresh.
+    /// Pause deck-reading polls while the Study tab is hidden or the notch is collapsed.
+    func pauseWatching() {
+        isVisible = false
+        deckWatch?.cancel()
+        deckWatch = nil
+    }
+
+    /// Resume deck-reading polls when the Study tab becomes visible again or the Mac wakes.
+    func resumeWatching() {
+        isVisible = true
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isVisible,
+                          self.state?.sources.contains(where: { $0.deckState == .reading }) == true else { return }
+                    await self.fetchState()
+                }
+            }
+        }
+        watchDecks()
+    }
+
+    /// While the Study tab is visible and any source's deck shows "reading",
+    /// looks at the state again every few seconds so the row shows the real
+    /// status without a manual refresh.
     func watchDecks() {
-        guard deckWatch == nil, state?.sources.contains(where: { $0.deckState == .reading }) == true else { return }
+        guard isVisible, deckWatch == nil,
+              state?.sources.contains(where: { $0.deckState == .reading }) == true else { return }
         deckWatch = Task { [weak self] in
             var looks = 0
             while !Task.isCancelled, looks < Self.deckWatchLooks {
                 try? await Task.sleep(nanoseconds: Self.deckWatchInterval)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.isVisible else { break }
                 looks += 1
                 let request = self.makeRequest("GET", "study/state")
                 if let next = await self.send(request, as: StudyState.self) { self.state = next }

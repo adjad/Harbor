@@ -818,13 +818,19 @@ struct OverlayTransitionChecks {
         try? await Task.sleep(for: .milliseconds(60))
         panel.resizeToFit()
         check(panel.frame.height == 320, "Back to the opened height")
-        // The host never follows the content: resized inside a SwiftUI
-        // animation, it would centre the animating content and jolt it.
+        // While expanded, the host keeps a stable screen-bounded height
+        // (<= visibleFrame.height, never 8192 pt) pinned to the top so SwiftUI
+        // animations never jolt; when settled to the collapsed bar, it shrinks
+        // cleanly to the collapsed bar height.
         let stage = panel.contentView!
         stage.layoutSubtreeIfNeeded()
         let slide = stage.subviews[0]
-        check(slide.frame.height == OverlayPanel.hostHeight && slide.frame.maxY == stage.bounds.maxY,
-              "The content host keeps a fixed height, pinned to the top")
+        let expectedExpandedHost = OverlayPanel.computeHostHeight(collapsed: false, layout: panel.layoutProvider())
+        check(abs(slide.frame.height - expectedExpandedHost) <= 1
+              && slide.frame.height <= panel.layoutProvider().usableFrame.height
+              && slide.frame.height < 8192
+              && slide.frame.maxY == stage.bounds.maxY,
+              "The content host keeps a screen-bounded height while expanded, pinned to the top")
 
         var stale = 0
         var closed = false
@@ -836,6 +842,10 @@ struct OverlayTransitionChecks {
         panel.resizeToFit()
         await waitUntil { closed }
         panel.settleToBar()
+        stage.layoutSubtreeIfNeeded()
+        let expectedCollapsedHost = OverlayPanel.computeHostHeight(collapsed: true, layout: panel.layoutProvider())
+        check(abs(slide.frame.height - expectedCollapsedHost) <= 1 && slide.frame.height <= 44,
+              "Collapsed host height shrinks to bar height instead of staying expanded")
         check(mask.bounds.size == panel.maskBody, "Compact mask fits after close")
         check(mask.animationKeys()?.isEmpty != false, "No residual animation at rest")
 

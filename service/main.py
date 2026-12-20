@@ -1390,6 +1390,28 @@ def _direct_generation_budget(target: Target) -> tuple[int, bool]:
     return 8000, not target.endpoint.managed
 
 
+def _should_probe_local_models(active_client: Any) -> bool:
+    """Avoid probing an unrelated user server on 127.0.0.1:8000 when Harbor
+    is in an unconfigured external-omlx fallback state (no external local
+    provider selected and /Applications/oMLX.app not installed).
+
+    Explicitly configured external local providers, remote-only profiles,
+    bundled mode (port 8791), Linux, and test doubles keep probing normally.
+    """
+    if remote_only_profile() is not None:
+        return True
+    if not isinstance(active_client, OMLXClient):
+        return True
+    if not getattr(active_client, "managed", True):
+        return True
+    from service.engine import mode as engine_mode
+    if not engine_mode.is_unconfigured_external_fallback():
+        return True
+    # Only block probes aimed at the default external oMLX port 8000.
+    base = str(getattr(active_client, "base_url", "") or "").rstrip("/")
+    return not (base.endswith(":8000") or base.endswith(":8000/v1"))
+
+
 @app.get("/models")
 async def models() -> dict[str, Any]:
     import httpx
@@ -1398,10 +1420,13 @@ async def models() -> dict[str, Any]:
     # it into a 500 (the app then showed fallback models as if they were the saved ones).
     # The installed list is empty then, `available` says why, and nothing is saved.
     available = True
-    try:
-        installed = await client.models()
-    except (ModelLoadError, httpx.TransportError):
+    if not _should_probe_local_models(client):
         installed, available = [], False
+    else:
+        try:
+            installed = await client.models()
+        except (ModelLoadError, httpx.TransportError):
+            installed, available = [], False
     # A cloud provider's list (hundreds of ids) is not this Mac's roster: never saved.
     if installed and remote_only_profile() is None:  # nor a transient empty read
         try:
@@ -2161,22 +2186,26 @@ def _without_failed_downloads(installed: list[str]) -> list[str]:
 async def setup_status() -> dict[str, Any]:
     installed: list[str] = []
     running, source = False, "saved"
-    try:
-        async with asyncio.timeout(3):
-            installed = await client.models()
-        running, source = True, "live"
-    except Exception:  # noqa: BLE001 — not running/unreachable is an answer, not an error
+    if _should_probe_local_models(client):
+        try:
+            async with asyncio.timeout(3):
+                installed = await client.models()
+            running, source = True, "live"
+        except Exception:  # noqa: BLE001 — not running/unreachable is an answer, not an error
+            saved = models_config().get("installed_models") or []
+            installed = [m for m in saved if isinstance(m, str)]
+            # The built-in engine can't be asked yet, but a model folder already in Harbor's
+            # engine folder is installed all the same: never offer to download it again.
+            try:
+                on_disk = await asyncio.wait_for(asyncio.to_thread(_models_on_disk), _DISK_SCAN_SECONDS)
+            except TimeoutError:
+                on_disk = []
+            on_disk = [m for m in on_disk if m not in installed]
+            if on_disk:
+                installed, source = installed + on_disk, "disk"
+    else:
         saved = models_config().get("installed_models") or []
         installed = [m for m in saved if isinstance(m, str)]
-        # The built-in engine can't be asked yet, but a model folder already in Harbor's
-        # engine folder is installed all the same: never offer to download it again.
-        try:
-            on_disk = await asyncio.wait_for(asyncio.to_thread(_models_on_disk), _DISK_SCAN_SECONDS)
-        except TimeoutError:
-            on_disk = []
-        on_disk = [m for m in on_disk if m not in installed]
-        if on_disk:
-            installed, source = installed + on_disk, "disk"
     installed = await asyncio.to_thread(_without_failed_downloads, installed)
     from service.config import tool_capable_models
     status = setup_guide.build_status(
@@ -5834,7 +5863,10 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
 
 
 # The server, not the app, ends each /assistant/events stream (see Hub.events).
-ASSISTANT_EVENTS_ROTATE_S = 25.0
+# Hub.events yields 15s heartbeats while open; rotating every 120s keeps idle
+# loopback reconnect traffic below 0.01 req/s while still ending immediately on
+# quit via _until_quit.
+ASSISTANT_EVENTS_ROTATE_S = 120.0
 
 
 @app.get("/assistant/events")

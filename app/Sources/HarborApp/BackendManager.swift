@@ -120,25 +120,83 @@ final class BackendManager {
         if backendChanges == 0 { onBackendChangeEnded() }
     }
 
-    /// Probe the service while the app runs (every 5 s up, 2 s down) so the
-    /// notch can say plainly that it isn't running. Independent of the launch
-    /// monitor, which only starts once a launch is attempted. A busy service can
-    /// miss one probe (a model load or a long compose holds its event loop), so
-    /// it is called down only after three misses in a row.
+    /// Adaptive reachability poll cadence: backs off cleanly to 60 s when the
+    /// service stays healthy and idle (cutting idle loopback traffic from
+    /// 0.2 req/s to ~0.016 req/s), and uses bounded exponential backoff when
+    /// down so recovery is fast without hammering a stopped service.
+    static func reachabilityPollInterval(answered: Bool, consecutiveHealthy: Int,
+                                         consecutiveMisses: Int) -> TimeInterval {
+        if answered {
+            switch consecutiveHealthy {
+            case ...1: return 5
+            case 2: return 15
+            case 3: return 30
+            default: return 60
+            }
+        }
+        switch consecutiveMisses {
+        case ...1: return 2
+        case 2: return 4
+        case 3: return 8
+        default: return 15
+        }
+    }
+
+    private var reachabilityNap: Task<Void, Never>?
+    private var reachabilityWakeObserver: NSObjectProtocol?
+
+    /// Cancel any idle reachability sleep and probe immediately (called on wake
+    /// or when the user opens the notch / retries the service).
+    func triggerReachabilityProbe() {
+        reachabilityNap?.cancel()
+    }
+
+    /// Probe the service while the app runs with adaptive idle backoff (5 s →
+    /// 15 s → 30 s → 60 s while healthy; 2 s → 4 s → 8 s → 15 s while down,
+    /// waking immediately on NSWorkspace.didWakeNotification or explicit probe).
+    /// A busy service can miss one probe, so it is called down only after three
+    /// misses in a row.
     func startReachabilityWatch() {
         guard reachabilityWatch == nil else { return }
+        if reachabilityWakeObserver == nil {
+            reachabilityWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.triggerReachabilityProbe() }
+            }
+        }
         reachabilityWatch = Task { [weak self] in
             var misses = 0
+            var healthyStreak = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 let answered = await self.isHealthy(timeout: 4)
-                misses = answered ? 0 : misses + 1
-                if answered { self.everReachable = true; self.unprovenLaunch = nil }
+                if answered {
+                    misses = 0
+                    healthyStreak += 1
+                    self.everReachable = true
+                    self.unprovenLaunch = nil
+                } else {
+                    healthyStreak = 0
+                    misses += 1
+                }
                 if answered || misses >= 3, self.lastReachable != answered {
                     self.lastReachable = answered
                     self.onReachabilityChange(answered)
                 }
-                try? await Task.sleep(nanoseconds: answered ? 5_000_000_000 : 2_000_000_000)
+                let seconds = Self.reachabilityPollInterval(answered: answered,
+                                                            consecutiveHealthy: healthyStreak,
+                                                            consecutiveMisses: misses)
+                let nap = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                }
+                self.reachabilityNap = nap
+                await nap.value
+                if self.reachabilityNap == nap { self.reachabilityNap = nil }
+                if nap.isCancelled {
+                    // Explicit wake/probe: reset healthy streak for crisp responsiveness.
+                    healthyStreak = 0
+                }
             }
         }
     }

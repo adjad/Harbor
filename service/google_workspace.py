@@ -336,7 +336,13 @@ async def _warm(uvx: str) -> None:
         _prepare.update(state="failed", detail=f"Couldn't fetch workspace-mcp: {exc}"[:240])
         return
     try:
-        await manager.reload()
+        # Only launch workspace-mcp right after warming when a Google account is
+        # already enabled (so its tool catalog is discovered & cached, then
+        # stopped automatically on idle). Otherwise stay lazy with zero RAM.
+        if enabled_accounts():
+            await manager.reload(eager_servers={SERVER})
+        else:
+            await manager.reload()
     except Exception as exc:  # noqa: BLE001
         _prepare.update(state="failed", detail=f"Couldn't start workspace-mcp: {exc}"[:240])
         return
@@ -483,6 +489,8 @@ async def signin(email: str) -> dict:
     if _linux():
         return {"ok": False, "error": UNAVAILABLE}
     server = manager.servers.get(SERVER)
+    if (server is None or not server.running) and _entry():
+        server = await manager.ensure_started(SERVER)
     if not server or not server.running:
         return {"ok": False, "error": "The Google Workspace server isn't running yet."}
     spec = next((t for t in server.tools if t.get("name") == "start_google_auth"), None)

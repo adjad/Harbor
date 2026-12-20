@@ -95,7 +95,8 @@ def remote_only() -> bool:
 
 def host_macos_major() -> int | None:
     """This Mac's major macOS version, or None when it can't be read."""
-    match = re.match(r"\d+", platform.mac_ver()[0] or "")
+    from service.engine.mode import host_macos_version
+    match = re.match(r"\d+", host_macos_version() or "")
     return int(match.group()) if match else None
 
 
@@ -242,14 +243,19 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
                              else "Optional. Without it, Smart Search falls back to keyword matching."})
 
     ready = all(c["state"] == "ok" for c in checks if c["id"] in ("engine", "model"))
-    from service.engine.mode import bundled_compatibility, engine_dashboard
+    from service.engine.mode import bundled_compatibility, engine_dashboard, host_macos_version
+    bundled = bundled_compatibility()
+    host_ver = host_macos_version() or None
     return {
         "ready": ready,
         # Harbor answers through a remote provider (HARBOR_REMOTE_ONLY, or Cloud
         # "Everything"), so a missing local model is not "not set up".
         "remote_only": remote_only(),
         "remote_model": remote_model(),
-        "bundled_engine": bundled_compatibility(),
+        "host_macos": host_ver,
+        "engine_minimum_macos": bundled["minimum_macos"],
+        "bundled_engine_supported": bool(bundled["available"]),
+        "bundled_engine": bundled,
         "hardware": {"chip": hardware.chip, "ram_gb": hardware.ram_gb, "tier": hardware.tier},
         "omlx": {"installed": built_in or omlx.installed, "running": omlx.running, "bundled": built_in,
                  "model_dir": omlx.model_dir,

@@ -147,6 +147,7 @@ struct RevealMotion: Equatable {
 final class OverlayPanel: NSPanel {
     private var host: NSView?
     private var slide: NSView?
+    private var slideHeightConstraint: NSLayoutConstraint?
     // The content view. Its layer carries a MASK that grows/shrinks to reveal
     // or hide the content — the panel's content never itself moves or scales;
     // only how much of it is visible changes. This is what makes it read as
@@ -240,6 +241,10 @@ final class OverlayPanel: NSPanel {
         container.layer?.mask = mask
         self.revealMask = mask
 
+        let initialHostHeight = Self.computeHostHeight(collapsed: true, layout: layout)
+        let heightConstraint = slideView.heightAnchor.constraint(equalToConstant: initialHostHeight)
+        self.slideHeightConstraint = heightConstraint
+
         NSLayoutConstraint.activate([
             // host fills the slide view's height and is centred across it at
             // the content's own width. Pinned leading and trailing, the host's
@@ -252,10 +257,12 @@ final class OverlayPanel: NSPanel {
             hostView.topAnchor.constraint(equalTo: slideView.topAnchor),
             hostView.bottomAnchor.constraint(equalTo: slideView.bottomAnchor),
             hostView.centerXAnchor.constraint(equalTo: slideView.centerXAnchor),
-            // slide view pinned top/leading/trailing — NOT bottom — at a fixed
-            // height taller than any screen; the window bounds clip it, and
-            // the window's height comes from the content's measured size.
-            slideView.heightAnchor.constraint(equalToConstant: Self.hostHeight),
+            // slide view pinned top/leading/trailing — NOT bottom — and sized
+            // dynamically to the collapsed bar height (~32–36 pt) when collapsed
+            // or the active display's expanded bound (<= visibleFrame.height)
+            // when expanded, avoiding both 8192 pt AX/backing bloat and per-frame
+            // SwiftUI height-animation jolts.
+            heightConstraint,
             slideView.topAnchor.constraint(equalTo: container.topAnchor),
             slideView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             slideView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -263,9 +270,42 @@ final class OverlayPanel: NSPanel {
         contentView = container
     }
 
-    /// The host's fixed height: taller than any display, so content never
-    /// reaches its bottom. Only the window's own bounds decide what shows.
-    static let hostHeight: CGFloat = 8192
+    /// Computes the dynamic height bound for the internal content host:
+    /// - Collapsed: matches the collapsed pill/notch bar height (~32–36 pt),
+    ///   clamped to the display's visible frame height.
+    /// - Expanded: bounded to the active display's `visibleFrame.height`
+    ///   (and `maxPanelHeight`), staying stable across internal SwiftUI row
+    ///   animations while never bloating to 8192 pt.
+    static func computeHostHeight(collapsed: Bool, barHeight: CGFloat,
+                                  maxPanelHeight: CGFloat, visibleFrameHeight: CGFloat) -> CGFloat {
+        let safeVisible = max(visibleFrameHeight, 1)
+        let safeBar = barHeight > 0 ? barHeight : SurfaceLayout.referenceNotch.height
+        if collapsed {
+            return min(max(safeBar, 1), safeVisible)
+        }
+        let target = maxPanelHeight > 0 ? maxPanelHeight : safeVisible
+        return min(max(target, safeBar), safeVisible)
+    }
+
+    static func computeHostHeight(collapsed: Bool, layout: SurfaceLayout) -> CGFloat {
+        computeHostHeight(collapsed: collapsed,
+                          barHeight: layout.barFrame.height,
+                          maxPanelHeight: layout.maxPanelHeight,
+                          visibleFrameHeight: layout.usableFrame.height)
+    }
+
+    /// The active host height constraint constant (for layout checks and tests).
+    var currentHostHeight: CGFloat {
+        slideHeightConstraint?.constant ?? Self.computeHostHeight(collapsed: isCompact(), layout: layout)
+    }
+
+    private func updateHostHeight(collapsed: Bool) {
+        let target = Self.computeHostHeight(collapsed: collapsed, layout: layout)
+        guard let constraint = slideHeightConstraint else { return }
+        if abs(constraint.constant - target) > 0.5 {
+            constraint.constant = target
+        }
+    }
 
     // Pointer entered / left the panel's content (set by AppDelegate).
     var onMouseEnter: () -> Void = {}
@@ -315,6 +355,7 @@ final class OverlayPanel: NSPanel {
     private func frame(compact: Bool) -> NSRect? {
         if compact { return barFrame() }
         guard let host = host else { return nil }
+        updateHostHeight(collapsed: false)
         host.layoutSubtreeIfNeeded()
         let h = host.fittingSize.height
         guard h > 0 else { return nil }
@@ -330,6 +371,7 @@ final class OverlayPanel: NSPanel {
         level = l.windowLevel
         revealMask?.maskedCorners = l.maskedCorners
         passMouseThrough(collapsed: isCompact())
+        updateHostHeight(collapsed: isCompact())
         guard isVisible else { return }
         let interrupted = pendingReveal
         cancelReveal()
@@ -434,6 +476,7 @@ final class OverlayPanel: NSPanel {
     func present() {
         cancelReveal()
         backBar(false)
+        updateHostHeight(collapsed: isCompact())
         layoutIfNeeded()
         if let f = barFrame() { setFrame(f, display: true) }
         fillMask()
@@ -757,6 +800,7 @@ final class OverlayPanel: NSPanel {
 
     func settleToBar() {
         cancelReveal()
+        updateHostHeight(collapsed: true)
         if let f = barFrame() { setFrame(f, display: true) }
         fillMask()
         // The bar takes over now, not at the end of the turn (see reveal).

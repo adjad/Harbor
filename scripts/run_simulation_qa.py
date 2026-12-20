@@ -822,6 +822,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_credential_redaction.py",
     "tests/test_cloud_mask.py",
     "tests/test_use_log.py",
+    # Isolated temp dirs + monkeypatched MCP/OS floor only; no real ~/.moe, Keychain, or port 8000.
+    "tests/test_ws5_lazy_mcp_and_macos_floor.py",
     # In-process approvers and endpoint calls only; no sockets or real actions.
     "tests/test_approval_routing.py",
     "tests/test_approval_surface.py",

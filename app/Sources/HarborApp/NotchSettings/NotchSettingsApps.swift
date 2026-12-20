@@ -89,6 +89,12 @@ struct NotchSettingsApps: View {
             // (NotchSettings/NotchAppsDelegateSlot.swift) and is shown here, under the apps.
             NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
         }
+        .onAppear { apps.setVisible(true) }
+        .onDisappear { apps.setVisible(false) }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            guard refreshes, apps.isVisible else { return }
+            Task { await apps.refresh() }
+        }
         .task {
             guard refreshes else { return }
             await apps.refresh()
@@ -96,7 +102,7 @@ struct NotchSettingsApps: View {
                 await apps.loadChannels(platform.id)
             }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
                 guard !Task.isCancelled else { return }
                 await apps.refresh()
             }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Combine
 
@@ -19,13 +20,49 @@ final class NotchCorpusController: ObservableObject {
     @Published private(set) var promptsBusy = false
     var pollInterval: UInt64 = 3_000_000_000
     private var pollTask: Task<Void, Never>?
+    private(set) var isPanelActive = true
+    private var wakeObserver: NSObjectProtocol?
     var canStart: () -> Bool = { true }
     var onStateChanged: (_ busy: Bool, _ presented: Bool) -> Void = { _, _ in }
     private var loadTask: Task<Void, Never>?
     private var requestID = UUID()
     private var conversationObserver: AnyCancellable?
 
-    init(store: ChatStore) { self.store = store }
+    init(store: ChatStore) {
+        self.store = store
+        self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isPanelActive, self.isPresented, self.prompts?.run?.active == true else { return }
+                await self.refreshPromptsOnce()
+                self.followPrompts()
+            }
+        }
+    }
+
+    deinit {
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+    }
+
+    /// Pause prompt-job polling whenever the notch panel collapses, and resume
+    /// with an immediate single refresh when the notch expands again.
+    func setPanelActive(_ active: Bool) {
+        guard isPanelActive != active else { return }
+        isPanelActive = active
+        if !active {
+            pollTask?.cancel()
+            pollTask = nil
+        } else if isPresented, prompts?.run?.active == true {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.refreshPromptsOnce()
+                self.followPrompts()
+            }
+        }
+    }
 
     var busy: Bool { loading || conversation?.corpusRunning == true || conversation?.busy == true }
 
@@ -112,20 +149,38 @@ final class NotchCorpusController: ObservableObject {
         }
     }
 
-    /// Polls progress while the notch shows it and the job is running.
+    private func refreshPromptsOnce() async {
+        guard let status = try? await store.corpusPrompts(.status) else { return }
+        let finishedMore = status.run?.completed != prompts?.run?.completed
+        prompts = status
+        if finishedMore { await refreshPromptResults() }
+        publishState()
+    }
+
+    /// Polls progress only while the notch panel is expanded and presenting the
+    /// corpus run and the job is active; backs off gently on consecutive errors.
     private func followPrompts() {
         pollTask?.cancel()
-        guard prompts?.run?.active == true else { return }
+        pollTask = nil
+        guard isPanelActive, isPresented, prompts?.run?.active == true else { return }
         pollTask = Task { [weak self] in
-            while let self, !Task.isCancelled, self.isPresented {
-                try? await Task.sleep(nanoseconds: self.pollInterval)
-                guard !Task.isCancelled, let status = try? await self.store.corpusPrompts(.status) else { continue }
+            var consecutiveFailures = 0
+            while let self, !Task.isCancelled, self.isPanelActive, self.isPresented {
+                let multiplier = UInt64(min(1 << min(consecutiveFailures, 4), 16))
+                try? await Task.sleep(nanoseconds: self.pollInterval * multiplier)
+                guard !Task.isCancelled, self.isPanelActive, self.isPresented else { break }
+                guard let status = try? await self.store.corpusPrompts(.status) else {
+                    consecutiveFailures += 1
+                    continue
+                }
+                consecutiveFailures = 0
                 let finishedMore = status.run?.completed != self.prompts?.run?.completed
                 self.prompts = status
                 if finishedMore { await self.refreshPromptResults() }
                 self.publishState()
                 if status.run?.active != true { break }
             }
+            if let self, !Task.isCancelled { self.pollTask = nil }
         }
     }
 

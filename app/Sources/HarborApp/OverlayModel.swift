@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import ImageIO
 import SwiftUI
@@ -1608,14 +1609,15 @@ final class OverlayModel: ObservableObject {
         pending = nil
         phase = .working
         Task { [weak self] in
-            let reply = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
-                                             approved: approved, scope: scope, requestId: p.requestId,
-                                             surface: "notch")
+            guard let self else { return }
+            let reply = await self.client.approve(sessionId: p.sessionId, actionId: p.actionId,
+                                                  approved: approved, scope: scope, requestId: p.requestId,
+                                                  surface: "notch")
             // An earlier Allow for this card that got no reply may have reached the
             // service since and run the action: "no pending action" now is no proof
             // nothing ran, whichever answer this tap gave.
             let delivery = HarborClient.approvalDelivery(reply, earlierAllowUnanswered: p.allowMayHaveLanded)
-            guard delivery != .delivered, let self, self.pending == nil, self.phase == .working else { return }
+            guard delivery != .delivered, self.pending == nil, self.phase == .working else { return }
             if let said = HarborClient.approvalGoneNotice(delivery, approved: approved || p.allowMayHaveLanded) {
                 // A Deny on a card whose earlier Allow went unanswered: say which
                 // answer may have been taken.
@@ -2838,6 +2840,49 @@ final class OverlayModel: ObservableObject {
     // see handleAssistantEvent's "reminder" case.
     private let assistantDelivery = AssistantDelivery()
 
+    /// Exponential backoff for /assistant/events SSE reconnects when the stream
+    /// fails without delivering an event (backend down/restarting). Routine
+    /// server rotations reconnect calmly after 1 s.
+    static func sseReconnectDelay(consecutiveFailures: Int) -> TimeInterval {
+        guard consecutiveFailures > 0 else { return 1 }
+        switch consecutiveFailures {
+        case 1: return 2
+        case 2: return 4
+        case 3: return 8
+        case 4: return 15
+        default: return 30
+        }
+    }
+
+    /// Adaptive fallback cadence for sync-progress checks between SSE `changed`
+    /// pushes: responsive while the notch is open, calm when collapsed.
+    static func syncProgressPollInterval(pollIndex: Int, collapsed: Bool,
+                                         dailySummaryRunning: Bool) -> TimeInterval {
+        if collapsed && !dailySummaryRunning { return 15 }
+        switch pollIndex {
+        case ...1: return 1.5
+        case 2: return 2.5
+        case 3: return 4
+        default: return 5
+        }
+    }
+
+    private var assistantNap: Task<Void, Never>?
+    private var assistantWakeObserver: NSObjectProtocol?
+    private var syncProgressNap: Task<Void, Never>?
+
+    /// Wake the SSE reconnect backoff immediately (on system wake or when
+    /// backend reachability recovers).
+    func wakeAssistantStream() {
+        assistantNap?.cancel()
+    }
+
+    /// Wake any active sync-progress check immediately when SSE pushes a
+    /// `changed` event or when the notch expands.
+    func wakeSyncProgress() {
+        syncProgressNap?.cancel()
+    }
+
     func startAssistant() {
         // Nudge notification buttons (Useful / Not now / Wrong / Undo / Do it)
         // route back here on the main actor.
@@ -2848,19 +2893,40 @@ final class OverlayModel: ObservableObject {
                                 fromNotification: true)
         }
         Notifications.registerNudgeCategories()
+        if assistantWakeObserver == nil {
+            assistantWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.wakeAssistantStream()
+                    self?.wakeSyncProgress()
+                }
+            }
+        }
         assistantTask = Task { [weak self] in
+            var consecutiveFailures = 0
             while !Task.isCancelled {
                 guard let self else { return }
+                var sawEvent = false
                 await self.client.assistantEvents { [weak self] ev in
                     guard let self else { return false }
+                    sawEvent = true
                     return await self.assistantDelivery.handle(ev, client: self.client,
                         perform: { await self.handleAssistantEvent($0) },
                         calendar: { await self.handleCalendarAction($0) },
                         reconcileReminder: { await self.reconcileReminderAction($0) })
                 }
-                // Stream ended (routine server rotation or backend restart) —
-                // back off, then re-subscribe. Backend actions wait out this gap.
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                consecutiveFailures = sawEvent ? 0 : consecutiveFailures + 1
+                // Routine server rotation reconnects cleanly; disconnects back
+                // off exponentially and wake immediately on system wake.
+                let delay = Self.sseReconnectDelay(consecutiveFailures: consecutiveFailures)
+                let nap = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                self.assistantNap = nap
+                await nap.value
+                if self.assistantNap == nap { self.assistantNap = nil }
+                if nap.isCancelled { consecutiveFailures = 0 }
             }
         }
     }
@@ -2930,6 +2996,8 @@ final class OverlayModel: ObservableObject {
     }
 
     private func stopSyncProgress() {
+        syncProgressNap?.cancel()
+        syncProgressNap = nil
         sourceSyncTask?.cancel()
         sourceSyncTask = nil
         sourceSyncID = UUID()
@@ -2952,10 +3020,11 @@ final class OverlayModel: ObservableObject {
         dailySyncLabel = "Checking synced data…"
         sourceSyncTask = Task { [weak self] in
             // Bounded: 10 minutes overall (a local brief can take minutes), or
-            // 5 unanswered polls in a row. A downed service must not be polled
-            // at 1 Hz for the rest of the session.
+            // 5 unanswered polls in a row. Driven primarily by SSE `changed`
+            // wakeups with an adaptive fallback backoff instead of 1 Hz polling.
             let deadline = Date().addingTimeInterval(600)
             var misses = 0
+            var pollIndex = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 let status = await self.client.assistantSyncStatus(sources: wanted)
@@ -2994,7 +3063,16 @@ final class OverlayModel: ObservableObject {
                     }
                 }
                 self.onResize()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let interval = Self.syncProgressPollInterval(pollIndex: pollIndex,
+                                                             collapsed: self.collapsed,
+                                                             dailySummaryRunning: self.dailySummaryRunning)
+                pollIndex += 1
+                let nap = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                }
+                self.syncProgressNap = nap
+                await nap.value
+                if self.syncProgressNap == nap { self.syncProgressNap = nil }
             }
         }
     }
@@ -3137,7 +3215,9 @@ final class OverlayModel: ObservableObject {
         // Durable Calendar actions only execute through the claimed bridge.
         switch ev.type {
         case "hello", "heartbeat": return true
-        case "changed": NotificationCenter.default.post(name: .harborAssistantChanged, object: nil)
+        case "changed":
+            wakeSyncProgress()
+            NotificationCenter.default.post(name: .harborAssistantChanged, object: nil)
         case "calendar_action_unknown":
             return await Notifications.deliver(id: ev.str("event_id") + ":unknown",
                 title: "Calendar outcome unknown", body: ev.str("error"))

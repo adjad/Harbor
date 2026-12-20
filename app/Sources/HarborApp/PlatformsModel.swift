@@ -288,7 +288,43 @@ final class PlatformsModel: ObservableObject {
         let revision = PlatformSelectionSync.nextRevision(after: revisions[id] ?? 0)
         revisions[id] = revision
         pending.insert(id)
-        Task { await deliver(id, ids, revision: revision) }
+        deliveryTasks[id]?.cancel()
+        deliveryTasks[id] = Task { await deliver(id, ids, revision: revision) }
+    }
+
+    /// Exponential backoff for retrying a pending channel selection delivery.
+    static func retryDelay(attempt: Int) -> TimeInterval {
+        switch attempt {
+        case ...0: return 2
+        case 1: return 4
+        case 2: return 8
+        case 3: return 16
+        default: return 30
+        }
+    }
+
+    private var readNowTasks: [String: Task<Void, Never>] = [:]
+    private var deliveryTasks: [String: Task<Void, Never>] = [:]
+    private(set) var isVisible = true
+    private var pausedDeliveries: [String: (Set<String>, Int)] = [:]
+
+    /// Pause background retries when the Apps settings page or notch closes, and
+    /// resume any pending deliveries once when it becomes visible again.
+    func setVisible(_ visible: Bool) {
+        guard isVisible != visible else { return }
+        isVisible = visible
+        if !visible {
+            for task in readNowTasks.values { task.cancel() }
+            readNowTasks.removeAll()
+            for task in deliveryTasks.values { task.cancel() }
+            deliveryTasks.removeAll()
+        } else {
+            let resume = pausedDeliveries
+            pausedDeliveries.removeAll()
+            for (id, pair) in resume where revisions[id] == pair.1 {
+                deliveryTasks[id] = Task { await deliver(id, pair.0, revision: pair.1) }
+            }
+        }
     }
 
     /// Sends the choice until the service holds its revision. A late or outrun
@@ -298,14 +334,27 @@ final class PlatformsModel: ObservableObject {
     private func deliver(_ id: String, _ ids: Set<String>, revision first: Int) async {
         var revision = first
         var resent = false
-        while revisions[id] == revision {
+        var attempt = 0
+        while revisions[id] == revision && !Task.isCancelled {
+            guard isVisible else {
+                pausedDeliveries[id] = (ids, revision)
+                return
+            }
             let reply = await request("POST", "platforms/\(id)/channels",
                                       body: ["selected": Array(ids).sorted(), "revision": revision]) as? [String: Any]
-            guard revisions[id] == revision else { return }
+            guard revisions[id] == revision && !Task.isCancelled else { return }
             switch PlatformSelectionSync.outcome(reply: reply, sent: revision, resent: resent) {
             case .retry:
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let delay = Self.retryDelay(attempt: attempt)
+                attempt += 1
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                if Task.isCancelled || !isVisible {
+                    pausedDeliveries[id] = (ids, revision)
+                    return
+                }
             case .confirmed(let held):
+                pausedDeliveries[id] = nil
+                deliveryTasks[id] = nil
                 pending.remove(id)
                 selected[id] = held
                 if platforms.first(where: { $0.id == id })?.nativeReader == true {
@@ -316,9 +365,12 @@ final class PlatformsModel: ObservableObject {
                 return
             case .resend(let next):
                 resent = true
+                attempt = 0
                 revision = next
                 revisions[id] = next
             case .adopt(let held, let chosen):
+                pausedDeliveries[id] = nil
+                deliveryTasks[id] = nil
                 revisions[id] = held
                 pending.remove(id)
                 selected[id] = chosen
@@ -330,17 +382,26 @@ final class PlatformsModel: ObservableObject {
     }
 
     /// A native reader's read now (the sync_assistant_sources_now path). Right after
-    /// turning it on, the chat list is looked for again a few times, as the read
-    /// posts it a moment later.
+    /// turning it on, the chat list is looked for again a few times with gentle
+    /// backoff, cancelled immediately if the view is hidden.
     private func readNow(_ id: String, untilChats: Bool) async {
         guard live, let syncNative else { return }
         syncNative(id)
         guard untilChats else { return }
-        for _ in 0..<8 {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await loadChannels(id)
-            if !(channels[id] ?? []).isEmpty { return }
+        readNowTasks[id]?.cancel()
+        let task = Task { [weak self] in
+            let delays: [TimeInterval] = [1.5, 2, 3, 4, 5, 5]
+            for delay in delays {
+                guard let self, !Task.isCancelled, self.isVisible else { return }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, self.isVisible else { return }
+                await self.loadChannels(id)
+                if !(self.channels[id] ?? []).isEmpty { return }
+            }
         }
+        readNowTasks[id] = task
+        await task.value
+        if readNowTasks[id] == task { readNowTasks[id] = nil }
     }
 
     /// Save one token in the Keychain (never sent to the service), then ask the

@@ -39,13 +39,21 @@ import asyncio
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 from service import mcp_file
 from service.identity import NEVER_INHERITED as _NEVER_INHERITED
+from service.paths import MOE_DIR
 from service.tools.registry import REGISTRY, Tool
 
 CONFIG_PATH = mcp_file.CONFIG_PATH
+# Cached tool schemas for lazy-started MCP servers live outside
+# ~/.moe/google_workspace so reading/writing the cache never triggers
+# service/inference/use_log.py's Google Limited Use presence check.
+TOOL_CACHE_DIR = MOE_DIR / "mcp-cache"
+MCP_IDLE_TIMEOUT_S = 600.0
+_LAZY_SERVERS = frozenset({"google_workspace"})
 
 # A server that hasn't answered `initialize` in this long is treated as broken
 # rather than retried forever — a wrong command in mcp.json shouldn't leave a
@@ -81,6 +89,11 @@ class MCPServer:
         self._pending: dict[int, asyncio.Future] = {}
         self._reader: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
+        self._start_lock = asyncio.Lock()
+        self.last_used_at: float | None = None
+
+    def touch(self, now: float | None = None) -> None:
+        self.last_used_at = time.monotonic() if now is None else now
 
     @property
     def running(self) -> bool:
@@ -138,6 +151,7 @@ class MCPServer:
             await self.stop()
             return False
         self.error = ""
+        self.touch()
         return True
 
     async def _handshake(self) -> None:
@@ -219,10 +233,14 @@ class MCPServer:
             self._pending.pop(mid, None)
 
     async def call_tool(self, tool_name: str, args: dict) -> str:
-        result = await self._call("tools/call",
-                                  {"name": tool_name, "arguments": args},
-                                  timeout=_CALL_TIMEOUT_S)
-        return _render_content(result)
+        self.touch()
+        try:
+            result = await self._call("tools/call",
+                                      {"name": tool_name, "arguments": args},
+                                      timeout=_CALL_TIMEOUT_S)
+            return _render_content(result)
+        finally:
+            self.touch()
 
     async def stop(self) -> None:
         if self._reader:
@@ -304,9 +322,126 @@ def _local_name(raw: str) -> str:
 
 
 class MCPManager:
-    def __init__(self) -> None:
+    def __init__(self, *, idle_timeout_s: float | None = None) -> None:
         self.servers: dict[str, MCPServer] = {}
         self._registered: set[str] = set()
+        self._idle_timeout_override = idle_timeout_s
+        self._idle_task: asyncio.Task | None = None
+
+    @property
+    def idle_timeout_s(self) -> float:
+        if self._idle_timeout_override is not None:
+            return self._idle_timeout_override
+        raw = os.environ.get("HARBOR_MCP_IDLE_TIMEOUT_S", "").strip()
+        if raw:
+            try:
+                value = float(raw)
+                if value > 0:
+                    return value
+            except ValueError:
+                pass
+        return MCP_IDLE_TIMEOUT_S
+
+    def _should_lazy_start(self, name: str, server_config: dict | None) -> bool:
+        cfg = server_config if isinstance(server_config, dict) else {}
+        if "lazy" in cfg:
+            return bool(cfg.get("lazy"))
+        return name in _LAZY_SERVERS
+
+    def _workspace_linked(self) -> bool:
+        try:
+            from service import google_workspace
+            return bool(google_workspace.enabled_accounts())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _cache_path(self, name: str) -> Path:
+        return TOOL_CACHE_DIR / f"{_local_name(name)}.json"
+
+    def _load_tool_cache(self, name: str) -> list[dict]:
+        path = self._cache_path(name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return []
+        try:
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [t for t in data if isinstance(t, dict) and t.get("name")]
+
+    def _save_tool_cache(self, server: MCPServer) -> None:
+        if not server.tools:
+            return
+        try:
+            TOOL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(TOOL_CACHE_DIR, 0o700)
+            path = self._cache_path(server.name)
+            tmp = path.with_suffix(".tmp")
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(server.tools, handle)
+                tmp.replace(path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        except OSError:
+            pass
+
+    def _ensure_idle_reaper(self) -> None:
+        if self._idle_task is not None and not self._idle_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if not any(s.running and self._should_lazy_start(s.name, s.config) for s in self.servers.values()):
+            return
+        self._idle_task = loop.create_task(self._idle_reaper_loop())
+
+    async def _idle_reaper_loop(self) -> None:
+        try:
+            while True:
+                if not any(s.running and self._should_lazy_start(s.name, s.config) for s in self.servers.values()):
+                    return
+                interval = min(60.0, max(0.05, self.idle_timeout_s / 2.0))
+                await asyncio.sleep(interval)
+                await self.reap_idle()
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._idle_task = None
+
+    async def reap_idle(self, *, now: float | None = None) -> list[str]:
+        """Stop lazy-started MCP servers that have been idle past idle_timeout_s.
+
+        Keeps their discovered tool entries registered in REGISTRY so the next
+        tool call transparently starts the subprocess back up on demand.
+        """
+        current = time.monotonic() if now is None else now
+        timeout = self.idle_timeout_s
+        stopped: list[str] = []
+        for server in list(self.servers.values()):
+            if not server.running or not self._should_lazy_start(server.name, server.config):
+                continue
+            if server._pending:
+                continue
+            if server.last_used_at is not None and (current - server.last_used_at) >= timeout:
+                async with server._start_lock:
+                    if (server.running and not server._pending
+                            and server.last_used_at is not None
+                            and (current - server.last_used_at) >= timeout):
+                        await server.stop()
+                        stopped.append(server.name)
+        return stopped
 
     def _read_config(self) -> dict:
         try:
@@ -320,8 +455,9 @@ class MCPManager:
             pass
         return {}
 
-    async def start(self) -> dict:
-        """Launch every enabled server and mirror its tools into the registry."""
+    async def start(self, *, eager_servers: set[str] | frozenset[str] = frozenset()) -> dict:
+        """Prepare enabled servers; lazy servers (e.g. google_workspace) stay
+        dormant at boot and start on demand when a tool or sign-in is invoked."""
         await self.stop()
         config = self._read_config()
         for name, server_config in config.items():
@@ -329,12 +465,52 @@ class MCPManager:
                 continue
             server = MCPServer(name, server_config)
             self.servers[name] = server
+            if self._should_lazy_start(name, server_config) and name not in eager_servers:
+                # Never spawn workspace-mcp eagerly at boot. If Workspace is
+                # linked and a cached tool catalog exists, mirror the cached
+                # schemas into REGISTRY so the first tool call wakes the server
+                # transparently; if unlinked, keep zero subprocesses and tools.
+                if name == _WORKSPACE_SERVER and not self._workspace_linked():
+                    continue
+                cached = self._load_tool_cache(name)
+                if cached:
+                    server.tools = cached
+                    self._register(server)
+                continue
             try:
                 if await server.start():
+                    self._save_tool_cache(server)
                     self._register(server)
             except Exception as e:  # noqa: BLE001 — one bad server can't stop the rest
                 server.error = str(e)
+        self._ensure_idle_reaper()
         return self.status()
+
+    async def ensure_started(self, name: str) -> MCPServer | None:
+        """Start a configured MCP server on demand (serialized per server)."""
+        server = self.servers.get(name)
+        if server is None:
+            config = self._read_config()
+            server_config = config.get(name)
+            if not isinstance(server_config, dict) or not server_config.get("enabled", True):
+                return None
+            server = MCPServer(name, server_config)
+            self.servers[name] = server
+        async with server._start_lock:
+            if server.running:
+                server.touch()
+                return server
+            try:
+                ok = await server.start()
+            except Exception as e:  # noqa: BLE001
+                server.error = str(e)
+                return None
+            if not ok:
+                return None
+            self._save_tool_cache(server)
+            self._register(server)
+            self._ensure_idle_reaper()
+            return server
 
     def _register(self, server: MCPServer) -> None:
         for spec in server.tools:
@@ -351,13 +527,20 @@ class MCPManager:
             REGISTRY[local] = Tool(
                 name=local, description=description, parameters=schema,
                 category=_category_for(spec, server.config),
-                func=_make_caller(server, spec["name"], schema, local),
+                func=_make_caller(server, spec["name"], schema, local, mgr=self),
             )
             self._registered.add(local)
             # From the untruncated name, so an effect word past the cut still counts.
             TOOL_PARTS[local] = full[len(prefix):]
 
     async def stop(self) -> None:
+        if self._idle_task is not None and not self._idle_task.done():
+            self._idle_task.cancel()
+            try:
+                await self._idle_task
+            except asyncio.CancelledError:
+                pass
+        self._idle_task = None
         for name in self._registered:
             REGISTRY.pop(name, None)
             TOOL_PARTS.pop(name, None)
@@ -366,8 +549,8 @@ class MCPManager:
             await server.stop()
         self.servers.clear()
 
-    async def reload(self) -> dict:
-        return await self.start()
+    async def reload(self, *, eager_servers: set[str] | frozenset[str] = frozenset()) -> dict:
+        return await self.start(eager_servers=eager_servers)
 
     def status(self) -> dict:
         return {
@@ -375,6 +558,7 @@ class MCPManager:
             "config_path": str(CONFIG_PATH),
             "servers": [
                 {"name": s.name, "running": s.running, "error": s.error,
+                 "lazy": self._should_lazy_start(s.name, s.config),
                  "tools": [t.get("name") for t in s.tools]}
                 for s in self.servers.values()
             ],
@@ -457,27 +641,35 @@ def _blocked(server_name: str, remote_name, spec: dict | None = None) -> bool:
     return google_workspace.task_tool_refused(remote_name, spec)
 
 
-def _make_caller(server: MCPServer, remote_name: str, schema: dict | None = None, local: str = ""):
+def _make_caller(server: MCPServer, remote_name: str, schema: dict | None = None,
+                 local: str = "", *, mgr: MCPManager | None = None):
     async def call(**args) -> str:
         if _blocked(server.name, remote_name):
             return (f"({remote_name} isn't available through Google Workspace: "
                     "Harbor changes Google Tasks itself, with the reminder tools)")
-        if not server.running:
-            return (f"(the '{server.name}' MCP server isn't running"
-                    + (f": {server.error}" if server.error else "") + ")")
         if server.name == "google_workspace":
             # Only the Google accounts the user switched on in Settings.
+            # Check before waking a dormant server so unlinked calls never spawn it.
             from service import google_workspace
             routed = google_workspace.route_arguments(schema or {}, args)
             if isinstance(routed, str):
                 return routed
             args = routed
+        owner = mgr if mgr is not None else manager
+        active_server = server
+        if not active_server.running and owner._should_lazy_start(active_server.name, active_server.config):
+            started = await owner.ensure_started(active_server.name)
+            if started is not None:
+                active_server = started
+        if not active_server.running:
+            return (f"(the '{active_server.name}' MCP server isn't running"
+                    + (f": {active_server.error}" if active_server.error else "") + ")")
         try:
-            text = await server.call_tool(remote_name, args)
+            text = await active_server.call_tool(remote_name, args)
         except asyncio.TimeoutError:
-            return f"(the '{server.name}' MCP server timed out running {remote_name})"
+            return f"(the '{active_server.name}' MCP server timed out running {remote_name})"
         except Exception as e:  # noqa: BLE001
-            return f"(error from the '{server.name}' MCP server: {e})"
+            return f"(error from the '{active_server.name}' MCP server: {e})"
         # A result without the protocol's isError flag is the completion
         # boundary the host observed (router.model_led.EXTENSION_COMPLETION_MODULES).
         from service.router.model_led import BuiltinCompletion
