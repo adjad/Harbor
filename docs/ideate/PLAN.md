@@ -1,13 +1,26 @@
-# Ideate + Customize Quayside — plan and decision log
+# Ideate + Customize Harbor — historical plan and decision log
 
-> **December 2026: Ideate is now creative-only (D19).** The coding agent below (Pi, Inkling 2 Mini, the
-> sandbox, approvals, the engine hold and the GPU row) was removed. Ideate is a brainstorming and sketching
-> chat on Harbor's own General model. `service/ideate/README.md` describes the current design; the rest of
-> this file is the history of the coding version.
+> **Current design (December 2026, D19): Ideate is creative-only.**
+> The coding-agent architecture documented below (Pi harness, Inkling 2 Mini, `sandbox-exec`,
+> tool approvals, `/ideate/projects`, engine hold, and the GPU memory row) was **removed**.
+> Ideate now runs purely as a brainstorming, refining, sketching, and drafting chat
+> (`brainstorm`, `refine`, `sketch`, `write` under `/ideate/ideas`) on Harbor's shared
+> General model.
 >
-> The research it cites (`harness-static.md`, `harness-live.md`, `model-eval.md`, `bench-results.json`) and
-> `e2e-bridge.md` were removed with the coding agent; they are in the history of Harbor 0.1.9 and earlier.
-> The engine re-pin notes moved to `docs/engine/`.
+> - **For the live spec**, see [`service/ideate/README.md`](../../service/ideate/README.md)
+>   and `app/Sources/HarborApp/IdeateKind.swift`.
+> - **For the historical decision record**, see D1–D19 below (especially **D19** at the
+>   bottom).
+> - Research files cited below (`harness-static.md`, `harness-live.md`, `model-eval.md`,
+>   `bench-results.json`, `e2e-bridge.md`) were removed with the coding agent (preserved in
+>   git history through Harbor 0.1.9). Engine re-pin notes moved to [`docs/engine/`](../engine/).
+
+---
+
+## Historical archive (pre-D19 coding-agent plan)
+
+*Everything in this section records the original 0.1.8 coding-agent plan (when the app was
+codenamed Quayside) before D19 replaced it with the creative-only Ideate tab.*
 
 Base: the installed 0.1.8 source, b261fce8 (build 54), on its own feature branch.
 Quayside stage branch: local `stage-ideate` from `stage-0.1.8` 1ed0716. Never pushed, never published.
