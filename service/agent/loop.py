@@ -1347,6 +1347,372 @@ def _trace_model_step(msgs, schemas, final, started, first_event_at) -> None:
 PROMPT_READ_BEAT_CAP_S = 900.0
 
 
+# Inline thinking and text-tool-call tags that must NEVER stream as visible
+# `delta` chunks, even when a model emits them on the content channel or splits
+# a tag across token boundaries.
+_THINK_TAG_PAIRS: tuple[tuple[str, str], ...] = (
+    ("<think>", "</think>"),
+    ("<thought>", "</thought>"),
+    ("<|thought|>", "<|/thought|>"),
+)
+_MARKUP_TAG_PAIRS: tuple[tuple[str, str], ...] = (
+    ("<|tool_call>", "<tool_call|>"),
+    ("<|tool_call_start|>", "<|tool_call_end|>"),
+)
+_STRAY_THINK_CLOSES: tuple[str, ...] = tuple(close for _, close in _THINK_TAG_PAIRS)
+_ALL_STREAM_OPEN_TAGS: tuple[str, ...] = (
+    *(open_t for open_t, _ in _THINK_TAG_PAIRS),
+    *(open_t for open_t, _ in _MARKUP_TAG_PAIRS),
+    *_STRAY_THINK_CLOSES,
+)
+_MAX_STREAM_TAG_LEN = max(len(t) for t in _ALL_STREAM_OPEN_TAGS)
+
+
+class _ThinkMarkupSplitter:
+    """Streaming filter that routes inline <think>/<thought> blocks to reasoning
+    and suppresses inline tool-call markup from visible deltas, across arbitrary
+    chunk boundaries. Case-insensitive on tag names; preserves original casing."""
+
+    __slots__ = ("_buf", "_mode", "_close_tag", "_include_markup")
+
+    def __init__(self, *, include_markup: bool = True) -> None:
+        self._buf = ""
+        self._mode = "content"      # "content" | "reasoning" | "markup"
+        self._close_tag = ""
+        self._include_markup = include_markup
+
+    def _partial_keep(self, low: str, tags: tuple[str, ...]) -> int:
+        if "<" not in low[-_MAX_STREAM_TAG_LEN:]:
+            return 0
+        max_len = min(len(low), _MAX_STREAM_TAG_LEN - 1)
+        for n in range(max_len, 0, -1):
+            tail = low[-n:]
+            if any(tag.startswith(tail) for tag in tags):
+                return n
+        return 0
+
+    def feed(self, text: str) -> list[tuple[str, str]]:
+        if not text:
+            return []
+        self._buf += text
+        out: list[tuple[str, str]] = []
+        pairs = (_THINK_TAG_PAIRS + _MARKUP_TAG_PAIRS) if self._include_markup else _THINK_TAG_PAIRS
+        open_tags = _ALL_STREAM_OPEN_TAGS if self._include_markup else (
+            *(o for o, _ in _THINK_TAG_PAIRS), *_STRAY_THINK_CLOSES)
+        while self._buf:
+            low = self._buf.lower()
+            if self._mode != "content":
+                at = low.find(self._close_tag)
+                if at >= 0:
+                    if at and self._mode == "reasoning":
+                        out.append(("reasoning", self._buf[:at]))
+                    self._buf = self._buf[at + len(self._close_tag):]
+                    self._mode = "content"
+                    self._close_tag = ""
+                    continue
+                keep = self._partial_keep(low, (self._close_tag,))
+                ready = self._buf[:len(self._buf) - keep]
+                if ready and self._mode == "reasoning":
+                    out.append(("reasoning", ready))
+                self._buf = self._buf[len(ready):]
+                break
+            best_at = -1
+            best_tag = ""
+            best_kind = ""
+            best_close = ""
+            for open_t, close_t in pairs:
+                at = low.find(open_t)
+                if at >= 0 and (best_at < 0 or at < best_at):
+                    best_at = at
+                    best_tag = open_t
+                    best_kind = "think" if (open_t, close_t) in _THINK_TAG_PAIRS else "markup"
+                    best_close = close_t
+            for stray in _STRAY_THINK_CLOSES:
+                at = low.find(stray)
+                if at >= 0 and (best_at < 0 or at < best_at):
+                    best_at = at
+                    best_tag = stray
+                    best_kind = "stray_close"
+                    best_close = ""
+            if best_at >= 0:
+                if best_at:
+                    out.append(("content", self._buf[:best_at]))
+                self._buf = self._buf[best_at + len(best_tag):]
+                if best_kind == "think":
+                    self._mode = "reasoning"
+                    self._close_tag = best_close
+                elif best_kind == "markup":
+                    self._mode = "markup"
+                    self._close_tag = best_close
+                else:
+                    out.append(("reset_reasoning", ""))
+                continue
+            keep = self._partial_keep(low, open_tags)
+            ready = self._buf[:len(self._buf) - keep]
+            if ready:
+                out.append(("content", ready))
+            self._buf = self._buf[len(ready):]
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        rest, self._buf = self._buf, ""
+        if not rest:
+            return []
+        if self._mode == "reasoning":
+            return [("reasoning", rest)]
+        if self._mode == "markup":
+            return []
+        return [("content", rest)]
+
+
+def _strip_inline_think_tags(text: str) -> str:
+    """Remove inline <think>/<thought> blocks from a final message's content
+    while preserving any text-tool-call markup for downstream guards."""
+    splitter = _ThinkMarkupSplitter(include_markup=False)
+    parts: list[str] = []
+    for kind, piece in (*splitter.feed(text or ""), *splitter.flush()):
+        if kind == "reset_reasoning":
+            parts.clear()
+        elif kind == "content":
+            parts.append(piece)
+    return "".join(parts)
+
+
+# Sentence openers that can introduce a delivery/effect/switch claim, a closing
+# pending-work promise, a stall, an announced tool call, or a policy-block echo.
+# Normal prose ("You have...", "Tomorrow...", "- 9:00 AM...", "Your calendar...")
+# skips the hold on token 1-2 and streams live word-by-word with zero delay.
+_SUSPICIOUS_FIRST_WORDS = frozenset({
+    "i", "i've", "i'm", "i'll", "im", "ive", "ill",
+    "done", "okay", "ok", "sure", "great", "perfect", "alright",
+    "absolutely", "yes", "yep",
+    "message", "email", "e-mail", "text", "report", "summary",
+    "draft", "reminder", "blocked",
+    "checking", "looking", "searching", "scanning", "reading",
+    "let's", "lets", "switched", "enabled", "disabled", "turned",
+    "set", "sent", "scheduled", "created", "added", "deleted",
+    "removed", "cancelled", "canceled", "updated", "moved",
+})
+_TWO_WORD_LEADS: dict[str, frozenset[str]] = {
+    "the": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft",
+                      "reminder", "user", "setting", "switch", "permission", "access", "mode"}),
+    "your": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft",
+                       "reminder", "setting", "switch", "permission", "access", "mode"}),
+    "a": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft", "reminder"}),
+    "an": frozenset({"email", "e-mail"}),
+    "my": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft", "reminder"}),
+    "let": frozenset({"me"}),
+    "all": frozenset({"set"}),
+    "got": frozenset({"it"}),
+    "of": frozenset({"course"}),
+    "one": frozenset({"moment", "sec", "second"}),
+    "just": frozenset({"a", "one"}),
+    "give": frozenset({"me"}),
+    "hang": frozenset({"on", "tight"}),
+    "bear": frozenset({"with"}),
+    "stand": frozenset({"by"}),
+    "to": frozenset({"find", "check", "answer", "get", "see", "calculate"}),
+    "full": frozenset({"access"}),
+    "read": frozenset({"only"}),
+    "view": frozenset({"only"}),
+}
+_ALL_LEAD_WORDS = _SUSPICIOUS_FIRST_WORDS | frozenset(_TWO_WORD_LEADS)
+_WORD_LEAD_RE = re.compile(r"([a-z][a-z'-]*)(.*)", re.S)
+_SENTENCE_SPLIT_RE = re.compile(r"\n|[.!?…](?=\s)")
+
+
+def _classify_sentence_opener(buf: str) -> str:
+    """Classify the start of a sentence as 'wait', 'stream', or 'hold'."""
+    s = buf.lstrip(" \t\r\n*_#")
+    if not s:
+        return "wait"
+    if s[0] in ("-", "•", "+", ">"):
+        return "stream"
+    s_low = s.lower().replace("\u2019", "'")
+    m1 = _WORD_LEAD_RE.match(s_low)
+    if not m1:
+        return "stream"
+    w1, rest = m1.group(1), m1.group(2)
+    if not rest:
+        return "wait" if any(t.startswith(w1) for t in _ALL_LEAD_WORDS) else "stream"
+    if w1 in _SUSPICIOUS_FIRST_WORDS:
+        return "hold"
+    if w1 in _TWO_WORD_LEADS:
+        rest2 = rest.lstrip(" \t")
+        if not rest2:
+            return "wait"
+        m2 = _WORD_LEAD_RE.match(rest2)
+        if not m2:
+            return "stream"
+        w2, rest3 = m2.group(1), m2.group(2)
+        targets = _TWO_WORD_LEADS[w1]
+        if not rest3:
+            return "wait" if any(t.startswith(w2) for t in targets) else "stream"
+        return "hold" if w2 in targets else "stream"
+    return "stream"
+
+
+class _SafeSentenceGate:
+    """Streams safe sentences token-by-token while holding potentially
+    claim-bearing or pending-promise sentences until verified by `validator`.
+
+    `validator(sentence, is_final)` returns:
+      - 'allow': safe to emit immediately;
+      - 'defer': closing-promise/stall candidate; emit only if a later allowed
+                 sentence follows, otherwise drop at stream end;
+      - 'block': false claim / policy echo / announced tool call; suppress and
+                 stop streaming for this step so post-hoc verification owns it.
+    """
+
+    __slots__ = ("_validator", "_state", "_buf", "_deferred", "_after_punct", "blocked")
+
+    def __init__(self, validator: Callable[[str, bool], str] | None) -> None:
+        self._validator = validator
+        self._state = "deciding"
+        self._buf = ""
+        self._deferred = ""
+        self._after_punct = False
+        self.blocked = False
+
+    def reset(self) -> None:
+        self._state = "deciding"
+        self._buf = ""
+        self._deferred = ""
+        self._after_punct = False
+        self.blocked = False
+
+    def _emit_allowed(self, chunk: str, out: list[str]) -> None:
+        if self._deferred:
+            out.append(self._deferred)
+            self._deferred = ""
+        if chunk:
+            out.append(chunk)
+
+    def _validate_held(self, piece: str, *, is_final: bool, out: list[str]) -> None:
+        if not piece:
+            return
+        if not piece.strip():
+            # Whitespace-only tail (e.g. blank lines before a deferred/blocked line).
+            if not is_final:
+                self._deferred += piece
+            return
+        verdict = self._validator(piece, is_final) if self._validator is not None else "allow"
+        if verdict == "block":
+            self._deferred = ""
+            self.blocked = True
+            return
+        if verdict == "defer":
+            if not is_final:
+                self._deferred += piece
+            return
+        self._emit_allowed(piece, out)
+
+    def _process_streaming(self, text: str, out: list[str]) -> str:
+        """Emit safe tokens in streaming mode; returns unconsumed tail starting a new sentence."""
+        pos = 0
+        n = len(text)
+        while pos < n:
+            ch = text[pos]
+            if self._after_punct:
+                self._after_punct = False
+                if ch in " \t\r\n":
+                    if pos > 0:
+                        self._emit_allowed(text[:pos], out)
+                    self._state = "deciding"
+                    return text[pos:]
+            if ch == "\n":
+                # Keep the newline attached to the start of the next sentence in
+                # deciding mode so a dropped closing promise leaves no trailing gap.
+                if pos > 0:
+                    self._emit_allowed(text[:pos], out)
+                self._state = "deciding"
+                return text[pos:]
+            if ch in ".!?…":
+                if pos + 1 < n and text[pos + 1] in " \t\r\n":
+                    self._emit_allowed(text[:pos + 1], out)
+                    self._state = "deciding"
+                    return text[pos + 1:]
+                if pos + 1 == n:
+                    self._after_punct = True
+            pos += 1
+        self._emit_allowed(text, out)
+        return ""
+
+    def feed(self, text: str) -> str:
+        if not text or self.blocked:
+            return ""
+        if self._validator is None:
+            return text
+        out: list[str] = []
+        pending = text
+        while pending and not self.blocked:
+            if self._state == "streaming":
+                pending = self._process_streaming(pending, out)
+                continue
+            self._buf += pending
+            pending = ""
+            if self._state == "deciding":
+                kind = _classify_sentence_opener(self._buf)
+                if kind == "wait":
+                    # A sentence ending inside a short undecided token (e.g. "Hi.\n").
+                    m = _SENTENCE_SPLIT_RE.search(self._buf)
+                    if m and self._buf[:m.start()].strip():
+                        cut = m.start() if self._buf[m.start()] == "\n" else m.end()
+                        piece, rest = self._buf[:cut], self._buf[cut:]
+                        self._buf = ""
+                        self._validate_held(piece, is_final=False, out=out)
+                        pending = rest
+                    break
+                if kind == "stream":
+                    chunk, self._buf = self._buf, ""
+                    self._state = "streaming"
+                    # Leading whitespace/newlines belong to this already-approved
+                    # sentence; emit them before scanning so a leading '\n'
+                    # cannot bounce back into deciding mode.
+                    lead_len = len(chunk) - len(chunk.lstrip(" \t\r\n"))
+                    if lead_len:
+                        self._emit_allowed(chunk[:lead_len], out)
+                        chunk = chunk[lead_len:]
+                    pending = self._process_streaming(chunk, out) if chunk else ""
+                    continue
+                self._state = "holding"
+            # state == "holding": hold until newline or sentence-ending punctuation + space
+            while self._state == "holding" and self._buf and not self.blocked:
+                non_ws = len(self._buf) - len(self._buf.lstrip(" \t\r\n"))
+                m = _SENTENCE_SPLIT_RE.search(self._buf, non_ws)
+                if not m:
+                    break
+                cut = m.start() if self._buf[m.start()] == "\n" else m.end()
+                piece, rest = self._buf[:cut], self._buf[cut:]
+                self._buf = ""
+                self._state = "deciding"
+                self._validate_held(piece, is_final=False, out=out)
+                if rest and not self.blocked:
+                    pending = rest
+                break
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self.blocked:
+            self._buf = ""
+            self._deferred = ""
+            return ""
+        if self._validator is None:
+            rest, self._buf = self._buf, ""
+            return rest
+        out: list[str] = []
+        if self._buf:
+            piece, self._buf = self._buf, ""
+            if self._state == "streaming":
+                self._emit_allowed(piece, out)
+            else:
+                self._validate_held(piece, is_final=True, out=out)
+        # Any still-deferred closing promise/stall at stream end is intentionally dropped.
+        self._deferred = ""
+        return "".join(out)
+
+
 async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     *, stream_content: bool,
                     temperature: float | None = None,
@@ -1354,7 +1720,9 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     think_on: bool = False,
                     think_off: bool = False,
                     debug: bool = True,
-                    extra: dict | None = None) -> tuple[dict, str, bool]:
+                    extra: dict | None = None,
+                    sentence_validator: Callable[[str, bool], str] | None = None,
+                    streamed_out: list[str] | None = None) -> tuple[dict, str, bool]:
     """One model turn, streamed. Emits live answer tokens (as `delta` events) and
     throttled `heartbeat`s during silent reasoning so the agent path is never a
     no-feedback black hole. Returns (assembled_message, reasoning_text,
@@ -1367,6 +1735,11 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     reasoning_parts: list[str] = []
     final: dict = {}
     content_streamed = False
+    streamed_parts: list[str] = streamed_out if streamed_out is not None else []
+    streamed_parts.clear()
+    splitter = _ThinkMarkupSplitter()
+    gate = _SafeSentenceGate(sentence_validator)
+    saw_inline_think = False
     last_hb = time.monotonic()
     started = last_hb
     first_event_at: float | None = None
@@ -1387,6 +1760,13 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     async def _silent_beat(event: dict) -> None:
         beat_at[0] = time.monotonic()
         await emit(event)
+
+    async def _emit_delta_piece(piece: str) -> None:
+        nonlocal content_streamed
+        if piece:
+            await emit({"type": "delta", "text": piece})
+            streamed_parts.append(piece)
+            content_streamed = True
 
     events = client.stream_events(
             model, msgs, tools=schemas, tool_choice=choice, max_tokens=max_tokens,
@@ -1427,20 +1807,46 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                 # than waiting on GC.
                 if len(reasoning_parts) % 20 == 0 and _is_looping("".join(reasoning_parts)):
                     if stream_content:
-                        await emit({"type": "delta", "text": _STUCK_MESSAGE})
-                        content_streamed = True
+                        if content_streamed:
+                            await emit({"type": "clear_answer"})
+                            streamed_parts.clear()
+                            gate.reset()
+                        await _emit_delta_piece(_STUCK_MESSAGE)
                     final = {"role": "assistant", "content": _STUCK_MESSAGE, "tool_calls": None}
                     await events.aclose()
                     break
             elif kind == "content":
-                # Don't stream a reply we're about to reject on a forced-tool retry.
-                if stream_content and ev["text"]:
-                    await emit({"type": "delta", "text": ev["text"]})
-                    content_streamed = True
+                raw_chunk = ev["text"]
+                if raw_chunk:
+                    pieces = splitter.feed(raw_chunk)
+                    emitted_visible = False
+                    for piece_kind, piece in pieces:
+                        if piece_kind == "reasoning":
+                            saw_inline_think = True
+                            reasoning_parts.append(piece)
+                            if time.monotonic() - beat_at[0] > 1.5:
+                                await _silent_beat({"type": "heartbeat"})
+                        elif piece_kind == "reset_reasoning":
+                            saw_inline_think = True
+                            if streamed_parts:
+                                reasoning_parts.append("".join(streamed_parts))
+                                streamed_parts.clear()
+                            if content_streamed:
+                                await emit({"type": "clear_answer"})
+                                content_streamed = False
+                            gate.reset()
+                        elif piece_kind == "content":
+                            if stream_content:
+                                ready = gate.feed(piece)
+                                if ready:
+                                    await _emit_delta_piece(ready)
+                                    emitted_visible = True
+                            content_chars += len(piece)
+                            saw_real_content = saw_real_content or bool(piece.strip())
+                    if (not stream_content or not emitted_visible) and time.monotonic() - beat_at[0] > 1.5:
+                        await _silent_beat({"type": "heartbeat"})
                 elif not stream_content and time.monotonic() - beat_at[0] > 1.5:
                     await _silent_beat({"type": "heartbeat"})
-                content_chars += len(ev["text"])
-                saw_real_content = saw_real_content or bool(ev["text"].strip())
                 # Threshold, not first-token: a model legitimately opening with a
                 # newline or two before real prose must not be cut off. 60 chars of
                 # unbroken whitespace is never a real answer in progress, and the
@@ -1453,12 +1859,29 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                 # again, and doubles the stall — measured 54s on a task the tool had
                 # already completed in 0.1s.
                 if not saw_real_content and content_chars > 60:
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                        streamed_parts.clear()
+                        content_streamed = False
                     final = {"role": "assistant", "content": "", "tool_calls": None,
                              "_degenerate": True}
                     await events.aclose()
                     break
             elif kind == "final":
                 final = ev["message"]
+                flush_allowed = not final.get("tool_calls") and not final.get("_think_leak")
+                for piece_kind, piece in splitter.flush():
+                    if piece_kind == "reasoning":
+                        saw_inline_think = True
+                        reasoning_parts.append(piece)
+                    elif piece_kind == "content" and stream_content and flush_allowed:
+                        if ready := gate.feed(piece):
+                            await _emit_delta_piece(ready)
+                if stream_content and flush_allowed:
+                    if tail := gate.flush():
+                        await _emit_delta_piece(tail)
+                if saw_inline_think and isinstance(final.get("content"), str):
+                    final = {**final, "content": _strip_inline_think_tags(final["content"])}
     finally:
         beater.cancel()
         await asyncio.gather(beater, return_exceptions=True)
@@ -2160,6 +2583,133 @@ _SOURCE_LABELS = {
     "web_search": "Web search results",
 }
 
+# Plain-English live progress labels emitted via `status` events while a tool
+# runs (after policy allows or the user approves, never during a dry run or
+# while waiting on a confirmation card).
+_TOOL_STATUS_LABELS = {
+    "get_upcoming": "Checking your calendar…",
+    "get_past_events": "Checking past events…",
+    "find_free_time": "Checking when you're free…",
+    "get_my_day_plan": "Checking your day…",
+    "predict_my_day": "Checking your day…",
+    "daily_brief": "Checking your brief…",
+    "search_reminders": "Checking your reminders…",
+    "summarize_emails": "Reading your inbox…",
+    "view_emails": "Reading recent mail…",
+    "triage_inbox": "Checking your inbox…",
+    "scan_subscriptions": "Checking your subscriptions…",
+    "read_email_attachments": "Reading email attachments…",
+    "summarize_messages": "Reading recent messages…",
+    "view_messages": "Reading recent messages…",
+    "read_message_attachments": "Reading message attachments…",
+    "view_chats": "Reading your chats…",
+    "search_notes": "Searching your notes…",
+    "read_knowledge": "Searching your notes…",
+    "lookup_contact": "Looking up contacts…",
+    "list_contacts": "Looking up contacts…",
+    "contact_dates": "Looking up contacts…",
+    "recall": "Searching your memory…",
+    "search_conversations": "Searching your memory…",
+    "describe_me": "Searching your memory…",
+    "my_patterns": "Searching your memory…",
+    "find_files": "Looking through your files…",
+    "list_dir": "Looking through your files…",
+    "read_file": "Reading your file…",
+    "study_slides": "Reading your slides…",
+    "web_search": "Searching the web…",
+    "web_fetch": "Reading the web page…",
+    "wikipedia_summary": "Reading the web page…",
+    "get_weather": "Checking the weather…",
+    "get_stock_price": "Checking stock prices…",
+    "find_place": "Checking directions…",
+    "travel_time": "Checking directions…",
+    "route_to_arrive": "Checking directions…",
+    "calculate": "Calculating…",
+    "convert_units": "Calculating…",
+    "world_time": "Checking the time…",
+    "system_status": "Checking your Mac…",
+    "list_running_apps": "Checking your Mac…",
+    "harbor_status": "Checking your Mac…",
+    "harbor_capabilities": "Checking your Mac…",
+    "harbor_skills": "Checking your Mac…",
+    "harbor_mcp": "Checking your Mac…",
+    "search_browser_history": "Checking browser history…",
+    "read_browser_page": "Reading the browser page…",
+    "collect_task_evidence": "Checking your inbox and messages…",
+    "clipboard_read": "Checking your clipboard…",
+    "add_reminder": "Updating your reminders…",
+    "update_reminder": "Updating your reminders…",
+    "complete_reminder": "Updating your reminders…",
+    "add_calendar_event": "Updating your calendar…",
+    "update_event": "Updating your calendar…",
+    "cancel_event": "Updating your calendar…",
+    "send_email": "Sending your email…",
+    "reply_to_email": "Sending your email…",
+    "forward_email": "Sending your email…",
+    "draft_email": "Drafting your email…",
+    "send_message": "Sending your message…",
+    "send_chat": "Sending your message…",
+    "draft_message": "Drafting your message…",
+    "schedule_send": "Scheduling your message…",
+    "remember": "Updating your memory…",
+    "forget": "Updating your memory…",
+    "create_note": "Updating your notes…",
+    "append_note": "Updating your notes…",
+    "delete_note": "Updating your notes…",
+    "set_timer": "Updating your timer…",
+    "manage_timers": "Updating your timer…",
+}
+_CATEGORY_STATUS_LABELS = {
+    "email_read": "Reading recent mail…",
+    "messages_read": "Reading recent messages…",
+    "chats_read": "Reading your chats…",
+    "assistant_read": "Checking your schedule…",
+    "notes_read": "Searching your notes…",
+    "fs_read": "Reading your files…",
+    "web_read": "Searching the web…",
+    "system_read": "Checking your Mac…",
+    "compute": "Calculating…",
+}
+
+# Read-only introspection tools whose category is `harbor_admin` rather than a
+# read category, and read tools whose narration requires post-hoc coverage or
+# private-meeting rewriting (and therefore stays buffered).
+_READ_ONLY_STATUS_TOOLS = frozenset({
+    "harbor_status", "harbor_capabilities", "harbor_skills", "harbor_mcp",
+})
+_BUFFERED_READ_TOOLS = frozenset({
+    "collect_task_evidence", "plan_meeting",
+})
+
+
+def _tool_status_label(name: str, category: str | None = None) -> str:
+    """Human-friendly live status line for an executing tool, or ''."""
+    if label := _TOOL_STATUS_LABELS.get(name):
+        return label
+    if category is None and (tool := get_tool(name)) is not None:
+        category = tool.category
+    return _CATEGORY_STATUS_LABELS.get(category or "", "")
+
+
+_PAST_TENSE_READ_Q = re.compile(
+    r"^\s*(?:did|has|have|what\s+did|when\s+did|where\s+did|who\s+(?:sent|e-?mailed|texted|messaged|replied|wrote))"
+    r"\b[^.!;]*\?\s*$",
+    re.I,
+)
+
+
+def _is_stream_safe_read_outcome(name: str, outcome) -> bool:
+    """True only when a tool outcome is provably read-only, succeeded/empty,
+    and requires no post-hoc receipt or coverage rewrite."""
+    if name in _EFFECT_TOOLS or name in _BUFFERED_READ_TOOLS:
+        return False
+    if outcome.effect != "read" or outcome.status not in {"succeeded", "no_match"}:
+        return False
+    if name in _READ_ONLY_STATUS_TOOLS:
+        return True
+    registered = get_tool(name)
+    return registered is not None and registered.category in _read_categories()
+
 
 def _contact_receipt_destination(binding: dict, receipt: str) -> str:
     """Resolve only a whole, single-contact result from this turn's lookup.
@@ -2546,7 +3096,11 @@ async def run_agent(
             nonlocal reasoning_shown
             if ev.get("type") == "reasoning":
                 return  # the per-path final-step emits are folded in below
-            if ev.get("type") == "text":
+            if ev.get("type") == "clear_answer":
+                shown_answer[0] = ""
+            elif ev.get("type") == "delta":
+                shown_answer[0] += str(ev.get("text") or "")
+            elif ev.get("type") == "text":
                 shown_answer[0] = str(ev.get("text") or "")
             if ev.get("type") == "done" and not reasoning_shown and turn_reasoning:
                 reasoning_shown = True
@@ -4408,12 +4962,16 @@ async def run_agent(
                        if len(_rows) > 60 else ""))
             if _note_decision(_name, await approver.confirm(_action)):
                 confirmed_private_web.add(_action_fingerprint(_name, _args))
+                if _status := _tool_status_label(_name, _tool.category):
+                    await emit({"type": "status", "text": _status})
                 _result = await execute_tool(_tool, _args)
                 audit("confirm_allow", tool=_name, args=_args, **answer_fields(approver, _cid))
             else:
                 _result = "The user denied this action."
                 audit("confirm_deny", tool=_name, args=_args, **answer_fields(approver, _cid))
         else:
+            if _status := _tool_status_label(_name, _tool.category):
+                await emit({"type": "status", "text": _status})
             _result = await execute_tool(_tool, _args)
             audit("allow", tool=_name, args=_args)
         await emit({"type": "tool_result", "id": _cid, "result": _result[:20000]})
@@ -5313,9 +5871,57 @@ async def run_agent(
                 await emit({"type": "text", "text": too_long})
                 await emit({"type": "done"})
                 return too_long
-            # Verify before publication. Otherwise even a read-only route can
-            # stream a false "delivered" before the receipt checker retracts it.
+            # Verify before publication. Write/mutating/unverified steps stay
+            # buffered (`stream = False`) so receipt checks and obligations run
+            # before anything is shown; only provably read-only or tool-free
+            # answering steps stream live through the inline safety gate.
             stream = False
+            if (not test_mode and not reminder_action and not guarded_meeting
+                    and not planner and not news_displays and not public_web_synthesis
+                    and not hard_failed and not ask_blocked
+                    and not (failed_tools - tools_answered)
+                    and not forcing_first_step and not expecting_tool
+                    and not mail_read_required and choice != "required"
+                    and _unmet_group() is None
+                    and not (calc_expression and not calc_host_ran
+                             and "calculate" not in attempted_tools)
+                    and not (ask_quality and not ask_mail_read_forced
+                             and _ask_plan_needs_mail_read() and _ask_mail_reads())):
+                from service.router.router import has_write_intent as _step_write_intent
+                from service.model_only import only_asks_replies_owed as _step_replies_owed
+                _past_read_q = bool(_PAST_TENSE_READ_Q.match((memory_query or "").strip()))
+                _step_write_requested = (
+                    (_ask_wanted_change or (
+                        _step_write_intent(memory_query)
+                        and not _step_replies_owed(memory_query)))
+                    and not _past_read_q
+                )
+                if tool_outcomes:
+                    _read_turn = (not _step_write_requested
+                                  or not _ask_offers_change(step_schemas))
+                    if _read_turn and all(_is_stream_safe_read_outcome(n, o)
+                                          for n, o in tool_outcomes):
+                        stream = True
+                elif ask_quality and ask_direct and choice == "none" and not step_schemas:
+                    stream = True
+                elif not step_schemas or choice == "none":
+                    _needs_fresh = ((require_fresh_personal or fresh_personal_scope)
+                                    and not fresh_personal_evidence and has_personal_source()
+                                    and not (ask_quality and _ask_capability_prompt))
+                    if not _step_write_requested and not _needs_fresh:
+                        stream = True
+                else:
+                    # Step 0 with optional tools offered: safe to stream only on
+                    # non-write, non-personal-data turns (e.g. plain chat / general
+                    # questions). If the model calls a tool instead of replying in
+                    # text, zero content tokens arrive; stalls/claims are held by
+                    # the inline sentence gate.
+                    from service.model_only import asks_personal_data as _step_asks_personal
+                    _needs_fresh = ((require_fresh_personal or fresh_personal_scope)
+                                    and not fresh_personal_evidence and has_personal_source())
+                    if (not _step_write_requested and not _needs_fresh
+                            and not _step_asks_personal(memory_query)):
+                        stream = True
             if guarded_meeting and not _meeting_local_client(client):
                 response = "Private meeting inference changed away from the local path; no further action ran."
                 await emit({"type": "text", "text": response})
@@ -5338,6 +5944,48 @@ async def run_agent(
             # tool result with thinking off (Gemma 4 E4B, measured 2026-10-24)
             # would otherwise spend its retry reproducing the same nothing.
             attempt_no_thinking = narrating and not retry_for_empty
+            streamed_chunks: list[str] = []
+            _step_offered_names = {s["function"]["name"] for s in step_schemas}
+
+            def _stream_sentence_verdict(sentence: str, is_final: bool) -> str:
+                if "BLOCKED by safety policy" in sentence:
+                    return "block"
+                from service.agent.verification import verify_delivery_claims
+                if verify_delivery_claims(sentence, tool_outcomes) != sentence:
+                    return "block"
+                if ask_quality and not test_mode:
+                    from service.model_only import (own_switch_claim, promise_only_reply,
+                                                    pure_writing, split_pending_work,
+                                                    stall_reply, write_request)
+                    if own_switch_claim(sentence, written=" ".join(written_this_turn)):
+                        return "block"
+                    if _ask_unbacked_claim(sentence) is not None:
+                        return "block"
+                    if (ask_direct and not ask_write_nudged and _step < max_steps - 1
+                            and pure_writing(memory_query)
+                            and _ask_write_dodged(sentence, memory_query)):
+                        return "block"
+                    _pending_ok = (not ask_direct and not pure_writing(memory_query)
+                                   and not write_request(memory_query) and not _ask_action_ran())
+                    if _pending_ok and attempted_tools and split_pending_work(sentence)[1]:
+                        return "defer"
+                    if not attempted_tools and (stall_reply(sentence) or promise_only_reply(sentence)):
+                        return "defer"
+                if (not test_mode and not _ask_capability_prompt
+                        and _announced_tool_call(sentence, _step_offered_names)):
+                    return "block"
+                return "allow"
+
+            if (_attempt == 0 and not test_mode and not planner
+                    and choice != "required" and _unmet_group() is None
+                    and not hard_failed and not (failed_tools - tools_answered)):
+                if tool_outcomes:
+                    await emit({"type": "status", "text": "Drafting your answer…"})
+                elif ask_quality and ask_direct:
+                    from service.model_only import pure_writing as _status_pure_writing
+                    if _status_pure_writing(memory_query):
+                        await emit({"type": "status", "text": "Drafting a reply…"})
+
             if planner and choice != "none" and step_schemas:
                 msg, reasoning, content_streamed = await _plan_step(
                     step_msgs, step_schemas, allowed_names, choice == "required",
@@ -5349,7 +5997,9 @@ async def run_agent(
                         client, model, step_msgs, step_schemas, choice, step_max_tokens, emit,
                         stream_content=stream, temperature=attempt_temperature,
                         no_thinking=attempt_no_thinking, think_on=step_think_on,
-                        think_off=ask_narrating, debug=debug)
+                        think_off=ask_narrating, debug=debug,
+                        sentence_validator=_stream_sentence_verdict if stream else None,
+                        streamed_out=streamed_chunks)
                 except Exception as exc:  # noqa: BLE001 - re-raised unless it is the guard
                     from service.model_only import guard_rejection
                     if not (ask_quality and guard_rejection(exc)):
@@ -5378,7 +6028,9 @@ async def run_agent(
                             client, model, step_msgs, step_schemas, choice, step_max_tokens, emit,
                             stream_content=stream, temperature=attempt_temperature,
                             no_thinking=attempt_no_thinking, think_on=step_think_on,
-                            think_off=ask_narrating, debug=debug)
+                            think_off=ask_narrating, debug=debug,
+                            sentence_validator=_stream_sentence_verdict if stream else None,
+                            streamed_out=streamed_chunks)
                     except Exception as again:  # noqa: BLE001
                         if not guard_rejection(again):
                             raise
@@ -5580,6 +6232,8 @@ async def run_agent(
                     # took it as the user speaking and replied to it ("It looks
                     # like that was a math question!").
                     ask_text_call_nudged = True
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
                     msgs.append({"role": "assistant", "content": "(no answer yet)"})
                     msgs.append({"role": "user", "content": (
                         "Host note, not from the user: your last reply held no answer. "
@@ -5593,6 +6247,8 @@ async def run_agent(
                     ask_text_call_nudged = True
                     ask_expect_tool = True
                     audit("ask_text_call_write_reprompt", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
                     msgs.append({"role": "assistant", "content": "(nothing has run yet)"})
                     msgs.append({"role": "user", "content": (
                         "Nothing has run: that tool call was written as text. Call the tool "
@@ -5610,6 +6266,8 @@ async def run_agent(
                     # one nudge to write it with placeholders instead.
                     ask_write_nudged = True
                     audit("ask_write_nudge", step=_step)
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
                     msgs.append({"role": "assistant", "content": text})
                     msgs.append({"role": "user", "content": (
                         "Please just write it now, complete and ready to copy. Use short "
@@ -5722,8 +6380,6 @@ async def run_agent(
                     # through to the summary of the results below. With no tool
                     # run, the stall guards above own the promise.
                     audit("ask_pending_work_dropped", step=_step)
-                    if content_streamed:
-                        await emit({"type": "clear_answer"})
                     text = kept
                 if (not ask_claim_nudged and _ask_wanted_change and step_schemas
                         and choice != "none" and _step < max_steps - 1
@@ -5806,6 +6462,7 @@ async def run_agent(
                          or _announced_tool_call(written, offered_now))):
                 if content_streamed:
                     await emit({"type": "clear_answer"})
+                    content_streamed = False
                 if (not (announce_nudged or ask_stall_nudged or ask_text_call_nudged or ask_reprompted)
                         and choice != "none" and _step < max_steps - 1):
                     announce_nudged = True
@@ -5824,6 +6481,7 @@ async def run_agent(
             if unmet is not None:
                 if content_streamed:
                     await emit({"type": "clear_answer"})
+                    content_streamed = False
                 text = ("I couldn't complete every requested step. Still missing one of: "
                         + ", ".join(sorted(unmet)) + ".")
             # The step's "answer" was actually its own truncated chain-of-
@@ -5837,6 +6495,7 @@ async def run_agent(
             # as Harbor's reply.
             if msg.get("_think_leak") and content_streamed:
                 await emit({"type": "clear_answer"})
+                content_streamed = False
             # Empty final answer but a tool already produced user-ready text this
             # turn (see last_tool_result) — surface that instead of returning
             # nothing. It wasn't streamed (the model emitted no content), so emit
@@ -5871,6 +6530,7 @@ async def run_agent(
                 # turn either says this or says nothing at all.
                 if content_streamed:
                     await emit({"type": "clear_answer"})
+                    content_streamed = False
                 text = _EMPTY_MESSAGE
             # One bounded correction over the SAME evidence, without another
             # read. If it still overclaims, _verified_final uses the safe view.
@@ -5882,6 +6542,8 @@ async def run_agent(
                     and all(outcome.effect == 'read' for _, outcome in tool_outcomes)
                     and verify_evidence_narration(text, evidence_results[-1]) != text):
                 evidence_narration_retried = True
+                if content_streamed:
+                    await emit({"type": "clear_answer"})
                 msgs.append({'role':'assistant', 'content':text})
                 msgs.append({'role':'user', 'content':(
                     'Correct the unsupported absence or reply-status claim in your answer. These are bounded cached sources; they do not establish whether the user has replied. '
@@ -5900,6 +6562,9 @@ async def run_agent(
                 # tool and the reply was replaced with "I don't have that".
                 audit("ask_unknown_personal_fact", step=_step)
                 from service.model_only import ASK_UNKNOWN_MESSAGE
+                if content_streamed:
+                    await emit({"type": "clear_answer"})
+                    content_streamed = False
                 text = ASK_UNKNOWN_MESSAGE
             if ask_quality and not test_mode:
                 from service.model_only import OWN_SWITCH_ANSWER, own_switch_claim
@@ -5909,6 +6574,7 @@ async def run_agent(
                     audit("ask_own_switch_claim", step=_step)
                     if content_streamed:
                         await emit({"type": "clear_answer"})
+                        content_streamed = False
                     text = OWN_SWITCH_ANSWER
             if _ask_unbacked_claim(text) is not None:
                 # Still claims a change no tool made: say plainly it was not
@@ -5918,14 +6584,23 @@ async def run_agent(
                 audit("ask_claim_not_done", step=_step, nudged=ask_claim_nudged)
                 if content_streamed:
                     await emit({"type": "clear_answer"})
+                    content_streamed = False
                 text = ASK_CLAIM_NOT_DONE
-            # Publish once, after checking receipts and obligations.
+            # Publish once, after checking receipts and obligations. If the exact
+            # verified answer already streamed live via `delta` events, do not
+            # re-emit a duplicate `text` event; if any post-hoc guard modified or
+            # replaced it, retract the streamed buffer first and publish once.
             verified = _verified_final(text, narration=bool(text.strip()) and text == narrated)
             if verified != text:
                 if content_streamed:
                     await emit({"type": "clear_answer"})
+                    content_streamed = False
                 text = verified
-            await emit({"type": "text", "text": text})
+            if content_streamed and "".join(streamed_chunks).strip() != (text or "").strip():
+                await emit({"type": "clear_answer"})
+                content_streamed = False
+            if not content_streamed:
+                await emit({"type": "text", "text": text})
             if reasoning:
                 await emit({"type": "reasoning", "text": reasoning})
             await emit({"type": "done"})
@@ -6891,12 +7566,16 @@ async def run_agent(
                         if name == "commit_private_meeting":
                             from service.tools.schedule_extras import approved_private_meeting
                             try:
+                                if _status := _tool_status_label(name, tool.category):
+                                    await emit({"type": "status", "text": _status})
                                 with approved_private_meeting(private_args):
                                     result = await execute_tool(tool, private_args)
                                     tool_executed = True
                             except (ValueError, TypeError) as exc:
                                 result = "(error: " + str(exc) + "; request a new private block preview.)"
                         else:
+                            if _status := _tool_status_label(name, tool.category):
+                                await emit({"type": "status", "text": _status})
                             with human_reviewed_content(_reviewed):
                                 result = await execute_tool(tool, args)
                             tool_executed = True
@@ -6909,6 +7588,8 @@ async def run_agent(
                         # outcome, so it never clears (see hard_failed).
                         hard_failed.add(name)
                 else:  # ALLOW
+                    if _status := _tool_status_label(name, tool.category):
+                        await emit({"type": "status", "text": _status})
                     result = await execute_tool(tool, args)
                     tool_executed = True
                     audit("allow", tool=name, args=args)

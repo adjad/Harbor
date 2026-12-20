@@ -295,7 +295,7 @@ def shown(events):
 
 @pytest.mark.parametrize("prompt,kind", [
     ("Explain how photosynthesis works.", "delta"),            # streamed general reply
-    ("Tell me something cheerful about autumn.", "text"),      # agent loop, one final text event
+    ("Tell me something cheerful about autumn.", "delta"),     # agent loop, streamed read-only reply
 ])
 @pytest.mark.parametrize("deltas", [
     ["\n", "\n\n", "  \n", "Happy to help! ✨", " Here you go.\n", "\n"],

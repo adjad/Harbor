@@ -88,7 +88,7 @@ def run_receipts(monkeypatch, receipts, narration, *, prompt='What needs my atte
     published = ''
     for event in events:
         if event['type'] == 'clear_answer': published = ''
-        elif event['type'] == 'text': published += event['text']
+        elif event['type'] in ('text', 'delta'): published += event['text']
     assert published == result
     return result, client, events
 

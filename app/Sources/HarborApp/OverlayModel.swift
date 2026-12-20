@@ -917,7 +917,7 @@ final class OverlayModel: ObservableObject {
         switch phase {
         case .routing: return "Routing…"
         case .working:
-            let base = activity.isEmpty ? "Working…" : "Running tools…"
+            let base = workingBaseLabel
             // A slow tool (e.g. a screen capture) can run silent for 30-40s+ with
             // no new activity line — show elapsed time so it doesn't look frozen.
             // Agent-loop heartbeats fire every ~1.5s (loop.py's _run_step).
@@ -929,6 +929,52 @@ final class OverlayModel: ObservableObject {
             // Hard reasoning prompts can run silent for a while; heartbeats prove
             // it's still working rather than stuck.
             return heartbeats > 0 ? "\(base) (\(stallSeconds)s)" : base
+        }
+    }
+
+    /// Plain-English live progress when a tool turn is working and no explicit
+    /// backend status line is active (e.g. after a heartbeat clears an earlier
+    /// status while the model reads tool results and drafts the reply).
+    private var workingBaseLabel: String {
+        if let active = turnToolCalls.last(where: { $0.result.isEmpty && $0.decision != "deny" }) {
+            return Self.toolActivityLabel(active.name)
+        }
+        if !turnToolCalls.isEmpty {
+            return "Drafting your answer…"
+        }
+        return activity.isEmpty ? "Working…" : "Running tools…"
+    }
+
+    static func toolActivityLabel(_ toolName: String) -> String {
+        switch toolName {
+        case "get_upcoming": return "Checking your calendar…"
+        case "get_past_events": return "Checking past events…"
+        case "find_free_time": return "Checking when you're free…"
+        case "get_my_day_plan", "predict_my_day": return "Checking your day…"
+        case "daily_brief": return "Checking your brief…"
+        case "search_reminders": return "Checking your reminders…"
+        case "summarize_emails", "triage_inbox": return "Reading your inbox…"
+        case "view_emails": return "Reading recent mail…"
+        case "read_email_attachments": return "Reading email attachments…"
+        case "summarize_messages", "view_messages": return "Reading recent messages…"
+        case "read_message_attachments": return "Reading message attachments…"
+        case "view_chats": return "Reading your chats…"
+        case "search_notes", "read_knowledge": return "Searching your notes…"
+        case "lookup_contact", "list_contacts", "contact_dates": return "Looking up contacts…"
+        case "recall", "search_conversations", "describe_me", "my_patterns": return "Searching your memory…"
+        case "find_files", "list_dir": return "Looking through your files…"
+        case "read_file", "study_slides": return "Reading your file…"
+        case "web_search": return "Searching the web…"
+        case "web_fetch", "wikipedia_summary": return "Reading the web page…"
+        case "get_weather": return "Checking the weather…"
+        case "get_stock_price": return "Checking stock prices…"
+        case "find_place", "travel_time", "route_to_arrive": return "Checking directions…"
+        case "calculate", "convert_units": return "Calculating…"
+        case "world_time": return "Checking the time…"
+        case "system_status", "list_running_apps", "harbor_status",
+             "harbor_capabilities", "harbor_skills", "harbor_mcp": return "Checking your Mac…"
+        case "collect_task_evidence": return "Checking your inbox and messages…"
+        default: return "Running tools…"
         }
     }
 
