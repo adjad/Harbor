@@ -3,8 +3,17 @@
 .venv
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 .DS_Store
+._*
+*.swp
+*.swo
+*~
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
 .coverage
 .coverage.*
 coverage.xml
@@ -14,8 +23,13 @@ htmlcov/
 *.trace
 dist/
 .harbor-build/
+.Harbor-*
+*.app.new/
 app/.build/
 .swiftpm/
+*.dSYM/
+qa-out/
+.qa/
 tests/harbor-debug-*.json
 tests/harbor-debug-*.txt
 tests/bench*_*.json
@@ -80,10 +94,18 @@ ExportOptions*.local.plist
 # Xcode and Swift build output
 /build/
 ios/build/
+linux/wl-helper/build/
 DerivedData/
 xcuserdata/
 *.xcuserstate
 .build/
+
+# Linux packaging artifacts and Node/prototype scratch output
+*.deb
+*.rpm
+*.pkg.tar.zst
+node_modules/
+docs/design/apple-ui-refresh/exports/
 
 # Model weights are downloaded, never committed
 *.safetensors
