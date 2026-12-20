@@ -75,6 +75,14 @@ def _protected(path: str) -> bool:
     return any(item == path or item.startswith(path + "/") for item in held)
 
 
+def _validate_drop_path(name: str) -> None:
+    parts = name.split("/")
+    if (not re.fullmatch(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*", name)
+            or any(part in (".", "..") for part in parts) or parts[0] not in _PATH_ROOTS
+            or (len(parts) == 1 and parts[0] != "omlx_web") or _protected(name)):
+        raise EngineBuildError(f"Unsafe drop path: {name!r}")
+
+
 def load_prune(path: Path = PRUNE) -> dict:
     doc = json.loads(path.read_text())
     if doc.get("schema") != 1 or not isinstance(doc.get("drop"), dict):
@@ -86,11 +94,7 @@ def load_prune(path: Path = PRUNE) -> dict:
     if not isinstance(paths, dict):
         raise EngineBuildError("engine-prune.json drop_paths is malformed")
     for name in paths:
-        parts = name.split("/")
-        if (not re.fullmatch(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*", name)
-                or any(part in (".", "..") for part in parts) or parts[0] not in _PATH_ROOTS
-                or (len(parts) == 1 and parts[0] != "omlx_web") or _protected(name)):
-            raise EngineBuildError(f"Unsafe drop path: {name!r}")
+        _validate_drop_path(name)
     return doc
 
 
@@ -606,6 +610,8 @@ def validate_structure(bundle: Path, expected: dict | None = None) -> dict:
     dropped_paths = document.get("dropped_paths", [])
     if not isinstance(dropped_paths, list) or not all(isinstance(name, str) for name in dropped_paths):
         raise EngineBuildError("ENGINE.json dropped_paths is malformed")
+    for name in dropped_paths:
+        _validate_drop_path(name)
     headless = "omlx_web" in dropped_paths
     if not (headless or (engine / "omlx_web").is_dir() or (engine / "omlx/admin/templates").is_dir()):
         raise EngineBuildError("Engine is missing omlx_web")

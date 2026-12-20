@@ -97,7 +97,6 @@
   },
   "candidates_not_applied": {
     "scipy": "70 MB; mlx_audio resamples any audio that isn't 16 kHz with scipy.signal. Harbor's app sends 16 kHz, but other callers may not, so it stays.",
-    "sklearn": "49 MB; needed by audio libraries",
     "transformers": "107 MB; required by tokenizers and chat templates, cannot be dropped"
   },
   "drop_paths_comment": "Engine-relative files and directories outside site-packages that are NOT shipped. Each path must stay under py/, omlx/ or omlx_web/ and never name a piece validate_structure requires.",
