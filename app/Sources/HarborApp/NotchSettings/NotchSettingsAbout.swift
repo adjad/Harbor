@@ -6,9 +6,16 @@ import SwiftUI
 /// the third-party notices. Every row opens a page in the browser or a file on this
 /// Mac; nothing is sent from Harbor when one is pressed.
 struct NotchSettingsAbout: View {
+    @ObservedObject private var updates = UpdateController.shared
+
     var body: some View {
         NotchSettingsChrome.card {
             versionRow
+            NotchSettingsChrome.hairline
+            updatesRow
+            if let note = updates.lastStatusNote {
+                NotchSettingsChrome.note(note, tone: .plain)
+            }
             NotchSettingsChrome.hairline
             linkRow("Get help", detail: "Questions, known problems and how to reach the people who make Harbor.",
                     pill: "Open", hint: "Opens Harbor's support page in your browser") {
@@ -48,6 +55,26 @@ struct NotchSettingsAbout: View {
             EmptyView()
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var updatesRow: some View {
+        NotchSettingsRow("Automatic updates",
+                         help: "Checks for EdDSA-signed Harbor updates automatically without sending system profiling telemetry.",
+                         detailLines: nil) {
+            Text(updates.automaticallyChecksForUpdates
+                 ? "Checks automatically · signed updates only"
+                 : "Off · check manually when you want")
+        } control: {
+            HStack(spacing: 8) {
+                NotchSettingsChrome.pill("Check now") {
+                    updates.checkForUpdates()
+                }
+                .accessibilityLabel("Check for Updates")
+                .accessibilityHint("Checks for a newer signed version of Harbor")
+                Toggle("Check for updates automatically", isOn: $updates.automaticallyChecksForUpdates)
+                    .toggleStyle(NotchSwitch())
+            }
+        }
     }
 
     private func linkRow(_ title: String, detail: String, pill: String, hint: String,

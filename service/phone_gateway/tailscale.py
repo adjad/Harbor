@@ -136,7 +136,10 @@ def status(timeout: float = 8.0) -> TailscaleStatus:
     the event loop. It only reads; ready needs an address in 100.64.0.0/10."""
     binary = find_binary()
     if binary is None:
-        return TailscaleStatus(NOT_INSTALLED, "Tailscale isn't installed. Install it from tailscale.com, then sign in.")
+        msg = ("Tailscale isn't installed. Install it from tailscale.com, then sign in."
+               if hostplatform.IS_LINUX else
+               "Tailscale isn't installed. Install Tailscale on this Mac and your iPhone, then sign both in to the same account.")
+        return TailscaleStatus(NOT_INSTALLED, msg)
     try:
         proc = subprocess.run([binary, "status", "--json"], capture_output=True, text=True,
                               timeout=timeout, check=False)
@@ -152,14 +155,23 @@ def status(timeout: float = 8.0) -> TailscaleStatus:
         if "denied" in (proc.stderr or "").lower():
             return TailscaleStatus(NOT_RUNNING, "Tailscale won't let Harbor read its status. "
                                    "Run \"sudo tailscale set --operator=$USER\" once, then try again.")
-        return TailscaleStatus(NOT_RUNNING, "Tailscale is installed but isn't running. Start it, then try again.")
+        msg = ("Tailscale is installed but isn't running. Start it, then try again."
+               if hostplatform.IS_LINUX else
+               "Tailscale is installed but turned off. Open Tailscale and connect, then check again.")
+        return TailscaleStatus(NOT_RUNNING, msg)
     backend = data.get("BackendState")
     if backend == "NeedsLogin":
-        return TailscaleStatus(SIGNED_OUT, "Tailscale is running but you're signed out. Run \"tailscale up\" to sign in.")
+        msg = ("Tailscale is running but you're signed out. Run \"tailscale up\" to sign in."
+               if hostplatform.IS_LINUX else
+               "Tailscale is running, but you're signed out. Open Tailscale to sign in.")
+        return TailscaleStatus(SIGNED_OUT, msg)
     if backend == "NeedsMachineAuth":
         return TailscaleStatus(SIGNED_OUT, "This computer is waiting for approval in your Tailscale admin page.")
     if backend == "Stopped":
-        return TailscaleStatus(NOT_RUNNING, "Tailscale is turned off. Run \"tailscale up\" to turn it on.")
+        msg = ("Tailscale is turned off. Run \"tailscale up\" to turn it on."
+               if hostplatform.IS_LINUX else
+               "Tailscale is installed but turned off. Open Tailscale and connect, then check again.")
+        return TailscaleStatus(NOT_RUNNING, msg)
     if backend != "Running":
         return TailscaleStatus(NOT_RUNNING, "Tailscale is still starting. Try again in a moment.")
     me = data.get("Self") if isinstance(data.get("Self"), dict) else {}
