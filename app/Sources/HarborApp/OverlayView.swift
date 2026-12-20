@@ -128,6 +128,7 @@ struct OverlayView: View {
             }
         }
         .onChange(of: model.collapsed) { _, isCollapsed in
+            corpus.setPanelActive(!isCollapsed)
             if isCollapsed {
                 // Reopening shows its page without a slide from the last one,
                 // and each tab back at its top, as before.
@@ -138,6 +139,7 @@ struct OverlayView: View {
             }
             if !isCollapsed {
                 if model.tab.hasPrompt { focused = model.tab }
+                model.wakeSyncProgress()
                 model.refreshRecentChats()
                 model.refreshStarters(today: todayModel)
             }

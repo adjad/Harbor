@@ -514,7 +514,7 @@ private struct ActivePairing {
     let qrImage: NSImage?
 }
 
-private struct PhonePairStatus {
+struct PhonePairStatus {
     var gatewayRunning = false
     var gatewayPort = PhoneGatewayManager.defaultPort
     var gatewayHost: String?
@@ -554,7 +554,7 @@ private struct PhonePairStatus {
     }
 }
 
-private struct PairedPhoneDevice: Identifiable, Equatable {
+struct PairedPhoneDevice: Identifiable, Equatable {
     let id: String
     let name: String
     let createdAt: String?

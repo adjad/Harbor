@@ -123,15 +123,18 @@ def test_memory_trim_reclaims_caches_and_shrinks_sqlite(tmp_path):
         conn.close()
 
 
-def test_laya_classifier_unload_if_idle():
+def test_laya_classifier_unload_if_idle(monkeypatch):
     from service.inference import super_model
 
     orig_agent = super_model._agent
     orig_used = super_model._last_used_at
     orig_loading = super_model._loading
+    orig_failed = super_model._load_failed
+    monkeypatch.setattr(super_model, "_laya_package_available", lambda: True)
     try:
         super_model._agent = object()
         super_model._loading = False
+        super_model._load_failed = False
         super_model._last_used_at = 1.0  # long ago
 
         assert super_model.laya_router_status() == "ready"
@@ -147,6 +150,7 @@ def test_laya_classifier_unload_if_idle():
         super_model._agent = orig_agent
         super_model._last_used_at = orig_used
         super_model._loading = orig_loading
+        super_model._load_failed = orig_failed
 
 
 def test_mcp_server_idle_sleep_and_wake_on_demand():

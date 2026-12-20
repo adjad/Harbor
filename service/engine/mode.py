@@ -27,6 +27,23 @@ def _version(text: str) -> tuple[int, ...]:
     return tuple((list(map(int, re.findall(r"\d+", text))) + [0, 0, 0])[:3])
 
 
+_VERSION_RE = re.compile(r"\d{1,3}(?:\.\d{1,3}){0,2}")
+
+
+def host_macos_version(mac_version: str | None = None) -> str:
+    """Host macOS version string (e.g. '15.6' or '26.2'), or '' when unreadable.
+
+    Supports HARBOR_SIMULATED_MACOS_VERSION for deterministic compatibility
+    testing without patching platform.mac_ver across subprocess boundaries.
+    """
+    if mac_version is not None:
+        raw = str(mac_version).strip()
+    else:
+        simulated = os.environ.get("HARBOR_SIMULATED_MACOS_VERSION", "").strip()
+        raw = simulated if simulated else (platform.mac_ver()[0] or "").strip()
+    return raw if _VERSION_RE.fullmatch(raw) else ""
+
+
 def _compatibility(root: Path | None, mac_version: str | None) -> tuple[str | None, str | None]:
     document = (root or engine_code_root()) / "ENGINE.json"
     try:
@@ -35,11 +52,9 @@ def _compatibility(root: Path | None, mac_version: str | None) -> tuple[str | No
         return None, None  # A source checkout has no packaged engine requirement.
     except (OSError, ValueError, AttributeError, RecursionError):
         return None, "The bundled engine's ENGINE.json is unreadable"
-    if not isinstance(needed, str) or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){0,2}", needed) is None:
+    if not isinstance(needed, str) or _VERSION_RE.fullmatch(needed) is None:
         return None, "The bundled engine's macOS requirement is invalid"
-    current = mac_version if mac_version is not None else platform.mac_ver()[0]
-    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){0,2}", current) is None:
-        current = ""
+    current = host_macos_version(mac_version)
     if _version(current) < _version(needed):
         return needed, f"The bundled engine needs macOS {needed} or newer (this Mac has {current or 'unknown'})"
     return needed, None
@@ -164,6 +179,24 @@ def _configured_mode(external_installed: Callable[[], bool] | None = None) -> st
 
 def is_bundled() -> bool:
     return MODE == BUNDLED
+
+
+def is_unconfigured_external_fallback() -> bool:
+    """True when Harbor fell back to external-omlx without an explicit user
+    choice and without /Applications/oMLX.app installed.
+
+    In this state Harbor must not blindly probe an unrelated user server on
+    127.0.0.1:8000 (e.g. a separate omlx-server process) during GET /models or
+    GET /setup/status.
+    """
+    from service import hostplatform
+    if hostplatform.IS_LINUX or is_bundled():
+        return False
+    if configured_mode() == EXTERNAL:
+        return False
+    if external_omlx_installed():
+        return False
+    return True
 
 
 _ENGINE_DATA_DIR: Path | None = None

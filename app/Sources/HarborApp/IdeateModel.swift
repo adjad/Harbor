@@ -137,12 +137,32 @@ final class IdeateModel: ObservableObject {
     // MARK: Visibility and refresh
 
     /// The tab appeared: refresh, and resume polling if a turn is running.
+    private(set) var isVisible = false
+    private var wakeObserver: NSObjectProtocol?
+
     func appeared() {
+        isVisible = true
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isVisible else { return }
+                    await self.refresh()
+                }
+            }
+        }
         Task { await refresh() }
     }
 
-    /// The tab went away. A turn keeps polling, so it is up to date on return.
-    func disappeared() {}
+    /// Pause polling completely when the Ideate tab is hidden or the notch
+    /// collapses; appeared() refreshes once immediately and resumes if active.
+    func disappeared() {
+        isVisible = false
+        pollGeneration += 1
+        pollTask?.cancel()
+        pollTask = nil
+    }
 
     func refresh() async {
         guard networking else { return }
@@ -280,13 +300,15 @@ final class IdeateModel: ObservableObject {
     // MARK: Polling
 
     private func ensurePolling() {
-        guard networking, status.isActive, pollTask == nil, let id = current?.id else { return }
+        guard networking, isVisible, status.isActive, pollTask == nil, let id = current?.id else { return }
         pollGeneration += 1
         let generation = pollGeneration
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: IdeateModel.pollInterval)
-                guard let self, !Task.isCancelled else { break }
+                guard let self, self.isVisible else { break }
+                let backoff = UInt64(min(1 << min(self.pollFailures, 4), 16))
+                try? await Task.sleep(nanoseconds: IdeateModel.pollInterval * backoff)
+                guard !Task.isCancelled, self.isVisible else { break }
                 guard self.current?.id == id, self.status.isActive else { break }
                 await self.poll(id)
             }

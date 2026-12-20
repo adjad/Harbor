@@ -95,10 +95,16 @@ final class ContactsReader {
                 self?.sync()
             }
             // TCC does not guarantee a store-change notification for revocation.
-            // Poll only permission state, never contacts, and also check on focus.
-            self.permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            // Check permission state calmly on a 30 s timer plus immediately on
+            // app focus and system wake (avoiding a 0.5 Hz idle timer).
+            self.permissionTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 self?.checkAccess()
             }
+            self.observers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+                ) { [weak self] _ in self?.checkAccess() }
+            )
         }
     }
 
