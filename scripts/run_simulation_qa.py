@@ -1187,6 +1187,9 @@ ADDITIONAL_FULL_TESTS = {
     # The service serves while macOS's privacy prompt holds a model-folder or skill-folder
     # look: blocking stubs on invented tmp folders, lifespan(None), no socket, no engine.
     "tests/test_startup_privacy_prompt.py",
+    # Startup 404 / connection-refused exponential backoff & circuit breaker: mocked httpx
+    # transports and injectable fake clock/sleep; no network, no engine, no ~/.moe or Keychain.
+    "tests/test_startup_404_backoff.py",
     # The Emails tab's one-line gist: invented mail, a fake model, a tmp proactive store.
     "tests/test_email_gist.py",
     # 0.2.2 quality fixes from the owner's build-181 shots: invented mail, texts, reminders and

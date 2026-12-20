@@ -1712,7 +1712,8 @@ class OMLXClient:
         # engine activity for every readiness proof (see engine_epoch).
         # Its wall time teaches the speed estimate only when nothing else used the
         # engine from start to end (no other generation, load or unload).
-        probing_circuits = await self._guard_local_chat_circuit(model) if self.managed else []
+        guard_circuit = getattr(self, "_guard_local_chat_circuit", None)
+        probing_circuits = await guard_circuit(model) if (self.managed and guard_circuit is not None) else []
         alone = self.managed and _epoch_call(engine_epoch, "quiet", False)
         engine_epoch.begin()
         epoch_at_start = _epoch_call(engine_epoch, "current", None)
@@ -1728,12 +1729,15 @@ class OMLXClient:
                     else:
                         r = await self._client.post(self.api_prefix + "/chat/completions", json=payload)
                 except (httpx.ConnectError, httpx.ConnectTimeout):
-                    self._record_local_connect_error()
+                    if (rec := getattr(self, "_record_local_connect_error", None)) is not None:
+                        rec()
                     raise
                 if r.status_code == 404:
-                    self._record_local_chat_404(model)
+                    if (rec := getattr(self, "_record_local_chat_404", None)) is not None:
+                        rec(model)
                 self._check_response(r)
-                self._clear_local_chat_circuits(model)
+                if (clr := getattr(self, "_clear_local_chat_circuits", None)) is not None:
+                    clr(model)
                 data = self._completion_data(r)
             else:
                 output_limit, wire_limit = self._remote_limits(max_tokens)
@@ -1913,7 +1917,8 @@ class OMLXClient:
         output_size = 0
         metadata_size = 0
         output_limit, wire_limit = self._remote_limits(max_tokens)
-        probing_circuits = await self._guard_local_chat_circuit(model) if self.managed else []
+        guard_circuit = getattr(self, "_guard_local_chat_circuit", None)
+        probing_circuits = await guard_circuit(model) if (self.managed and guard_circuit is not None) else []
         engine_epoch.begin()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
@@ -1924,10 +1929,12 @@ class OMLXClient:
                                                 json=payload, headers=headers)
                 async with stream_cm as r:
                     if self.managed and r.status_code == 404:
-                        self._record_local_chat_404(model)
+                        if (rec := getattr(self, "_record_local_chat_404", None)) is not None:
+                            rec(model)
                     await self._check_stream_response(r)
                     if self.managed:
-                        self._clear_local_chat_circuits(model)
+                        if (clr := getattr(self, "_clear_local_chat_circuits", None)) is not None:
+                            clr(model)
                     lines = (r.aiter_lines() if self.managed
                              else self._remote_lines(r, wire_limit))
                     async for line in lines:
@@ -2021,7 +2028,8 @@ class OMLXClient:
                                 slot["arguments"] += fn["arguments"]
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if self.managed:
-                    self._record_local_connect_error()
+                    if (rec := getattr(self, "_record_local_connect_error", None)) is not None:
+                        rec()
                 raise
         finally:
             for circuit in probing_circuits:
