@@ -100,6 +100,13 @@ struct ChatToolRow: Identifiable, Equatable {
     var isTestPlan = false
     private(set) var corpusSourceEvidence: ChatCorpusSourceEvidence?
 
+    /// True when the finished tool reported an error, policy block, or denial.
+    var looksFailed: Bool {
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("(error") || trimmed.hasPrefix("BLOCKED")
+            || trimmed == "The user denied this action."
+    }
+
     init(id: String, name: String, decision: String, result: String = "", finished: Bool = false,
          isTestPlan: Bool = false) {
         self.id = id
@@ -343,6 +350,22 @@ struct ChatMessage: Identifiable, Equatable {
         role == .assistant && stoppedByUser && phase == .done && text.isEmpty && tools.isEmpty
             && approval == nil && draft == nil && corpusEvaluation == nil
     }
+
+    /// Plain-English live status line shown while a reply is working, or nil
+    /// when no status should appear (idle, awaiting approval/draft, initial
+    /// Thinking row, or after a failed/denied tool).
+    var liveStatusText: String? {
+        guard isLive else { return nil }
+        if approval?.state == .pending || draft != nil { return nil }
+        if text.isEmpty && tools.isEmpty && approval == nil && draft == nil { return nil }
+        if !status.isEmpty { return status }
+        if phase == .working, text.isEmpty, approval == nil, draft == nil,
+           !tools.isEmpty,
+           tools.allSatisfy({ $0.finished && $0.decision != "deny" && !$0.interrupted && !$0.looksFailed }) {
+            return "Drafting your answer…"
+        }
+        return nil
+    }
 }
 
 // MARK: - The reducer
@@ -367,6 +390,8 @@ enum ChatTurnReducer {
                 msg.tools[index].clearCorpusSource()
             }
         }
+        // Any non-status event (including tool_result, confirm, heartbeat,
+        // delta, text, error, done) supersedes and clears the live status line.
         if ev.type != "status" { msg.status = "" }
         var meta = msg.meta ?? ChatMeta()
         defer { msg.meta = meta }
@@ -379,7 +404,9 @@ enum ChatTurnReducer {
         case "session":
             return .session(ev.str("id"))
         case "status":
-            msg.status = ev.str("text")
+            if msg.approval?.state != .pending && msg.draft == nil {
+                msg.status = ev.str("text")
+            }
         case "routed":
             meta.model = ev.str("model")
             meta.role = ev.str("role")
