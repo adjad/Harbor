@@ -700,6 +700,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if resetPending { finishPendingReset() }
         if ignoredResetMarker { model.showTransientNotice(HarborReset.ignoredMarkerNotice, duration: 15) }
+        #if !HARBOR_NOTCH_QA
+        UpdaterBundlePruner.pruneInBackgroundIfInstalled()
+        #endif
     }
 
     /// The last step of a reset: once the service's restart pass says "erased" (it
