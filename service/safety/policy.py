@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -5894,10 +5895,13 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     cut_off = toggle_off_hit(tool, args)
     # The calls Linux asks about whatever the mode or grant (linux_always_asks).
     asks = linux_always_asks(tool, args)
-    # On macOS, if sandbox-exec is unavailable, never silently auto-allow run_shell
-    # (via full_access, standing grants, or implicit read-only) — force confirmation.
+    # On macOS (real darwin host, never on Linux or Linux CI running Mac-reference
+    # tests via reference_platform.pin()), if sandbox-exec is unavailable, never
+    # silently auto-allow run_shell (via full_access, standing grants, or implicit
+    # read-only) — force confirmation.
     sandbox_missing = False
-    if category == "shell" and not _on_linux() and _SIMULATED_MODE.get() is None:
+    if (category == "shell" and sys.platform == "darwin"
+            and not _on_linux() and _SIMULATED_MODE.get() is None):
         from service.safety import shell_sandbox
         if not shell_sandbox.usable():
             sandbox_missing = True

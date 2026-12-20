@@ -138,12 +138,14 @@ class UserReportedRegressions20260903(unittest.TestCase):
             events.append(event)
 
         client = _Client()
+        from service.safety import policy
         try:
-            answer = asyncio.run(loop.run_agent(
-                client, "Agents-A1-4B-oQe6",
-                [{"role": "user", "content": "draft Mom a message"}],
-                emit, _Approver(), tools=["draft_message"], max_steps=2,
-                direct_calls=[("draft_message", {"to": "Mom", "text": "Hi Mom"})]))
+            with patch.object(policy, "_FULL_ACCESS", True):
+                answer = asyncio.run(loop.run_agent(
+                    client, "Agents-A1-4B-oQe6",
+                    [{"role": "user", "content": "draft Mom a message"}],
+                    emit, _Approver(), tools=["draft_message"], max_steps=2,
+                    direct_calls=[("draft_message", {"to": "Mom", "text": "Hi Mom"})]))
         finally:
             REGISTRY["draft_message"] = original
 

@@ -457,10 +457,16 @@ def test_strict_mode_fails_closed_and_unavailable_sandbox_forces_confirm(world, 
     caplog.set_level(logging.WARNING, logger=shell_sandbox.__name__)
     assert shell_sandbox.usable() is False
     assert "sandbox-exec is unavailable" in caplog.text
-    # Even under full_access and a standing grant, policy forces CONFIRM when sandbox is unavailable.
+    # Even under full_access and a standing grant, policy forces CONFIRM on macOS when sandbox is unavailable.
     monkeypatch.setattr(grants, "check", lambda *a, **k: "allow")
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
     decision = policy.decide("shell", {"cmd": "echo hi"}, tool="run_shell")
     assert decision.tier is policy.Tier.CONFIRM
+    # On Linux (including Linux CI running Mac-reference tests), missing macOS sandbox-exec must not gate run_shell.
+    monkeypatch.setattr(policy.sys, "platform", "linux")
+    linux_ref_decision = policy.decide("shell", {"cmd": "echo hi"}, tool="run_shell")
+    assert linux_ref_decision.tier is policy.Tier.ALLOW
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
     # Opt-in strict mode raises GuardUnavailable instead of running unguarded.
     monkeypatch.setenv("HARBOR_SHELL_SANDBOX_STRICT", "1")
     with pytest.raises(shell_sandbox.GuardUnavailable):
