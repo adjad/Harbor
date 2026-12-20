@@ -399,8 +399,10 @@ def test_signing_hooks() -> None:
 
     import release
     check("engine role has its own entitlements", release.ENTITLEMENT_SOURCES["engine"] == engine.ENGINE_ENTITLEMENTS)
-    check("engine files use the engine role",
-          release.entitlement_role(bundle, bundle / engine.ENGINE_DIR / "sp/x.so", bundle / "Contents/MacOS/Harbor") == "engine")
+    check("engine interpreter uses the engine role",
+          release.entitlement_role(bundle, real, bundle / "Contents/MacOS/Harbor") == "engine")
+    check("engine libraries use empty python role (codesign omits entitlements on dylibs/so)",
+          release.entitlement_role(bundle, bundle / engine.ENGINE_DIR / "sp/x.so", bundle / "Contents/MacOS/Harbor") == "python")
     check("backend files keep the python role",
           release.entitlement_role(bundle, bundle / "Contents/Resources/backend/x.so", bundle / "Contents/MacOS/Harbor") == "python")
     check("app keeps the app role",
