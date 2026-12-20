@@ -39,8 +39,10 @@ from pathlib import Path
 ENV_WHATSAPP = "HARBOR_WHATSAPP"
 ENV_BROWSER_LINK = "HARBOR_BROWSER_LINK"
 FEATURES_FILE = "build_features.json"   # beside this module in a packaged build (pipeline.py writes it)
+WHATSAPP_MODES = ("off", "read_only", "read_and_send")
 
 _whatsapp: bool | None = None
+_whatsapp_mode: str | None = None
 _browser_link: bool | None = None
 
 
@@ -69,16 +71,49 @@ def _packaged(root: Path) -> bool | None:
         return None
 
 
+def decide_whatsapp_mode(service_dir: Path | None = None, environ=None) -> str:
+    """Three-state WhatsApp build capability: "off" | "read_only" | "read_and_send".
+
+    Separates 100% local read-only SQLite indexing (`ChatStorage.sqlite` via
+    Full Disk Access, zero automation/scraping) from Accessibility-driven
+    sending (`WhatsAppSender.swift`: `whatsapp://send` + synthetic Return).
+
+    - Packaged builds read only build_features.json beside this module (never
+      the environment): "whatsapp_mode": "read_only" enables read-only local
+      indexing only; "whatsapp_mode": "read_and_send" or "whatsapp": true
+      enables read+send (preview builds only); anything else is "off".
+    - Source checkouts read HARBOR_WHATSAPP: "0"/"off" -> "off",
+      "read_only"/"readonly" -> "read_only", otherwise "read_and_send"."""
+    root = service_dir or _service_dir()
+    found = _packaged(root)
+    if found is None:
+        return "off"
+    if found:
+        try:
+            info = json.loads((root / FEATURES_FILE).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - missing or unreadable: not in this build
+            return "off"
+        if not isinstance(info, dict):
+            return "off"
+        raw_mode = info.get("whatsapp_mode")
+        if raw_mode in WHATSAPP_MODES:
+            return raw_mode
+        return "read_and_send" if info.get("whatsapp") is True else "off"
+    env = os.environ if environ is None else environ
+    raw = str(env.get(ENV_WHATSAPP, "")).strip().lower()
+    if raw in ("0", "off"):
+        return "off"
+    if raw in ("read_only", "readonly"):
+        return "read_only"
+    return "read_and_send"
+
+
 def decide_whatsapp(service_dir: Path | None = None, environ=None) -> bool:
     """The answer whatsapp_enabled() keeps, worked out afresh (tests call this
     with a scratch tree). Only a clean "neither marker is there" reaches the
     environment: a layout that cannot be probed counts as a packaged build with
     an unreadable build_features.json, so off."""
-    built = _built_with("whatsapp", service_dir or _service_dir())
-    if built is not None:
-        return built
-    env = os.environ if environ is None else environ
-    return str(env.get(ENV_WHATSAPP, "")).strip() != "0"
+    return decide_whatsapp_mode(service_dir, environ) != "off"
 
 
 def _built_with(name: str, root: Path) -> bool | None:
@@ -114,6 +149,21 @@ def browser_link_enabled() -> bool:
     return _browser_link
 
 
+def whatsapp_mode() -> str:
+    global _whatsapp_mode
+    if _whatsapp_mode is None:
+        try:
+            _whatsapp_mode = decide_whatsapp_mode()
+        except Exception:  # noqa: BLE001 - fail closed
+            _whatsapp_mode = "off"
+    return _whatsapp_mode
+
+
+def whatsapp_send_enabled() -> bool:
+    """Whether Accessibility-driven WhatsApp sending is permitted in this build."""
+    return whatsapp_mode() == "read_and_send"
+
+
 def whatsapp_enabled() -> bool:
     global _whatsapp
     if _whatsapp is None:
@@ -125,5 +175,5 @@ def whatsapp_enabled() -> bool:
 
 
 def reset_for_tests() -> None:
-    global _whatsapp, _browser_link
-    _whatsapp = _browser_link = None
+    global _whatsapp, _whatsapp_mode, _browser_link
+    _whatsapp = _whatsapp_mode = _browser_link = None

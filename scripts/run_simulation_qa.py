@@ -979,6 +979,9 @@ ADDITIONAL_FULL_TESTS = {
     # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
     # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
     "tests/test_platform_whatsapp.py",
+    # Workstream 2 (P1): built-in Google PKCE client-ID-only OAuth, incremental scopes,
+    # dual-copy use_log Limited Use latch, and WhatsApp 3-state read-only safe tier.
+    "tests/test_ws2_oauth_pkce_and_whatsapp_modes.py",
     # Picked chats on the Brief, Day, Needs you and cross-app reads (chat_attention):
     # scratch store and selection, fake connected adapters; no network or model.
     "tests/test_platform_consumers.py",

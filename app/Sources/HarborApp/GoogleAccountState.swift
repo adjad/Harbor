@@ -33,6 +33,13 @@ struct GoogleStatus: Equatable {
         var tasks: GoogleTasks? = nil
         /// Signed in with Harbor's built-in Google app.
         var builtin = false
+        /// Incremental scope tier: "minimal" (Gmail + Calendar read-only), "tasks",
+        /// "workspace", "send", or "full" (empty for legacy sign-ins).
+        var scopeTier = ""
+
+        /// Whether this account connected with minimal read-only Gmail/Calendar scopes
+        /// and can upgrade on demand to Drive/Docs/Sheets/Slides/Tasks.
+        var isMinimalTier: Bool { scopeTier == "minimal" }
 
         /// For the Disconnect confirmation. Google ends a person's sign-ins to an app all at once,
         /// so Harbor on their other computers (Linux too) is signed out with this one.
@@ -78,7 +85,8 @@ struct GoogleStatus: Equatable {
                            workspaceRequested: row["workspace_requested"] as? Bool ?? false,
                            workspaceDeclined: (row["workspace_declined"] as? [Any] ?? []).compactMap { $0 as? String },
                            tasks: GoogleTasks.parse(row),
-                           builtin: row["client_source"] as? String == "builtin")
+                           builtin: row["client_source"] as? String == "builtin",
+                           scopeTier: row["scope_tier"] as? String ?? "")
         }
     }
 
@@ -88,6 +96,8 @@ struct GoogleStatus: Equatable {
     /// The user's own client ID (never the built-in one) and whether its secret is saved.
     var userClientID = ""
     var hasSavedSecret = false
+    /// Built-in client uses PKCE S256 with no client secret.
+    var pkceOnly = false
     var consentNotice = ""
     /// Trouble with the Workspace server (Ask's Google tools), once for the
     /// whole section and shown under Advanced; it never changes an account's
@@ -106,6 +116,7 @@ struct GoogleStatus: Equatable {
             accounts: (s["accounts"] as? [[String: Any]] ?? []).compactMap(Account.parse),
             clientSource: ["user", "builtin", "none"].contains(source) ? source : "none",
             userClientID: userID, hasSavedSecret: s["has_secret"] as? Bool ?? false,
+            pkceOnly: s["pkce_only"] as? Bool ?? false,
             consentNotice: s["consent_notice"] as? String ?? "",
             workspaceNote: note["message"] as? String ?? "",
             workspaceNoteDetail: note["detail"] as? String ?? "")

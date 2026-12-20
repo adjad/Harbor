@@ -739,7 +739,7 @@ UNGATED_CHANGES = {
     # service/platforms/api.py
     "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
     "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
-    "POST /platforms/{platform}/sync",
+    "POST /platforms/{platform}/mode", "POST /platforms/{platform}/sync",
     # service/power_api.py
     "POST /power",
     # service/proactive/api.py. Analyze adds nothing itself; adding on its own needs Act on,

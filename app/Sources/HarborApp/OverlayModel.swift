@@ -3288,7 +3288,7 @@ final class OverlayModel: ObservableObject {
             // conversation's header before Return. A build without WhatsApp never opens
             // it: that build's service lists no WhatsApp and never asks, and an ask anyway
             // gets no answer, which the service reports as unconfirmed.
-            guard BuildFeatures.whatsApp else { break }
+            guard BuildFeatures.whatsApp && BuildFeatures.whatsAppSend else { break }
             WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"),
                                 name: ev.str("name"))
         case "scheduled_send_result":

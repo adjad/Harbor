@@ -584,46 +584,67 @@ def plist(meta: dict) -> dict:
         "NSDocumentsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Documents"),
         "NSDownloadsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Downloads"),
         "HarborSourceCommit": meta["commit"], "HarborPreviewBuild": bool(meta["dirty"] or meta.get("preview")),
-        # Read once by the app (BuildFeatures.whatsApp); build-info.json "whatsapp" says the same.
+        # Read once by the app (BuildFeatures); build-info.json records the same booleans.
+        "HarborGoogleOAuthClient": bool(meta.get("google_oauth_client")),
         "HarborWhatsAppEnabled": bool(meta.get("whatsapp")),
     }
 
 
 # The built-in Google OAuth client (service/gmail_source.py BUILTIN_CLIENT_PATH).
-# The repository is public: the value comes only from the CI secret or a local
+# The repository is public: the value comes only from the CI secret/env or a local
 # file at build time, is written straight into the bundle, and is never logged,
 # put on a command line, or recorded anywhere but the bundle (build-info and
-# provenance say only whether it is present).
+# provenance say only whether it is present). Public Desktop PKCE clients need
+# only `client_id` (via HARBOR_GOOGLE_OAUTH_CLIENT_ID or a JSON without
+# `client_secret`); a JSON with both `client_id` and `client_secret` is also accepted.
 GOOGLE_OAUTH_CLIENT_ENV = "HARBOR_GOOGLE_OAUTH_CLIENT"
+GOOGLE_OAUTH_CLIENT_ID_ENV = "HARBOR_GOOGLE_OAUTH_CLIENT_ID"
 GOOGLE_OAUTH_CLIENT_BUNDLE = "Contents/Resources/backend/service/google_oauth_client.json"
 
 
+def _valid_oauth_client_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in cleaned):
+        return None
+    return cleaned
+
+
 def _google_oauth_client_json(raw: str) -> bytes:
-    """Canonical {"client_id","client_secret"} JSON. Errors never echo input."""
+    """Canonical {"client_id"} (PKCE-only) or {"client_id","client_secret"} JSON.
+    Errors never echo input."""
     try:
         data = json.loads(raw)
     except ValueError:
         raise BuildError("The Google OAuth client is not valid JSON") from None
     if isinstance(data, dict) and isinstance(data.get("installed"), dict):
         data = data["installed"]          # the JSON Google Cloud Console downloads
-    client_id = data.get("client_id") if isinstance(data, dict) else None
-    secret = data.get("client_secret") if isinstance(data, dict) else None
-    if not (isinstance(client_id, str) and isinstance(secret, str)
-            and client_id.strip() and secret.strip()):
-        raise BuildError("The Google OAuth client needs non-empty client_id and client_secret strings")
-    return json.dumps({"client_id": client_id.strip(), "client_secret": secret.strip()},
-                      separators=(",", ":"), sort_keys=True).encode()
+    if not isinstance(data, dict):
+        raise BuildError("The Google OAuth client must be a JSON object with client_id")
+    client_id = _valid_oauth_client_id(data.get("client_id"))
+    if not client_id:
+        raise BuildError("The Google OAuth client needs a non-empty client_id string")
+    secret = data.get("client_secret")
+    if secret is not None and not isinstance(secret, str):
+        raise BuildError("The Google OAuth client_secret must be a string when present")
+    payload = {"client_id": client_id}
+    if isinstance(secret, str) and secret.strip():
+        payload["client_secret"] = secret.strip()
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
 
 
 def google_oauth_client(path: Path | None = None, environ=None) -> bytes | None:
     """The built-in Google OAuth client to ship, or None for a build without one.
 
-    `--google-oauth-client PATH` wins; otherwise HARBOR_GOOGLE_OAUTH_CLIENT (the
-    CI secret, empty on pull requests from forks). The variable is removed from
-    this process once read, so no later step can inherit it (clean_env already
-    leaves it out of every child)."""
+    Precedence: `--google-oauth-client PATH` > `HARBOR_GOOGLE_OAUTH_CLIENT` (JSON)
+    > `HARBOR_GOOGLE_OAUTH_CLIENT_ID` (public Desktop PKCE client ID, no secret
+    required). Both environment variables are removed from this process once read,
+    so no later step can inherit them (clean_env already leaves them out of every
+    child)."""
     environ = os.environ if environ is None else environ
     raw = environ.pop(GOOGLE_OAUTH_CLIENT_ENV, "") or ""
+    raw_id = environ.pop(GOOGLE_OAUTH_CLIENT_ID_ENV, "") or ""
     if path is not None:
         try:
             raw = Path(path).read_text(encoding="utf-8")
@@ -631,9 +652,15 @@ def google_oauth_client(path: Path | None = None, environ=None) -> bytes | None:
             raise BuildError("Could not read the Google OAuth client file") from None
         if not raw.strip():
             raise BuildError("The Google OAuth client file is empty")
-    if not raw.strip():
-        return None
-    return _google_oauth_client_json(raw)
+        return _google_oauth_client_json(raw)
+    if raw.strip():
+        return _google_oauth_client_json(raw)
+    if raw_id.strip():
+        client_id = _valid_oauth_client_id(raw_id)
+        if not client_id:
+            raise BuildError("HARBOR_GOOGLE_OAUTH_CLIENT_ID must be a single non-empty client ID")
+        return _google_oauth_client_json(json.dumps({"client_id": client_id}))
+    return None
 
 
 def write_google_oauth_client(bundle: Path, meta: dict, google_client: bytes | None) -> None:
@@ -643,6 +670,11 @@ def write_google_oauth_client(bundle: Path, meta: dict, google_client: bytes | N
     if target.exists() or target.is_symlink():
         raise BuildError("Tracked source must not provide the Google OAuth client")
     meta["google_oauth_client"] = google_client is not None
+    plist_path = bundle / "Contents/Info.plist"
+    if plist_path.is_file() and not plist_path.is_symlink():
+        info = plistlib.loads(plist_path.read_bytes())
+        info["HarborGoogleOAuthClient"] = meta["google_oauth_client"]
+        plist_path.write_bytes(plistlib.dumps(info, sort_keys=True))
     if google_client is None:
         return
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
@@ -883,6 +915,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
     if not corpus.is_file():
         raise BuildError("Missing source assistant task corpus")
     shutil.copyfile(corpus, resources / corpus.name)
+    meta["google_oauth_client"] = google_client is not None
     with (contents / "Info.plist").open("wb") as output:
         plistlib.dump(plist(meta), output, sort_keys=True)
     iconset = runner.logs / "Harbor.iconset"
@@ -984,6 +1017,7 @@ def validate_structure(bundle: Path, meta: dict):
     source_corpus = ROOT / "training/assistant-task-corpus-v1/cases.jsonl"
     if bundled_corpus.read_bytes() != source_corpus.read_bytes():
         raise BuildError("Packaged assistant task corpus differs from the repository corpus")
+    validate_google_oauth_client(bundle, meta)
     actual = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     for key, value in plist(meta).items():
         if actual.get(key) != value:
@@ -1002,7 +1036,6 @@ def validate_structure(bundle: Path, meta: dict):
     for name in ("Contents/MacOS/Harbor", "Contents/Resources/backend/.venv/bin/python"):
         if not os.access(bundle / name, os.X_OK):
             raise BuildError(f"Bundle program is not executable: {name}")
-    validate_google_oauth_client(bundle, meta)
     validate_build_features(bundle, meta)
     validate_licences(bundle, meta)
     if "uv" in meta:                 # metadata from before bundled uv has no record
@@ -1666,8 +1699,9 @@ def main():
                    help="Download the oMLX release pinned in build-support/engine-source.json (size and SHA-256 "
                         "checked, mounted read-only) and bundle its engine; same as --engine-app for that release")
     p.add_argument("--google-oauth-client", type=Path,
-                   help="Local JSON file with the built-in Google OAuth client ({client_id, client_secret}); "
-                        "otherwise $HARBOR_GOOGLE_OAUTH_CLIENT; without either the app ships no built-in client")
+                   help="Local JSON file with the built-in Google OAuth client ({client_id} for PKCE-only or "
+                        "{client_id, client_secret}); otherwise $HARBOR_GOOGLE_OAUTH_CLIENT or "
+                        "$HARBOR_GOOGLE_OAUTH_CLIENT_ID; without any, the app ships no built-in client")
     p.add_argument("--no-uv", action="store_true",
                    help="Build without the bundled uv/uvx; such a build has no Google tools (a packaged app "
                         "never runs a uv it did not ship); otherwise a missing or mismatched pinned uv "
@@ -1774,8 +1808,8 @@ def main():
             # Read (and drop from the environment) before any test or build step runs.
             google_client = google_oauth_client(args.google_oauth_client) if packaging else None
             if packaging and google_client is None:
-                print("WARNING: no Google OAuth client was given (--google-oauth-client or "
-                      f"${GOOGLE_OAUTH_CLIENT_ENV}), so this build has no built-in Google sign-in. "
+                print("WARNING: no Google OAuth client was given (--google-oauth-client, "
+                      f"${GOOGLE_OAUTH_CLIENT_ENV}, or ${GOOGLE_OAUTH_CLIENT_ID_ENV}), so this build has no built-in Google sign-in. "
                       "Do not publish it.", file=sys.stderr)
             # Fetched and verified before any test runs, so a bad pin fails fast.
             uv_archive = None
