@@ -343,7 +343,10 @@ async def write_draft(item: dict, method: str, reply_fn, abort, *, allowed: set[
     for rules in (system, system + RETRY_RULE):
         try:
             reply = await reply_fn(rules, material, abort, DRAFT_TOKENS)
-        except Exception:  # noqa: BLE001 — the template stands in
+        except Exception as exc:  # noqa: BLE001 — the template stands in
+            from service.inference.inference_errors import is_engine_unavailable
+            if is_engine_unavailable(exc):
+                return None, ""
             reply = ""
         if reply is None:
             return None, ""

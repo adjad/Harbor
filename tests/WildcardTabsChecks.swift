@@ -6,7 +6,7 @@ import Foundation
 
 func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
     let suite = "harbor.checks.wildcard.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
+    let defaults = EphemeralDefaults()
     defer { defaults.removePersistentDomain(forName: suite) }
 
     // Seven top-level answers; every leaf belongs to one, none is lost.

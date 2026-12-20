@@ -5,6 +5,32 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func double(forKey defaultName: String) -> Double { (object(forKey: defaultName) as? NSNumber)?.doubleValue ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Double, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 // Pure checks for the first-run window: when it shows, and what step 1 says for
 // every engine, model and download state. No window, service or engine.
 @main
@@ -631,7 +657,8 @@ struct FirstRunSetupChecks {
               && NotchPermissionPage.next(.calendar, .notAsked, unanswered: true).contains("didn't show"),
               "A question that hasn't landed says so")
         // Quit & Reopen brings the page back once, only soon after the Settings page opened.
-        let resume = UserDefaults(suiteName: "harbor.permissionPage.checks.\(UUID().uuidString)")!
+        let resume = EphemeralDefaults()
+        defer { resume.removePersistentDomain(forName: "harbor.permissionPage.checks") }
         let clicked = Date(timeIntervalSince1970: 1_000_000)
         NotchPermissionPage.noteResume(.fullDiskAccess, defaults: resume, now: clicked)
         check(NotchPermissionPage.takeResume(defaults: resume, now: clicked.addingTimeInterval(60)) == .fullDiskAccess

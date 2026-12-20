@@ -6,6 +6,43 @@
 // Pure logic: never launches Harbor or contacts its service.
 import Foundation
 
+/// In-memory UserDefaults shared by the notch tab/wildcard/quick-settings checks:
+/// never registers a cfprefsd suite or leaves a .plist in ~/Library/Preferences/.
+final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func array(forKey defaultName: String) -> [Any]? { object(forKey: defaultName) as? [Any] }
+    override func dictionary(forKey defaultName: String) -> [String: Any]? { object(forKey: defaultName) as? [String: Any] }
+    override func data(forKey defaultName: String) -> Data? { object(forKey: defaultName) as? Data }
+    override func stringArray(forKey defaultName: String) -> [String]? { object(forKey: defaultName) as? [String] }
+    override func integer(forKey defaultName: String) -> Int { (object(forKey: defaultName) as? NSNumber)?.intValue ?? 0 }
+    override func float(forKey defaultName: String) -> Float { (object(forKey: defaultName) as? NSNumber)?.floatValue ?? 0 }
+    override func double(forKey defaultName: String) -> Double { (object(forKey: defaultName) as? NSNumber)?.doubleValue ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Int, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Float, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Double, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func dictionaryRepresentation() -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }; return storage
+    }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 @main
 struct NotchTabChecks {
     @MainActor static func main() {
@@ -16,8 +53,8 @@ struct NotchTabChecks {
         }
 
         // Tabs, in strip order, with ⌘1 to ⌘5. Research is a mode of Ask, not a tab.
-        // A Mac that never chose keeps Meet and Study (checked on a fresh defaults suite).
-        let fresh = UserDefaults(suiteName: "harbor.checks.notchtab.\(UUID().uuidString)")!
+        // A Mac that never chose keeps Meet and Study (checked on a fresh in-memory defaults store).
+        let fresh = EphemeralDefaults()
         check(NotchTab.strip(wildcards: WildcardTabs.chosen(defaults: fresh)) == [.ask, .brief, .day, .meet, .study],
               "the strip reads Ask, Brief, Day, Meet, Study until the person chooses")
         check(NotchTab.strip(wildcards: []) == [.ask, .brief, .day], "no wildcards: Ask, Brief, Day")

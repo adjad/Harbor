@@ -5,7 +5,9 @@ just talks to its /v1/chat/completions endpoint, with streaming support.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import math
 import time
 from typing import Any, Awaitable, Callable, AsyncIterator
@@ -18,6 +20,8 @@ from service import idle
 from service.inference import engine_epoch
 from service.config import omlx_api_key, omlx_base_url
 from service.config.endpoints import EndpointConfigurationError, Target, endpoint, is_loopback
+
+log = logging.getLogger(__name__)
 
 
 class IncompleteStreamError(RuntimeError):
@@ -33,7 +37,7 @@ class NoPrivateProviderError(SanitizedHTTPStatusError):
 
 
 from .inference_errors import (EngineGuardUnavailableError, ModelLoadError, ModelMemoryLimitError,
-                               ModelNotDownloadedError)
+                               ModelNotDownloadedError, ModelUnavailableCooldownError)
 
 
 _OMLX_OTHERS_FULL = ("Harbor's model couldn't load, because other models in oMLX are using "
@@ -441,6 +445,96 @@ REMOTE_READY_SECONDS = 300.0
 _REMOTE_READY: dict[tuple, float] = {}
 
 
+# Startup / missing-model circuit breaker for the managed local engine (oMLX).
+# When oMLX returns 404 on /v1/chat/completions (e.g. a target model not yet
+# registered/loaded during startup) or refuses connections, repeated callers
+# must NOT hammer /v1/chat/completions in a tight loop. Instead we open a
+# per-(endpoint, model) or per-endpoint cooldown with bounded exponential
+# backoff (1s -> 2s -> 4s -> 8s -> 16s -> 30s), fast-fail during cooldown, and
+# re-check GET /v1/models on half-open before allowing another chat request.
+LOCAL_404_BASE_COOLDOWN_S = 1.0
+LOCAL_404_MAX_COOLDOWN_S = 30.0
+LOCAL_CONNECT_BASE_COOLDOWN_S = 1.0
+LOCAL_CONNECT_MAX_COOLDOWN_S = 30.0
+
+# Injectable in tests so backoff and cooldown behavior are deterministic with zero real sleep.
+_circuit_clock: Callable[[], float] = time.monotonic
+_circuit_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+
+class _LocalCircuit:
+    __slots__ = ("failures", "cooldown_until", "probing")
+
+    def __init__(self) -> None:
+        self.failures: int = 0
+        self.cooldown_until: float = 0.0
+        self.probing: bool = False
+
+
+# Keyed by (base_url, kind, model):
+#   kind == "connect"   -> model == "" (engine unreachable / connection refused)
+#   kind == "model_404" -> model == <model id> (model not yet registered/loaded)
+_LOCAL_CIRCUITS: dict[tuple[str, str, str], _LocalCircuit] = {}
+
+
+def _backoff_seconds(failures: int, base: float, maximum: float) -> float:
+    exp = min(max(0, failures - 1), 20)
+    return min(maximum, base * (2.0 ** exp))
+
+
+def _circuit_bounds(kind: str) -> tuple[float, float]:
+    if kind == "connect":
+        return LOCAL_CONNECT_BASE_COOLDOWN_S, LOCAL_CONNECT_MAX_COOLDOWN_S
+    return LOCAL_404_BASE_COOLDOWN_S, LOCAL_404_MAX_COOLDOWN_S
+
+
+def reset_local_circuits(base_url: str | None = None) -> None:
+    """Clear local startup circuit-breaker state (all endpoints, or just `base_url`)."""
+    if base_url is None:
+        _LOCAL_CIRCUITS.clear()
+        return
+    for key in [k for k in _LOCAL_CIRCUITS if k[0] == base_url]:
+        _LOCAL_CIRCUITS.pop(key, None)
+
+
+def local_circuit_state(base_url: str, kind: str, model: str = "") -> tuple[int, float] | None:
+    """Return `(failures, remaining_seconds)` for an active circuit, else None."""
+    state = _LOCAL_CIRCUITS.get((base_url, kind, model))
+    if state is None:
+        return None
+    return state.failures, max(0.0, state.cooldown_until - _circuit_clock())
+
+
+def _record_local_circuit_failure(base_url: str, kind: str, model: str = "") -> tuple[int, float]:
+    key = (base_url, kind, model)
+    state = _LOCAL_CIRCUITS.get(key)
+    if state is None:
+        state = _LocalCircuit()
+        _LOCAL_CIRCUITS[key] = state
+    state.failures += 1
+    base, maximum = _circuit_bounds(kind)
+    cooldown = _backoff_seconds(state.failures, base, maximum)
+    state.cooldown_until = _circuit_clock() + cooldown
+    state.probing = False
+    return state.failures, cooldown
+
+
+def _clear_local_circuit(base_url: str, kind: str, model: str = "") -> None:
+    _LOCAL_CIRCUITS.pop((base_url, kind, model), None)
+
+
+def _clear_local_circuits_for_models(base_url: str, installed: list[str] | set[str]) -> None:
+    """Clear idle connect/404 circuits proven healthy by a successful /v1/models read."""
+    connect = _LOCAL_CIRCUITS.get((base_url, "connect", ""))
+    if connect is not None and not connect.probing:
+        _LOCAL_CIRCUITS.pop((base_url, "connect", ""), None)
+    present = set(installed)
+    for key in list(_LOCAL_CIRCUITS):
+        if key[0] == base_url and key[1] == "model_404" and key[2] in present:
+            if not _LOCAL_CIRCUITS[key].probing:
+                _LOCAL_CIRCUITS.pop(key, None)
+
+
 # About one prompt token per 300 base64 characters of 16 kHz, 16-bit mono WAV
 # (32 tokens a second of audio at the provider), with a floor for the part itself.
 _AUDIO_B64_CHARS_PER_TOKEN = 300
@@ -739,9 +833,154 @@ class OMLXClient:
         # Residency is unknown after a connection reset (engine restart path).
         with engine_epoch.operation():
             self._credential_transport.invalidate()
+        if getattr(self, "managed", False):
+            reset_local_circuits(self._circuit_base())
         key = self._ready_key() if not self.managed else None
         if key is not None:
             _REMOTE_READY.pop(key, None)
+
+    def _circuit_base(self) -> str:
+        return getattr(self, "base_url", "") or f"instance:{id(self)}"
+
+    async def _guard_local_chat_circuit(self, model: str) -> list[_LocalCircuit]:
+        """Enforce the managed local circuit breaker before POST /chat/completions.
+
+        - While cooldown is open (or another caller is probing), fast-fails with
+          `ModelUnavailableCooldownError` so zero chat requests hit the engine.
+        - Once cooldown expires (half-open), re-checks `GET /v1/models` first:
+          if the engine is still unreachable or the model is still absent,
+          advances exponential backoff and raises without sending a chat POST.
+        - Returns the circuit state object(s) held in `probing=True` so the
+          caller clears `probing` in a `finally` block (or clears the circuit
+          completely on a 2xx response).
+        """
+        if not getattr(self, "managed", False):
+            return []
+        base = self._circuit_base()
+        connect_state = _LOCAL_CIRCUITS.get((base, "connect", ""))
+        model_state = _LOCAL_CIRCUITS.get((base, "model_404", model))
+        if connect_state is None and model_state is None:
+            return []
+
+        now = _circuit_clock()
+        for kind, state in (("connect", connect_state), ("model_404", model_state)):
+            if state is None:
+                continue
+            if state.probing or now < state.cooldown_until:
+                remaining = max(0.0, state.cooldown_until - now)
+                label = _model_label(model)
+                msg = (
+                    "Harbor's local AI engine isn't reachable yet. Try again in a moment."
+                    if kind == "connect" else
+                    f"Harbor's model ({label}) isn't ready in the local AI engine yet. Try again in a moment."
+                )
+                raise ModelUnavailableCooldownError(
+                    msg, retry_after=remaining, failures=state.failures, model=model, cause=kind,
+                )
+
+        # Half-open: single-flight re-check against GET /v1/models before any chat POST.
+        held: list[_LocalCircuit] = []
+        if connect_state is not None:
+            connect_state.probing = True
+            held.append(connect_state)
+        if model_state is not None:
+            model_state.probing = True
+            held.append(model_state)
+
+        try:
+            installed = await self.models()
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            for s in held:
+                s.probing = False
+            failures, cooldown = _record_local_circuit_failure(base, "connect", "")
+            log.warning("local engine still unreachable on /v1/models probe; backing off %.1fs (attempt %d)",
+                        cooldown, failures)
+            raise ModelUnavailableCooldownError(
+                "Harbor's local AI engine isn't reachable yet. Try again in a moment.",
+                retry_after=cooldown, failures=failures, model=model, cause="connect",
+            ) from exc
+        except (httpx.HTTPError, ModelLoadError, TimeoutError, OSError) as exc:
+            for s in held:
+                s.probing = False
+            fail_kind = "connect" if connect_state is not None else "model_404"
+            fail_model = "" if fail_kind == "connect" else model
+            failures, cooldown = _record_local_circuit_failure(base, fail_kind, fail_model)
+            log.warning("local engine /v1/models probe failed (%s); backing off %.1fs (attempt %d)",
+                        type(exc).__name__, cooldown, failures)
+            raise ModelUnavailableCooldownError(
+                f"Harbor's model ({_model_label(model)}) isn't ready in the local AI engine yet. "
+                "Try again in a moment.",
+                retry_after=cooldown, failures=failures, model=model, cause=fail_kind,
+            ) from exc
+        except BaseException:
+            for s in held:
+                s.probing = False
+            raise
+
+        # /v1/models succeeded: the engine is reachable again.
+        if connect_state is not None:
+            _clear_local_circuit(base, "connect", "")
+            held = [s for s in held if s is not connect_state]
+
+        if model_state is not None and model not in installed:
+            model_state.probing = False
+            failures, cooldown = _record_local_circuit_failure(base, "model_404", model)
+            log.warning("local model %s still absent from /v1/models; backing off %.1fs (attempt %d)",
+                        model, cooldown, failures)
+            raise ModelUnavailableCooldownError(
+                f"Harbor's model ({_model_label(model)}) isn't ready in the local AI engine yet. "
+                "Try again in a moment.",
+                retry_after=cooldown, failures=failures, model=model, cause="model_404",
+            )
+        return held
+
+    def _record_local_chat_404(self, model: str) -> None:
+        if not getattr(self, "managed", False):
+            return
+        failures, cooldown = _record_local_circuit_failure(self._circuit_base(), "model_404", model)
+        log.warning("local engine returned 404 for model %s on /chat/completions; "
+                    "backing off %.1fs (attempt %d)", model, cooldown, failures)
+
+    def _record_local_connect_error(self) -> None:
+        if not getattr(self, "managed", False):
+            return
+        failures, cooldown = _record_local_circuit_failure(self._circuit_base(), "connect", "")
+        log.warning("local engine connection refused on /chat/completions; "
+                    "backing off %.1fs (attempt %d)", cooldown, failures)
+
+    def _clear_local_chat_circuits(self, model: str) -> None:
+        if not getattr(self, "managed", False):
+            return
+        base = self._circuit_base()
+        _clear_local_circuit(base, "connect", "")
+        _clear_local_circuit(base, "model_404", model)
+
+    async def wait_for_model(self, model: str, *, max_attempts: int = 6,
+                             timeout: float | None = None) -> bool:
+        """Poll `GET /v1/models` with bounded exponential backoff until `model` is
+        registered, instead of hammering `/v1/chat/completions` during startup.
+
+        Returns True once `model` appears in `/v1/models`, or False if `max_attempts`
+        or `timeout` is exhausted. Never raises on transient startup failures.
+        """
+        deadline = None if timeout is None else _circuit_clock() + max(0.0, float(timeout))
+        for attempt in range(1, max(1, int(max_attempts)) + 1):
+            try:
+                if model in await self.models():
+                    self._clear_local_chat_circuits(model)
+                    return True
+            except (httpx.HTTPError, ModelLoadError, TimeoutError, OSError):
+                pass
+            if attempt >= max_attempts:
+                return False
+            delay = _backoff_seconds(attempt, LOCAL_404_BASE_COOLDOWN_S, LOCAL_404_MAX_COOLDOWN_S)
+            if deadline is not None:
+                remaining = deadline - _circuit_clock()
+                if remaining <= 0:
+                    return False
+                delay = min(delay, remaining)
+            await _circuit_sleep(delay)
+        return False
 
     def _check_response(self, response):
         if self.managed and response.headers.get("x-harbor-guard-refusal") == "1":
@@ -1135,13 +1374,22 @@ class OMLXClient:
         data = await self._readiness_mapping("/health", 64 * 1024)
         if data.get("status") not in ("ok", "healthy"):
             raise ModelLoadError("Inference health unavailable")
+        if getattr(self, "managed", False):
+            connect = _LOCAL_CIRCUITS.get((self._circuit_base(), "connect", ""))
+            if connect is not None and not connect.probing:
+                _clear_local_circuit(self._circuit_base(), "connect", "")
         return {"status": "ok"}
 
     async def models(self) -> list[str]:
         if getattr(self, "_owned_engine", False):
-            return [row["id"] for row in (await self.status())["models"]]
+            ids = [row["id"] for row in (await self.status())["models"]]
+            _clear_local_circuits_for_models(self._circuit_base(), ids)
+            return ids
         data = await self._readiness_mapping(self.api_prefix + "/models", self.provider.inventory_bytes)
-        return [m["id"] for m in self._model_rows(data, "data", self.provider.inventory_rows)]
+        ids = [m["id"] for m in self._model_rows(data, "data", self.provider.inventory_rows)]
+        if getattr(self, "managed", False):
+            _clear_local_circuits_for_models(self._circuit_base(), ids)
+        return ids
 
     async def status(self) -> dict[str, Any]:
         if getattr(self, "_owned_engine", False):
@@ -1464,6 +1712,7 @@ class OMLXClient:
         # engine activity for every readiness proof (see engine_epoch).
         # Its wall time teaches the speed estimate only when nothing else used the
         # engine from start to end (no other generation, load or unload).
+        probing_circuits = await self._guard_local_chat_circuit(model) if self.managed else []
         alone = self.managed and _epoch_call(engine_epoch, "quiet", False)
         engine_epoch.begin()
         epoch_at_start = _epoch_call(engine_epoch, "current", None)
@@ -1472,12 +1721,19 @@ class OMLXClient:
         power_call = _power_call_started(self, payload)
         try:
             if self.managed:
-                if engine_headers and getattr(self.provider, "omlx_health", True):
-                    r = await self._client.post(self.api_prefix + "/chat/completions", json=payload,
-                                                headers=engine_headers)
-                else:
-                    r = await self._client.post(self.api_prefix + "/chat/completions", json=payload)
+                try:
+                    if engine_headers and getattr(self.provider, "omlx_health", True):
+                        r = await self._client.post(self.api_prefix + "/chat/completions", json=payload,
+                                                    headers=engine_headers)
+                    else:
+                        r = await self._client.post(self.api_prefix + "/chat/completions", json=payload)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    self._record_local_connect_error()
+                    raise
+                if r.status_code == 404:
+                    self._record_local_chat_404(model)
                 self._check_response(r)
+                self._clear_local_chat_circuits(model)
                 data = self._completion_data(r)
             else:
                 output_limit, wire_limit = self._remote_limits(max_tokens)
@@ -1524,6 +1780,8 @@ class OMLXClient:
                 _observe_local_call(messages, data, time.monotonic() - started)
             return data
         finally:
+            for circuit in probing_circuits:
+                circuit.probing = False
             _power_call_ended(power_call)
             idle.end(self.activity_key(model))
             engine_epoch.end()
@@ -1655,106 +1913,119 @@ class OMLXClient:
         output_size = 0
         metadata_size = 0
         output_limit, wire_limit = self._remote_limits(max_tokens)
+        probing_circuits = await self._guard_local_chat_circuit(model) if self.managed else []
         engine_epoch.begin()
         idle.begin(self.activity_key(model))
         power_call = _power_call_started(self, payload)
         try:
             headers = None if self.managed else {"Accept-Encoding": "identity"}
-            async with self._client.stream("POST", self.api_prefix + "/chat/completions",
-                    json=payload, headers=headers) as r:
-                await self._check_stream_response(r)
-                lines = (r.aiter_lines() if self.managed
-                         else self._remote_lines(r, wire_limit))
-                async for line in lines:
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[len("data:"):].strip()
-                    if data == "[DONE]":
-                        done = True
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        raise IncompleteStreamError("Invalid inference stream data") from None
-                    if (self.managed and isinstance(chunk, dict) and "error" in chunk
-                            and _stream_error_code(chunk).startswith("prefill_memory_")):
-                        # The local engine's memory guard, reported inside a 200 stream. Only
-                        # its code is read; its message is never kept. Nothing from this
-                        # stream is executed, as for every other error below.
-                        raise ModelMemoryLimitError(REQUEST_MEMORY_MESSAGE)
-                    if not isinstance(chunk, dict) or "error" in chunk:
-                        raise IncompleteStreamError("Inference stream returned an error")
-                    choices = chunk.get("choices")
-                    if choices == [] and "usage" in chunk:
-                        continue
-                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                        raise IncompleteStreamError("Invalid inference stream choices")
-                    choice = choices[0]
-                    # Carried to the final event so the same unclosed-<think>
-                    # correction the non-streaming path applies can run here.
-                    if choice.get("finish_reason"):
-                        finish_reason = choice["finish_reason"]
-                    delta = choice.get("delta", {})
-                    if not self.managed and "reasoning_details" in delta:
-                        metadata_size = self._bounded_remote_json(
-                            metadata_size, delta["reasoning_details"], output_limit)
-                        piece = delta["reasoning_details"]
-                        if type(piece) is list and all(type(item) is dict for item in piece):
-                            replay_details.extend(piece)
-                        elif piece is not None:
-                            replay_valid = False
-                    has_reasoning_details |= bool(delta.get("reasoning_details"))
-                    if (t := delta.get("reasoning_content") or (
-                            delta.get("reasoning") if self.provider.name != "omlx" else None)):
-                        if not self.managed:
-                            output_size = self._bounded_remote_value(
-                                output_size, t, output_limit)
-                        # Once a remote provider sends structured reasoning, its reasoning
-                        # text is neither shown nor kept: it may end in tool calls, and
-                        # then only the details are held, for replay (see the end of
-                        # this stream).
-                        if not (has_reasoning_details and not self.managed) and not quiet_reasoning:
-                            reasoning_parts.append(t)
-                            yield {"kind": "reasoning", "text": t}
-                    if (t := delta.get("content")):
-                        if not self.managed:
-                            output_size = self._bounded_remote_value(
-                                output_size, t, output_limit)
-                            for kind, piece in thought_splitter.feed(t):
-                                (reasoning_parts if kind == "reasoning" else content_parts).append(piece)
-                                yield {"kind": kind, "text": piece}
-                        else:
-                            content_parts.append(t)
-                            yield {"kind": "content", "text": t}
-                    for tc in (delta.get("tool_calls") or []):
-                        index = tc.get("index")
-                        if index is None:
-                            # Gemini sends each call whole, without an index: a
-                            # new named call is a new slot, never appended.
-                            index = max(calls) if calls else 0
-                            if ((tc.get("function") or {}).get("name") and calls
-                                    and calls[index]["name"]):
-                                index += 1
-                        slot = calls.setdefault(index, {"id": "", "name": "", "arguments": "",
-                                                        "extra": None})
-                        if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        if not self.managed and self.wire == "gemini" and "extra_content" in tc:
-                            # The call's thought signature arrives whole, on one chunk.
-                            from service.inference.remote_policy import _valid_tool_extra
+            try:
+                stream_cm = self._client.stream("POST", self.api_prefix + "/chat/completions",
+                                                json=payload, headers=headers)
+                async with stream_cm as r:
+                    if self.managed and r.status_code == 404:
+                        self._record_local_chat_404(model)
+                    await self._check_stream_response(r)
+                    if self.managed:
+                        self._clear_local_chat_circuits(model)
+                    lines = (r.aiter_lines() if self.managed
+                             else self._remote_lines(r, wire_limit))
+                    async for line in lines:
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[len("data:"):].strip()
+                        if data == "[DONE]":
+                            done = True
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            raise IncompleteStreamError("Invalid inference stream data") from None
+                        if (self.managed and isinstance(chunk, dict) and "error" in chunk
+                                and _stream_error_code(chunk).startswith("prefill_memory_")):
+                            # The local engine's memory guard, reported inside a 200 stream. Only
+                            # its code is read; its message is never kept. Nothing from this
+                            # stream is executed, as for every other error below.
+                            raise ModelMemoryLimitError(REQUEST_MEMORY_MESSAGE)
+                        if not isinstance(chunk, dict) or "error" in chunk:
+                            raise IncompleteStreamError("Inference stream returned an error")
+                        choices = chunk.get("choices")
+                        if choices == [] and "usage" in chunk:
+                            continue
+                        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                            raise IncompleteStreamError("Invalid inference stream choices")
+                        choice = choices[0]
+                        # Carried to the final event so the same unclosed-<think>
+                        # correction the non-streaming path applies can run here.
+                        if choice.get("finish_reason"):
+                            finish_reason = choice["finish_reason"]
+                        delta = choice.get("delta", {})
+                        if not self.managed and "reasoning_details" in delta:
                             metadata_size = self._bounded_remote_json(
-                                metadata_size, tc["extra_content"], output_limit)
-                            if _valid_tool_extra(tc["extra_content"]):
-                                slot["extra"] = tc["extra_content"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["name"] = fn["name"]
-                        if fn.get("arguments"):
+                                metadata_size, delta["reasoning_details"], output_limit)
+                            piece = delta["reasoning_details"]
+                            if type(piece) is list and all(type(item) is dict for item in piece):
+                                replay_details.extend(piece)
+                            elif piece is not None:
+                                replay_valid = False
+                        has_reasoning_details |= bool(delta.get("reasoning_details"))
+                        if (t := delta.get("reasoning_content") or (
+                                delta.get("reasoning") if self.provider.name != "omlx" else None)):
                             if not self.managed:
                                 output_size = self._bounded_remote_value(
-                                    output_size, fn["arguments"], output_limit)
-                            slot["arguments"] += fn["arguments"]
+                                    output_size, t, output_limit)
+                            # Once a remote provider sends structured reasoning, its reasoning
+                            # text is neither shown nor kept: it may end in tool calls, and
+                            # then only the details are held, for replay (see the end of
+                            # this stream).
+                            if not (has_reasoning_details and not self.managed) and not quiet_reasoning:
+                                reasoning_parts.append(t)
+                                yield {"kind": "reasoning", "text": t}
+                        if (t := delta.get("content")):
+                            if not self.managed:
+                                output_size = self._bounded_remote_value(
+                                    output_size, t, output_limit)
+                                for kind, piece in thought_splitter.feed(t):
+                                    (reasoning_parts if kind == "reasoning" else content_parts).append(piece)
+                                    yield {"kind": kind, "text": piece}
+                            else:
+                                content_parts.append(t)
+                                yield {"kind": "content", "text": t}
+                        for tc in (delta.get("tool_calls") or []):
+                            index = tc.get("index")
+                            if index is None:
+                                # Gemini sends each call whole, without an index: a
+                                # new named call is a new slot, never appended.
+                                index = max(calls) if calls else 0
+                                if ((tc.get("function") or {}).get("name") and calls
+                                        and calls[index]["name"]):
+                                    index += 1
+                            slot = calls.setdefault(index, {"id": "", "name": "", "arguments": "",
+                                                            "extra": None})
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            if not self.managed and self.wire == "gemini" and "extra_content" in tc:
+                                # The call's thought signature arrives whole, on one chunk.
+                                from service.inference.remote_policy import _valid_tool_extra
+                                metadata_size = self._bounded_remote_json(
+                                    metadata_size, tc["extra_content"], output_limit)
+                                if _valid_tool_extra(tc["extra_content"]):
+                                    slot["extra"] = tc["extra_content"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                if not self.managed:
+                                    output_size = self._bounded_remote_value(
+                                        output_size, fn["arguments"], output_limit)
+                                slot["arguments"] += fn["arguments"]
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if self.managed:
+                    self._record_local_connect_error()
+                raise
         finally:
+            for circuit in probing_circuits:
+                circuit.probing = False
             _power_call_ended(power_call)
             idle.end(self.activity_key(model))
             engine_epoch.end()

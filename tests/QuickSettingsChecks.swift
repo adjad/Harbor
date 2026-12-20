@@ -164,34 +164,32 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsSection.privacy.contents.contains("Google accounts"), "the Privacy section says it holds Google")
     check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
     let pageSuite = "harbor.notch-models-page-check"
-    if let pageDefaults = UserDefaults(suiteName: pageSuite) {
-        pageDefaults.removePersistentDomain(forName: pageSuite)
-        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "Models opens on its overview until a page is chosen")
-        NotchModelsPage.setup.save(in: pageDefaults)
-        check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
-        pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
-        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
-        pageDefaults.set("advanced", forKey: NotchModelsPage.defaultsKey)
-        check(NotchModelsPage.saved(in: pageDefaults) == .advanced, "the Advanced page the Settings window saved comes back")
-        pageDefaults.removePersistentDomain(forName: pageSuite)
-    }
+    let pageDefaults = EphemeralDefaults()
+    defer { pageDefaults.removePersistentDomain(forName: pageSuite) }
+    check(NotchModelsPage.saved(in: pageDefaults) == .overview, "Models opens on its overview until a page is chosen")
+    NotchModelsPage.setup.save(in: pageDefaults)
+    check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
+    pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
+    check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
+    pageDefaults.set("advanced", forKey: NotchModelsPage.defaultsKey)
+    check(NotchModelsPage.saved(in: pageDefaults) == .advanced, "the Advanced page the Settings window saved comes back")
+    pageDefaults.removePersistentDomain(forName: pageSuite)
     check(NotchModelsPage.overview.rawValue == "assignments", "the overview keeps the value the Settings window wrote")
     check(NotchModelsPage.allCases == [.overview, .local, .cloud, .setup, .advanced], "the five Models pages, in order")
     check(QuickSettingsSection.models.contents.contains("GPU power limits"), "the Models section says it holds Advanced")
     let sectionSuite = "harbor.quick-settings-section-check"
-    if let sectionDefaults = UserDefaults(suiteName: sectionSuite) {
-        sectionDefaults.removePersistentDomain(forName: sectionSuite)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
-        QuickSettingsSection.privacy.save(in: sectionDefaults)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
-        for (old, now) in [("voice", QuickSettingsSection.general), ("power", .models), ("google", .privacy)] {
-            sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
-            check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
-        }
-        sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
-        sectionDefaults.removePersistentDomain(forName: sectionSuite)
+    let sectionDefaults = EphemeralDefaults()
+    defer { sectionDefaults.removePersistentDomain(forName: sectionSuite) }
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
+    QuickSettingsSection.privacy.save(in: sectionDefaults)
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
+    for (old, now) in [("voice", QuickSettingsSection.general), ("power", .models), ("google", .privacy)] {
+        sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
+        check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
     }
+    sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
+    sectionDefaults.removePersistentDomain(forName: sectionSuite)
     check(QuickSettingsText.brief(pending: false, confirmed: false).contains("not confirmed"), "unconfirmed brief times")
     check(QuickSettingsText.brief(pending: true, confirmed: true).hasPrefix("Saving"), "brief times saving")
 

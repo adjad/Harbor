@@ -120,6 +120,18 @@ def _no_linux_features():
     capabilities.use_features({})
 
 
+@pytest.fixture(autouse=True)
+def _reset_local_inference_circuits():
+    """Keep OMLXClient's startup 404/connect circuit breaker isolated per test."""
+    mod = sys.modules.get("service.inference.omlx_client")
+    if mod is not None and hasattr(mod, "reset_local_circuits"):
+        mod.reset_local_circuits()
+    yield
+    mod = sys.modules.get("service.inference.omlx_client")
+    if mod is not None and hasattr(mod, "reset_local_circuits"):
+        mod.reset_local_circuits()
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Fail closed if Harbor storage escaped the disposable test directory."""
     from service.paths import MOE_DIR
