@@ -232,20 +232,19 @@ def bootstrap(runner: Runner, offline=False) -> Path:
             or not build_marker.is_file()
             or build_marker.read_text().strip() != CONFIG["python_build"]):
         print("→ python-bootstrap", flush=True)
-        if not runner.dry_run:
-            runtime.parent.mkdir(parents=True, exist_ok=True)
-            staged = Path(tempfile.mkdtemp(prefix=runtime.name + ".", dir=runtime.parent))
-            try:
-                unpack_runtime(CONFIG, STATE, staged / "runtime")
-                (staged / "runtime" / "BUILD").write_text(CONFIG["python_build"] + "\n")
-                if runtime.exists():
-                    shutil.rmtree(runtime)
-                (staged / "runtime").rename(runtime)
-            except (RuntimeError, OSError) as exc:
-                raise BuildError(f"python-bootstrap failed: {exc}") from None
-            finally:
-                shutil.rmtree(staged, ignore_errors=True)
-    if not runner.dry_run and (not build_marker.is_file() or build_marker.read_text().strip() != CONFIG["python_build"]):
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        staged = Path(tempfile.mkdtemp(prefix=runtime.name + ".", dir=runtime.parent))
+        try:
+            unpack_runtime(CONFIG, STATE, staged / "runtime")
+            (staged / "runtime" / "BUILD").write_text(CONFIG["python_build"] + "\n")
+            if runtime.exists():
+                shutil.rmtree(runtime)
+            (staged / "runtime").rename(runtime)
+        except (RuntimeError, OSError) as exc:
+            raise BuildError(f"python-bootstrap failed: {exc}") from None
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+    if not build_marker.is_file() or build_marker.read_text().strip() != CONFIG["python_build"]:
         raise BuildError("Unexpected python-build-standalone build; refuse to package an unpinned runtime.")
     python = runtime / "bin" / "python3"
     runner.run("python-version", [python, "-I", "-B", "-c", f"import platform; assert platform.python_version() == {CONFIG['python']!r}"])
