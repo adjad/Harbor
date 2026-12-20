@@ -304,6 +304,13 @@ def test_switch_and_secrets() -> None:
                     "omlx_version", "admin_url", "external_omlx_installed", "restart_required", "external_engine_running",
                     "external_engine_loaded", "external_engine_model_bytes", "encoders"}
         check("response exactly matches frozen fields", set(body(result)) == expected)
+        check("a headless built-in engine offers no dashboard link",
+              body(result)["mode"] == "bundled" and body(result)["admin_url"] is None)
+        (engine / "omlx_web").mkdir()
+        with_dashboard = probe(root, engine, operations=[{"method": "GET", "path": "/engine"}])
+        check("a built-in engine that ships the dashboard links to it",
+              body(with_dashboard)["admin_url"] == "http://127.0.0.1:8791/admin", str(body(with_dashboard)))
+        (engine / "omlx_web").rmdir()
         # Display only: the Ask model's encoder residency, null without a running bundled engine.
         check("encoders is null or an object", body(result)["encoders"] is None
               or isinstance(body(result)["encoders"], dict))

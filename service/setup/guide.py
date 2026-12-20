@@ -242,7 +242,7 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
                              else "Optional. Without it, Smart Search falls back to keyword matching."})
 
     ready = all(c["state"] == "ok" for c in checks if c["id"] in ("engine", "model"))
-    from service.engine.mode import bundled_compatibility
+    from service.engine.mode import bundled_compatibility, engine_dashboard
     return {
         "ready": ready,
         # Harbor answers through a remote provider (HARBOR_REMOTE_ONLY, or Cloud
@@ -254,8 +254,10 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
         "omlx": {"installed": built_in or omlx.installed, "running": omlx.running, "bundled": built_in,
                  "model_dir": omlx.model_dir,
                  "min_macos": OMLX_MIN_MACOS, "url": OMLX.url,
-                 # oMLX's own admin page has a Model Downloader for Hugging Face repos.
-                 "admin_url": f"http://127.0.0.1:{engine.port}/admin" if built_in else omlx.admin_url},
+                 # oMLX's own admin page has a Model Downloader for Hugging Face repos. The packaged
+                 # built-in engine is headless (no dashboard): "" tells the app there is no page to open.
+                 "admin_url": ((f"http://127.0.0.1:{engine.port}/admin" if engine_dashboard() else "")
+                               if built_in else omlx.admin_url)},
         "models": {"source": models_source, "installed": entries,
                    "recommended": rec["first_choice"],
                    "recommended_label": _label(rec["first_choice"]), "use": rec["use"], "warning": rec["warning"],

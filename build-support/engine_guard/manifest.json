@@ -1,7 +1,7 @@
 {
   "version": 2,
   "id": "harbor-engine-overlay-v2",
-  "upstream_tree_sha256": "80176972faf9bc622ba01da61faf8ead47ef1893b13acdee1f2d59d579b9f66b",
+  "upstream_tree_sha256": "2a838c5100b864f763aabd3196cdccfe073f2a55baa9cf4260530bdd2360ac99",
   "patches": [
     {
       "path": "omlx/__init__.py",

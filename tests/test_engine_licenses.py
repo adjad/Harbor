@@ -247,8 +247,14 @@ def test_components_listed() -> None:
         docs = root / "Contents/Resources/Documentation"
         notice = (docs / lic.NOTICE_NAME).read_text()
         check("components are listed and copied",
-              "CPython 3.11" in notice and "Other bundled components" in notice and "JavaScript" in notice
+              "CPython 3.11" in notice and "Other bundled components" in notice and "JavaScript" not in notice
               and (docs / "licenses/CPython-LICENSE.txt").read_text() == "PSF text")
+        (engine / "omlx_web").mkdir()
+        lic.write_notices(root, doc)
+        check("the dashboard's vendored JavaScript is listed only when the dashboard ships",
+              "JavaScript" in (docs / lic.NOTICE_NAME).read_text())
+        (engine / "omlx_web").rmdir()
+        lic.write_notices(root, doc)
         check("oMLX's NOTICE is passed on", "FITQ" in (docs / "licenses/oMLX-NOTICE.txt").read_text()
               and "oMLX-NOTICE.txt" in notice)
         (docs / "licenses/oMLX-NOTICE.txt").unlink()
