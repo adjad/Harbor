@@ -736,6 +736,8 @@ UNGATED_CHANGES = {
     # service/personal_style_api.py
     "PUT /personal_style", "POST /personal_style/forget", "POST /personal_style/stop",
     "POST /personal_style/train",
+    # service/phone_gateway/pairing_api.py (AppKeyGuard-only; phone-gateway key strictly rejected with 403)
+    "POST /phone/pair/start", "DELETE /phone/devices/{device_id}",
     # service/platforms/api.py
     "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
     "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
