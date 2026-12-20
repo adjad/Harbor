@@ -715,13 +715,7 @@ struct ChatMessageRow: View {
     }
 
     private var liveStatusText: String? {
-        guard message.isLive, !showsThinking else { return nil }
-        if !message.status.isEmpty { return message.status }
-        if message.phase == .working, message.text.isEmpty, message.approval == nil, message.draft == nil,
-           !message.tools.isEmpty, message.tools.allSatisfy({ $0.finished || $0.decision == "deny" }) {
-            return "Drafting your answer…"
-        }
-        return nil
+        showsThinking ? nil : message.liveStatusText
     }
 
     private var assistant: some View {

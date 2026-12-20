@@ -1348,106 +1348,194 @@ PROMPT_READ_BEAT_CAP_S = 900.0
 
 
 # Inline thinking and text-tool-call tags that must NEVER stream as visible
-# `delta` chunks, even when a model emits them on the content channel or splits
-# a tag across token boundaries.
-_THINK_TAG_PAIRS: tuple[tuple[str, str], ...] = (
-    ("<think>", "</think>"),
-    ("<thought>", "</thought>"),
+# `delta` chunks, even when a model emits them on the content channel, includes
+# whitespace/attributes inside the tag, or splits a tag across token boundaries.
+_FLEX_THINK_TAG_NAMES: tuple[str, ...] = ("think", "thinking", "thought", "reasoning")
+_FLEX_MARKUP_TAG_NAMES: tuple[str, ...] = ("tool_call",)
+_LITERAL_THINK_PAIRS: tuple[tuple[str, str], ...] = (
     ("<|thought|>", "<|/thought|>"),
+    ("<|channel|>thought", "<|channel|>final"),
+    ("<|channel|>analysis", "<|channel|>final"),
+    ("<|channel>thought", "<channel|>"),
 )
-_MARKUP_TAG_PAIRS: tuple[tuple[str, str], ...] = (
+_LITERAL_MARKUP_PAIRS: tuple[tuple[str, str], ...] = (
     ("<|tool_call>", "<tool_call|>"),
     ("<|tool_call_start|>", "<|tool_call_end|>"),
 )
-_STRAY_THINK_CLOSES: tuple[str, ...] = tuple(close for _, close in _THINK_TAG_PAIRS)
-_ALL_STREAM_OPEN_TAGS: tuple[str, ...] = (
-    *(open_t for open_t, _ in _THINK_TAG_PAIRS),
-    *(open_t for open_t, _ in _MARKUP_TAG_PAIRS),
-    *_STRAY_THINK_CLOSES,
+_FLEX_OPEN_ATTR_MAX = 60
+_FLEX_CLOSE_WS_MAX = 16
+_MAX_PARTIAL_TAG_WINDOW = _FLEX_OPEN_ATTR_MAX + 24
+
+_FLEX_OPEN_RE: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"<{name}(?:[ \t][^<>\n]{{0,{_FLEX_OPEN_ATTR_MAX}}})?>", re.I)
+    for name in (*_FLEX_THINK_TAG_NAMES, *_FLEX_MARKUP_TAG_NAMES)
+}
+_FLEX_CLOSE_RE: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"</{name}[ \t]{{0,{_FLEX_CLOSE_WS_MAX}}}>", re.I)
+    for name in (*_FLEX_THINK_TAG_NAMES, *_FLEX_MARKUP_TAG_NAMES)
+}
+_LITERAL_RE: dict[str, re.Pattern[str]] = {
+    lit: re.compile(re.escape(lit), re.I)
+    for lit in {
+        *(o for o, _ in _LITERAL_THINK_PAIRS),
+        *(c for _, c in _LITERAL_THINK_PAIRS),
+        *(o for o, _ in _LITERAL_MARKUP_PAIRS),
+        *(c for _, c in _LITERAL_MARKUP_PAIRS),
+    }
+}
+_LITERAL_STRAY_CLOSES: tuple[str, ...] = tuple(
+    dict.fromkeys(c for _, c in _LITERAL_THINK_PAIRS)
 )
-_MAX_STREAM_TAG_LEN = max(len(t) for t in _ALL_STREAM_OPEN_TAGS)
+
+
+def _is_flex_open_prefix(tail: str, name: str) -> bool:
+    head = f"<{name}"
+    if len(tail) <= len(head):
+        return head.startswith(tail)
+    if not tail.startswith(head):
+        return False
+    rest = tail[len(head):]
+    if rest[0] not in " \t":
+        return False
+    if len(rest) > _FLEX_OPEN_ATTR_MAX + 1:
+        return False
+    return "<" not in rest and ">" not in rest and "\n" not in rest
+
+
+def _is_flex_close_prefix(tail: str, name: str) -> bool:
+    head = f"</{name}"
+    if len(tail) <= len(head):
+        return head.startswith(tail)
+    if not tail.startswith(head):
+        return False
+    rest = tail[len(head):]
+    return len(rest) <= _FLEX_CLOSE_WS_MAX and all(ch in " \t" for ch in rest)
 
 
 class _ThinkMarkupSplitter:
-    """Streaming filter that routes inline <think>/<thought> blocks to reasoning
-    and suppresses inline tool-call markup from visible deltas, across arbitrary
-    chunk boundaries. Case-insensitive on tag names; preserves original casing."""
+    """Streaming filter that routes inline thinking tags (<think>, <thinking>,
+    <thought>, <reasoning>, <|thought|>, <|channel|>thought/analysis,
+    <|channel>thought — including spaced/attributed tag variants) to reasoning
+    and suppresses inline tool-call markup (<tool_call>, <|tool_call>,
+    <|tool_call_start|>) from visible deltas across arbitrary chunk boundaries.
+    Case-insensitive on tag names; preserves original casing."""
 
-    __slots__ = ("_buf", "_mode", "_close_tag", "_include_markup")
+    __slots__ = ("_buf", "_mode", "_close_kind", "_close_key", "_include_markup")
 
     def __init__(self, *, include_markup: bool = True) -> None:
         self._buf = ""
         self._mode = "content"      # "content" | "reasoning" | "markup"
-        self._close_tag = ""
+        self._close_kind = ""       # "flex" | "literal" | ""
+        self._close_key = ""        # tag name (flex) or literal close string
         self._include_markup = include_markup
 
-    def _partial_keep(self, low: str, tags: tuple[str, ...]) -> int:
-        if "<" not in low[-_MAX_STREAM_TAG_LEN:]:
+    def _partial_keep_content(self, low: str) -> int:
+        start = max(0, len(low) - _MAX_PARTIAL_TAG_WINDOW)
+        if "<" not in low[start:]:
             return 0
-        max_len = min(len(low), _MAX_STREAM_TAG_LEN - 1)
-        for n in range(max_len, 0, -1):
-            tail = low[-n:]
-            if any(tag.startswith(tail) for tag in tags):
-                return n
+        flex_opens = ((*_FLEX_THINK_TAG_NAMES, *_FLEX_MARKUP_TAG_NAMES)
+                      if self._include_markup else _FLEX_THINK_TAG_NAMES)
+        lits = (
+            *(o for o, _ in _LITERAL_THINK_PAIRS),
+            *(o for o, _ in _LITERAL_MARKUP_PAIRS),
+            *_LITERAL_STRAY_CLOSES,
+        ) if self._include_markup else (
+            *(o for o, _ in _LITERAL_THINK_PAIRS),
+            *_LITERAL_STRAY_CLOSES,
+        )
+        pos = low.find("<", start)
+        while pos >= 0:
+            tail = low[pos:]
+            if (any(_is_flex_open_prefix(tail, n) for n in flex_opens)
+                    or any(_is_flex_close_prefix(tail, n) for n in _FLEX_THINK_TAG_NAMES)
+                    or any(lit.startswith(tail) for lit in lits)):
+                return len(tail)
+            pos = low.find("<", pos + 1)
         return 0
+
+    def _partial_keep_close(self, low: str) -> int:
+        start = max(0, len(low) - _MAX_PARTIAL_TAG_WINDOW)
+        if "<" not in low[start:]:
+            return 0
+        pos = low.find("<", start)
+        while pos >= 0:
+            tail = low[pos:]
+            if self._close_kind == "flex":
+                if _is_flex_close_prefix(tail, self._close_key):
+                    return len(tail)
+            elif self._close_kind == "literal":
+                if self._close_key.startswith(tail):
+                    return len(tail)
+            pos = low.find("<", pos + 1)
+        return 0
+
+    def _next_content_match(self, text: str) -> tuple[int, int, str, str, str] | None:
+        """Earliest tag match in content mode: (start, end, kind, close_kind, close_key)."""
+        best: tuple[int, int, str, str, str] | None = None
+
+        def consider(m: re.Match[str] | None, kind: str, close_kind: str, close_key: str) -> None:
+            nonlocal best
+            if m is None:
+                return
+            if best is None or m.start() < best[0] or (m.start() == best[0] and m.end() > best[1]):
+                best = (m.start(), m.end(), kind, close_kind, close_key)
+
+        for name in _FLEX_THINK_TAG_NAMES:
+            consider(_FLEX_OPEN_RE[name].search(text), "think", "flex", name)
+            consider(_FLEX_CLOSE_RE[name].search(text), "stray_close", "", "")
+        for open_t, close_t in _LITERAL_THINK_PAIRS:
+            consider(_LITERAL_RE[open_t].search(text), "think", "literal", close_t)
+        for stray in _LITERAL_STRAY_CLOSES:
+            consider(_LITERAL_RE[stray].search(text), "stray_close", "", "")
+        if self._include_markup:
+            for name in _FLEX_MARKUP_TAG_NAMES:
+                consider(_FLEX_OPEN_RE[name].search(text), "markup", "flex", name)
+            for open_t, close_t in _LITERAL_MARKUP_PAIRS:
+                consider(_LITERAL_RE[open_t].search(text), "markup", "literal", close_t)
+        return best
 
     def feed(self, text: str) -> list[tuple[str, str]]:
         if not text:
             return []
         self._buf += text
         out: list[tuple[str, str]] = []
-        pairs = (_THINK_TAG_PAIRS + _MARKUP_TAG_PAIRS) if self._include_markup else _THINK_TAG_PAIRS
-        open_tags = _ALL_STREAM_OPEN_TAGS if self._include_markup else (
-            *(o for o, _ in _THINK_TAG_PAIRS), *_STRAY_THINK_CLOSES)
         while self._buf:
-            low = self._buf.lower()
             if self._mode != "content":
-                at = low.find(self._close_tag)
-                if at >= 0:
-                    if at and self._mode == "reasoning":
-                        out.append(("reasoning", self._buf[:at]))
-                    self._buf = self._buf[at + len(self._close_tag):]
+                pat = (_FLEX_CLOSE_RE[self._close_key]
+                       if self._close_kind == "flex" else _LITERAL_RE[self._close_key])
+                m = pat.search(self._buf)
+                if m is not None:
+                    if m.start() and self._mode == "reasoning":
+                        out.append(("reasoning", self._buf[:m.start()]))
+                    self._buf = self._buf[m.end():]
                     self._mode = "content"
-                    self._close_tag = ""
+                    self._close_kind = ""
+                    self._close_key = ""
                     continue
-                keep = self._partial_keep(low, (self._close_tag,))
+                keep = self._partial_keep_close(self._buf.lower())
                 ready = self._buf[:len(self._buf) - keep]
                 if ready and self._mode == "reasoning":
                     out.append(("reasoning", ready))
                 self._buf = self._buf[len(ready):]
                 break
-            best_at = -1
-            best_tag = ""
-            best_kind = ""
-            best_close = ""
-            for open_t, close_t in pairs:
-                at = low.find(open_t)
-                if at >= 0 and (best_at < 0 or at < best_at):
-                    best_at = at
-                    best_tag = open_t
-                    best_kind = "think" if (open_t, close_t) in _THINK_TAG_PAIRS else "markup"
-                    best_close = close_t
-            for stray in _STRAY_THINK_CLOSES:
-                at = low.find(stray)
-                if at >= 0 and (best_at < 0 or at < best_at):
-                    best_at = at
-                    best_tag = stray
-                    best_kind = "stray_close"
-                    best_close = ""
-            if best_at >= 0:
-                if best_at:
-                    out.append(("content", self._buf[:best_at]))
-                self._buf = self._buf[best_at + len(best_tag):]
-                if best_kind == "think":
+            hit = self._next_content_match(self._buf)
+            if hit is not None:
+                start, end, kind, close_kind, close_key = hit
+                if start:
+                    out.append(("content", self._buf[:start]))
+                self._buf = self._buf[end:]
+                if kind == "think":
                     self._mode = "reasoning"
-                    self._close_tag = best_close
-                elif best_kind == "markup":
+                    self._close_kind = close_kind
+                    self._close_key = close_key
+                elif kind == "markup":
                     self._mode = "markup"
-                    self._close_tag = best_close
+                    self._close_kind = close_kind
+                    self._close_key = close_key
                 else:
                     out.append(("reset_reasoning", ""))
                 continue
-            keep = self._partial_keep(low, open_tags)
+            keep = self._partial_keep_content(self._buf.lower())
             ready = self._buf[:len(self._buf) - keep]
             if ready:
                 out.append(("content", ready))
@@ -1467,7 +1555,7 @@ class _ThinkMarkupSplitter:
 
 
 def _strip_inline_think_tags(text: str) -> str:
-    """Remove inline <think>/<thought> blocks from a final message's content
+    """Remove inline thinking blocks from a final message's content
     while preserving any text-tool-call markup for downstream guards."""
     splitter = _ThinkMarkupSplitter(include_markup=False)
     parts: list[str] = []
@@ -1479,113 +1567,69 @@ def _strip_inline_think_tags(text: str) -> str:
     return "".join(parts)
 
 
-# Sentence openers that can introduce a delivery/effect/switch claim, a closing
-# pending-work promise, a stall, an announced tool call, or a policy-block echo.
-# Normal prose ("You have...", "Tomorrow...", "- 9:00 AM...", "Your calendar...")
-# skips the hold on token 1-2 and streams live word-by-word with zero delay.
-_SUSPICIOUS_FIRST_WORDS = frozenset({
-    "i", "i've", "i'm", "i'll", "im", "ive", "ill",
-    "done", "okay", "ok", "sure", "great", "perfect", "alright",
-    "absolutely", "yes", "yep",
-    "message", "email", "e-mail", "text", "report", "summary",
-    "draft", "reminder", "blocked",
-    "checking", "looking", "searching", "scanning", "reading",
-    "let's", "lets", "switched", "enabled", "disabled", "turned",
-    "set", "sent", "scheduled", "created", "added", "deleted",
-    "removed", "cancelled", "canceled", "updated", "moved",
-})
-_TWO_WORD_LEADS: dict[str, frozenset[str]] = {
-    "the": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft",
-                      "reminder", "user", "setting", "switch", "permission", "access", "mode"}),
-    "your": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft",
-                       "reminder", "setting", "switch", "permission", "access", "mode"}),
-    "a": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft", "reminder"}),
-    "an": frozenset({"email", "e-mail"}),
-    "my": frozenset({"message", "email", "e-mail", "text", "report", "summary", "draft", "reminder"}),
-    "let": frozenset({"me"}),
-    "all": frozenset({"set"}),
-    "got": frozenset({"it"}),
-    "of": frozenset({"course"}),
-    "one": frozenset({"moment", "sec", "second"}),
-    "just": frozenset({"a", "one"}),
-    "give": frozenset({"me"}),
-    "hang": frozenset({"on", "tight"}),
-    "bear": frozenset({"with"}),
-    "stand": frozenset({"by"}),
-    "to": frozenset({"find", "check", "answer", "get", "see", "calculate"}),
-    "full": frozenset({"access"}),
-    "read": frozenset({"only"}),
-    "view": frozenset({"only"}),
-}
-_ALL_LEAD_WORDS = _SUSPICIOUS_FIRST_WORDS | frozenset(_TWO_WORD_LEADS)
-_WORD_LEAD_RE = re.compile(r"([a-z][a-z'-]*)(.*)", re.S)
+# Unmistakable untagged chain-of-thought openers (e.g. "We need to answer the
+# user's question.", "The user asked about Dana.", "Based on the tool result")
+# that must never stream as visible `delta`s even if thinking was turned off.
+_UNTAGGED_MONOLOGUE_RE = re.compile(
+    r"^\s*(?:"
+    r"the\s+user(?:'s|\s+(?:wants?|asks?|asked|is|needs?|requested|mentioned|said|wrote))\b"
+    r"|user\s+(?:wants?|asks?|asked|is|needs?)\b"
+    r"|we\s+(?:need|should|have|must)\s+to\s+(?:answer|check|call|review|look|tell|respond|reply|help|find|mention|give|summarize|explain)\b"
+    r"|we\s+should\s+(?:answer|check|call|review|look|tell|respond|reply|help|find|mention|give|summarize|explain)\b"
+    r"|they\s+(?:want|asked|are\s+asking|need)\s+(?:to|me|us|about|for)\b"
+    r"|based\s+on\s+the\s+(?:tool|function)\s+(?:result|results|output|call|response)s?\b"
+    r"|let\s+me\s+(?:think|analyze\s+the\s+(?:user|request|prompt|question|tool)|review\s+the\s+conversation)\b"
+    r"|i\s+(?:need|should|must|have)\s+to\s+(?:answer\s+the\s+user|review\s+the\s+conversation|check\s+the\s+(?:tool|function))\b"
+    r")",
+    re.I,
+)
+
+
+def _looks_like_untagged_monologue(sentence: str) -> bool:
+    """True when the start of a reply reads as internal chain-of-thought rather
+    than user-facing prose."""
+    return bool(_UNTAGGED_MONOLOGUE_RE.match((sentence or "").replace("\u2019", "'")))
+
+
 _SENTENCE_SPLIT_RE = re.compile(r"\n|[.!?…](?=\s)")
 
 
-def _classify_sentence_opener(buf: str) -> str:
-    """Classify the start of a sentence as 'wait', 'stream', or 'hold'."""
-    s = buf.lstrip(" \t\r\n*_#")
-    if not s:
-        return "wait"
-    if s[0] in ("-", "•", "+", ">"):
-        return "stream"
-    s_low = s.lower().replace("\u2019", "'")
-    m1 = _WORD_LEAD_RE.match(s_low)
-    if not m1:
-        return "stream"
-    w1, rest = m1.group(1), m1.group(2)
-    if not rest:
-        return "wait" if any(t.startswith(w1) for t in _ALL_LEAD_WORDS) else "stream"
-    if w1 in _SUSPICIOUS_FIRST_WORDS:
-        return "hold"
-    if w1 in _TWO_WORD_LEADS:
-        rest2 = rest.lstrip(" \t")
-        if not rest2:
-            return "wait"
-        m2 = _WORD_LEAD_RE.match(rest2)
-        if not m2:
-            return "stream"
-        w2, rest3 = m2.group(1), m2.group(2)
-        targets = _TWO_WORD_LEADS[w1]
-        if not rest3:
-            return "wait" if any(t.startswith(w2) for t in targets) else "stream"
-        return "hold" if w2 in targets else "stream"
-    return "stream"
-
-
 class _SafeSentenceGate:
-    """Streams safe sentences token-by-token while holding potentially
-    claim-bearing or pending-promise sentences until verified by `validator`.
+    """Holds every sentence until its boundary (newline, sentence-ending
+    punctuation followed by whitespace, or stream end) and validates it through
+    `validator` BEFORE releasing a single character to `delta`.
 
     `validator(sentence, is_final)` returns:
-      - 'allow': safe to emit immediately;
+      - 'allow': safe to emit immediately (100% lossless when all sentences allow);
       - 'defer': closing-promise/stall candidate; emit only if a later allowed
-                 sentence follows, otherwise drop at stream end;
-      - 'block': false claim / policy echo / announced tool call; suppress and
-                 stop streaming for this step so post-hoc verification owns it.
+                 sentence follows, otherwise drop cleanly at stream end;
+      - 'block': false claim / policy echo / announced tool call / untagged
+                 monologue; suppress and stop streaming for this step so
+                 post-hoc verification owns the final answer.
     """
 
-    __slots__ = ("_validator", "_state", "_buf", "_deferred", "_after_punct", "blocked")
+    __slots__ = ("_validator", "_buf", "_deferred", "_ws_hold", "blocked")
 
     def __init__(self, validator: Callable[[str, bool], str] | None) -> None:
         self._validator = validator
-        self._state = "deciding"
         self._buf = ""
         self._deferred = ""
-        self._after_punct = False
+        self._ws_hold = ""
         self.blocked = False
 
     def reset(self) -> None:
-        self._state = "deciding"
         self._buf = ""
         self._deferred = ""
-        self._after_punct = False
+        self._ws_hold = ""
         self.blocked = False
 
     def _emit_allowed(self, chunk: str, out: list[str]) -> None:
         if self._deferred:
             out.append(self._deferred)
             self._deferred = ""
+        if self._ws_hold:
+            out.append(self._ws_hold)
+            self._ws_hold = ""
         if chunk:
             out.append(chunk)
 
@@ -1593,51 +1637,32 @@ class _SafeSentenceGate:
         if not piece:
             return
         if not piece.strip():
-            # Whitespace-only tail (e.g. blank lines before a deferred/blocked line).
+            # Whitespace-only piece (e.g. trailing newlines). Preserve it
+            # losslessly when nothing is deferred/blocked, while dropping it
+            # cleanly if a closing deferred promise is discarded at EOF.
             if not is_final:
-                self._deferred += piece
+                if self._deferred:
+                    self._deferred += piece
+                else:
+                    self._ws_hold += piece
+            elif not self._deferred:
+                self._emit_allowed(piece, out)
             return
         verdict = self._validator(piece, is_final) if self._validator is not None else "allow"
         if verdict == "block":
             self._deferred = ""
+            self._ws_hold = ""
             self.blocked = True
             return
         if verdict == "defer":
             if not is_final:
-                self._deferred += piece
+                self._deferred += self._ws_hold + piece
+                self._ws_hold = ""
+            else:
+                self._deferred = ""
+                self._ws_hold = ""
             return
         self._emit_allowed(piece, out)
-
-    def _process_streaming(self, text: str, out: list[str]) -> str:
-        """Emit safe tokens in streaming mode; returns unconsumed tail starting a new sentence."""
-        pos = 0
-        n = len(text)
-        while pos < n:
-            ch = text[pos]
-            if self._after_punct:
-                self._after_punct = False
-                if ch in " \t\r\n":
-                    if pos > 0:
-                        self._emit_allowed(text[:pos], out)
-                    self._state = "deciding"
-                    return text[pos:]
-            if ch == "\n":
-                # Keep the newline attached to the start of the next sentence in
-                # deciding mode so a dropped closing promise leaves no trailing gap.
-                if pos > 0:
-                    self._emit_allowed(text[:pos], out)
-                self._state = "deciding"
-                return text[pos:]
-            if ch in ".!?…":
-                if pos + 1 < n and text[pos + 1] in " \t\r\n":
-                    self._emit_allowed(text[:pos + 1], out)
-                    self._state = "deciding"
-                    return text[pos + 1:]
-                if pos + 1 == n:
-                    self._after_punct = True
-            pos += 1
-        self._emit_allowed(text, out)
-        return ""
 
     def feed(self, text: str) -> str:
         if not text or self.blocked:
@@ -1645,58 +1670,26 @@ class _SafeSentenceGate:
         if self._validator is None:
             return text
         out: list[str] = []
-        pending = text
-        while pending and not self.blocked:
-            if self._state == "streaming":
-                pending = self._process_streaming(pending, out)
-                continue
-            self._buf += pending
-            pending = ""
-            if self._state == "deciding":
-                kind = _classify_sentence_opener(self._buf)
-                if kind == "wait":
-                    # A sentence ending inside a short undecided token (e.g. "Hi.\n").
-                    m = _SENTENCE_SPLIT_RE.search(self._buf)
-                    if m and self._buf[:m.start()].strip():
-                        cut = m.start() if self._buf[m.start()] == "\n" else m.end()
-                        piece, rest = self._buf[:cut], self._buf[cut:]
-                        self._buf = ""
-                        self._validate_held(piece, is_final=False, out=out)
-                        pending = rest
-                    break
-                if kind == "stream":
-                    chunk, self._buf = self._buf, ""
-                    self._state = "streaming"
-                    # Leading whitespace/newlines belong to this already-approved
-                    # sentence; emit them before scanning so a leading '\n'
-                    # cannot bounce back into deciding mode.
-                    lead_len = len(chunk) - len(chunk.lstrip(" \t\r\n"))
-                    if lead_len:
-                        self._emit_allowed(chunk[:lead_len], out)
-                        chunk = chunk[lead_len:]
-                    pending = self._process_streaming(chunk, out) if chunk else ""
-                    continue
-                self._state = "holding"
-            # state == "holding": hold until newline or sentence-ending punctuation + space
-            while self._state == "holding" and self._buf and not self.blocked:
-                non_ws = len(self._buf) - len(self._buf.lstrip(" \t\r\n"))
-                m = _SENTENCE_SPLIT_RE.search(self._buf, non_ws)
-                if not m:
-                    break
-                cut = m.start() if self._buf[m.start()] == "\n" else m.end()
-                piece, rest = self._buf[:cut], self._buf[cut:]
-                self._buf = ""
-                self._state = "deciding"
-                self._validate_held(piece, is_final=False, out=out)
-                if rest and not self.blocked:
-                    pending = rest
+        self._buf += text
+        while self._buf and not self.blocked:
+            non_ws = len(self._buf) - len(self._buf.lstrip(" \t\r\n"))
+            if non_ws >= len(self._buf):
                 break
+            m = _SENTENCE_SPLIT_RE.search(self._buf, non_ws)
+            if not m:
+                break
+            cut = m.start() if self._buf[m.start()] == "\n" else m.end()
+            piece, self._buf = self._buf[:cut], self._buf[cut:]
+            self._validate_held(piece, is_final=False, out=out)
+        if self.blocked:
+            self._buf = ""
         return "".join(out)
 
     def flush(self) -> str:
         if self.blocked:
             self._buf = ""
             self._deferred = ""
+            self._ws_hold = ""
             return ""
         if self._validator is None:
             rest, self._buf = self._buf, ""
@@ -1704,12 +1697,12 @@ class _SafeSentenceGate:
         out: list[str] = []
         if self._buf:
             piece, self._buf = self._buf, ""
-            if self._state == "streaming":
-                self._emit_allowed(piece, out)
-            else:
-                self._validate_held(piece, is_final=True, out=out)
+            self._validate_held(piece, is_final=True, out=out)
+        elif self._ws_hold and not self._deferred:
+            self._emit_allowed("", out)
         # Any still-deferred closing promise/stall at stream end is intentionally dropped.
         self._deferred = ""
+        self._ws_hold = ""
         return "".join(out)
 
 
@@ -1722,7 +1715,8 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     debug: bool = True,
                     extra: dict | None = None,
                     sentence_validator: Callable[[str, bool], str] | None = None,
-                    streamed_out: list[str] | None = None) -> tuple[dict, str, bool]:
+                    streamed_out: list[str] | None = None,
+                    require_closed_reasoning: bool = False) -> tuple[dict, str, bool]:
     """One model turn, streamed. Emits live answer tokens (as `delta` events) and
     throttled `heartbeat`s during silent reasoning so the agent path is never a
     no-feedback black hole. Returns (assembled_message, reasoning_text,
@@ -1738,8 +1732,28 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     streamed_parts: list[str] = streamed_out if streamed_out is not None else []
     streamed_parts.clear()
     splitter = _ThinkMarkupSplitter()
-    gate = _SafeSentenceGate(sentence_validator)
     saw_inline_think = False
+    saw_reasoning = False
+    pre_reasoning_content: list[str] = []
+    pre_reasoning_non_ws = False
+
+    def _guarded_validator(sentence: str, is_final: bool) -> str:
+        # Block untagged chain-of-thought monologue (and Shape-2 duplicated
+        # reasoning/content, omlx_client._demote_unclosed_think) on the opening
+        # sentence before a single delta leaves the step.
+        if not streamed_parts:
+            if _looks_like_untagged_monologue(sentence):
+                return "block"
+            if reasoning_parts:
+                r_norm = " ".join("".join(reasoning_parts).split())
+                s_norm = " ".join(sentence.split())
+                if len(s_norm) >= 12 and r_norm.startswith(s_norm):
+                    return "block"
+        if sentence_validator is not None:
+            return sentence_validator(sentence, is_final)
+        return "allow"
+
+    gate = _SafeSentenceGate(_guarded_validator if stream_content else None)
     last_hb = time.monotonic()
     started = last_hb
     first_event_at: float | None = None
@@ -1797,7 +1811,10 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                 first_event_at = time.monotonic()
                 beater.cancel()
             if kind == "reasoning":
-                reasoning_parts.append(ev["text"])
+                r_chunk = ev["text"]
+                reasoning_parts.append(r_chunk)
+                if r_chunk:
+                    saw_reasoning = True
                 if time.monotonic() - beat_at[0] > 1.5:     # keep the UI alive while it thinks
                     await _silent_beat({"type": "heartbeat"})
                 # Cheap periodic check (not on every token) — bail out of a
@@ -1823,11 +1840,17 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     for piece_kind, piece in pieces:
                         if piece_kind == "reasoning":
                             saw_inline_think = True
+                            saw_reasoning = True
                             reasoning_parts.append(piece)
                             if time.monotonic() - beat_at[0] > 1.5:
                                 await _silent_beat({"type": "heartbeat"})
                         elif piece_kind == "reset_reasoning":
                             saw_inline_think = True
+                            saw_reasoning = True
+                            if pre_reasoning_content:
+                                reasoning_parts.append("".join(pre_reasoning_content))
+                                pre_reasoning_content.clear()
+                            pre_reasoning_non_ws = False
                             if streamed_parts:
                                 reasoning_parts.append("".join(streamed_parts))
                                 streamed_parts.clear()
@@ -1837,10 +1860,20 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                             gate.reset()
                         elif piece_kind == "content":
                             if stream_content:
-                                ready = gate.feed(piece)
-                                if ready:
-                                    await _emit_delta_piece(ready)
-                                    emitted_visible = True
+                                if require_closed_reasoning and (not saw_reasoning or pre_reasoning_non_ws):
+                                    # Thinking is ON and no think block has
+                                    # closed yet (or non-whitespace content
+                                    # already arrived before reasoning): buffer
+                                    # instead of streaming so an unclosed think
+                                    # leak cannot flash private monologue.
+                                    pre_reasoning_content.append(piece)
+                                    if piece.strip():
+                                        pre_reasoning_non_ws = True
+                                else:
+                                    ready = gate.feed(piece)
+                                    if ready:
+                                        await _emit_delta_piece(ready)
+                                        emitted_visible = True
                             content_chars += len(piece)
                             saw_real_content = saw_real_content or bool(piece.strip())
                     if (not stream_content or not emitted_visible) and time.monotonic() - beat_at[0] > 1.5:
@@ -1869,7 +1902,11 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     break
             elif kind == "final":
                 final = ev["message"]
-                flush_allowed = not final.get("tool_calls") and not final.get("_think_leak")
+                flush_allowed = (
+                    not final.get("tool_calls")
+                    and not final.get("_think_leak")
+                    and (not require_closed_reasoning or (saw_reasoning and not pre_reasoning_non_ws))
+                )
                 for piece_kind, piece in splitter.flush():
                     if piece_kind == "reasoning":
                         saw_inline_think = True
@@ -5874,11 +5911,25 @@ async def run_agent(
             # Verify before publication. Write/mutating/unverified steps stay
             # buffered (`stream = False`) so receipt checks and obligations run
             # before anything is shown; only provably read-only or tool-free
-            # answering steps stream live through the inline safety gate.
+            # answering steps stream live through the inline sentence gate.
             stream = False
+            # Fresh-personal guard computed ONCE before all streaming branches
+            # (mirrors _verified_final): if a personal source is required and
+            # has not run yet (e.g. only get_weather ran on a texts question),
+            # never stream an ungrounded reply.
+            _needs_fresh = bool(
+                (require_fresh_personal or fresh_personal_scope)
+                and not fresh_personal_evidence
+                and not test_mode
+                and has_personal_source()
+                and not (ask_quality and (_ask_capability_prompt
+                                          or _ask_personal_source_ran()
+                                          or _ask_action_ran()))
+            )
             if (not test_mode and not reminder_action and not guarded_meeting
                     and not planner and not news_displays and not public_web_synthesis
-                    and not hard_failed and not ask_blocked
+                    and not hard_failed and not ask_blocked and not retry_for_empty
+                    and not _needs_fresh
                     and not (failed_tools - tools_answered)
                     and not forcing_first_step and not expecting_tool
                     and not mail_read_required and choice != "required"
@@ -5905,10 +5956,7 @@ async def run_agent(
                 elif ask_quality and ask_direct and choice == "none" and not step_schemas:
                     stream = True
                 elif not step_schemas or choice == "none":
-                    _needs_fresh = ((require_fresh_personal or fresh_personal_scope)
-                                    and not fresh_personal_evidence and has_personal_source()
-                                    and not (ask_quality and _ask_capability_prompt))
-                    if not _step_write_requested and not _needs_fresh:
+                    if not _step_write_requested:
                         stream = True
                 else:
                     # Step 0 with optional tools offered: safe to stream only on
@@ -5917,9 +5965,7 @@ async def run_agent(
                     # text, zero content tokens arrive; stalls/claims are held by
                     # the inline sentence gate.
                     from service.model_only import asks_personal_data as _step_asks_personal
-                    _needs_fresh = ((require_fresh_personal or fresh_personal_scope)
-                                    and not fresh_personal_evidence and has_personal_source())
-                    if (not _step_write_requested and not _needs_fresh
+                    if (not _step_write_requested
                             and not _step_asks_personal(memory_query)):
                         stream = True
             if guarded_meeting and not _meeting_local_client(client):
@@ -5944,8 +5990,22 @@ async def run_agent(
             # tool result with thinking off (Gemma 4 E4B, measured 2026-10-24)
             # would otherwise spend its retry reproducing the same nothing.
             attempt_no_thinking = narrating and not retry_for_empty
+            _step_tpl_kwargs = _template_kwargs(
+                model, no_thinking=attempt_no_thinking,
+                think_on=step_think_on, think_off=ask_narrating)
+            _thinking_explicitly_off = (
+                _step_tpl_kwargs.get("chat_template_kwargs", {}).get("enable_thinking") is False
+            )
+            # Managed local models with thinking enabled or uncontrolled can
+            # leak an unclosed <think> block as untagged content (see
+            # omlx_client._demote_unclosed_think). Hold content until a think
+            # block has actually closed (reasoning arrived) before streaming.
+            _require_closed_reasoning = bool(
+                stream and getattr(client, "managed", True) and not _thinking_explicitly_off
+            )
             streamed_chunks: list[str] = []
             _step_offered_names = {s["function"]["name"] for s in step_schemas}
+            _step_registry_names = list(_registry()) if (stream and ask_quality and not test_mode) else []
 
             def _stream_sentence_verdict(sentence: str, is_final: bool) -> str:
                 if "BLOCKED by safety policy" in sentence:
@@ -5956,10 +6016,13 @@ async def run_agent(
                 if ask_quality and not test_mode:
                     from service.model_only import (own_switch_claim, promise_only_reply,
                                                     pure_writing, split_pending_work,
-                                                    stall_reply, write_request)
+                                                    stall_reply, strip_call_text, write_request)
                     if own_switch_claim(sentence, written=" ".join(written_this_turn)):
                         return "block"
                     if _ask_unbacked_claim(sentence) is not None:
+                        return "block"
+                    _stripped = sentence.strip()
+                    if _stripped and strip_call_text(_stripped, _step_registry_names) != _stripped:
                         return "block"
                     if (ask_direct and not ask_write_nudged and _step < max_steps - 1
                             and pure_writing(memory_query)
@@ -5999,7 +6062,8 @@ async def run_agent(
                         no_thinking=attempt_no_thinking, think_on=step_think_on,
                         think_off=ask_narrating, debug=debug,
                         sentence_validator=_stream_sentence_verdict if stream else None,
-                        streamed_out=streamed_chunks)
+                        streamed_out=streamed_chunks,
+                        require_closed_reasoning=_require_closed_reasoning)
                 except Exception as exc:  # noqa: BLE001 - re-raised unless it is the guard
                     from service.model_only import guard_rejection
                     if not (ask_quality and guard_rejection(exc)):
@@ -6030,7 +6094,8 @@ async def run_agent(
                             no_thinking=attempt_no_thinking, think_on=step_think_on,
                             think_off=ask_narrating, debug=debug,
                             sentence_validator=_stream_sentence_verdict if stream else None,
-                            streamed_out=streamed_chunks)
+                            streamed_out=streamed_chunks,
+                            require_closed_reasoning=_require_closed_reasoning)
                     except Exception as again:  # noqa: BLE001
                         if not guard_rejection(again):
                             raise

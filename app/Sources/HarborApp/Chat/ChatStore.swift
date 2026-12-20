@@ -933,6 +933,7 @@ final class ChatStore: ObservableObject {
         guard !(approved && conversation.messages[i].corpusEvaluation != nil) else { return }
         approval.state = approved ? .allowed : .denied
         conversation.messages[i].approval = approval
+        conversation.messages[i].status = ""
         conversation.messages[i].phase = .working
         let sid = conversation.sessionId
         Task { await backend.approve(sessionId: sid, actionId: approval.actionId, approved: approved,

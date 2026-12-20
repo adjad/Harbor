@@ -73,7 +73,14 @@ final class OverlayModel: ObservableObject {
         var decision: String = ""     // "allow" | "confirm" | "deny"
         var decisionReason: String = ""
         var result: String = ""
+        var finished: Bool = false
         var debugRecords: [ToolDebugRecord] = []
+
+        var looksFailed: Bool {
+            let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasPrefix("(error") || trimmed.hasPrefix("BLOCKED")
+                || trimmed == "The user denied this action."
+        }
     }
 
     // Exactly what was sent to and returned by the model for one completion
@@ -936,10 +943,11 @@ final class OverlayModel: ObservableObject {
     /// backend status line is active (e.g. after a heartbeat clears an earlier
     /// status while the model reads tool results and drafts the reply).
     private var workingBaseLabel: String {
-        if let active = turnToolCalls.last(where: { $0.result.isEmpty && $0.decision != "deny" }) {
+        if let active = turnToolCalls.last(where: { !$0.finished && $0.decision != "deny" && $0.decision != "rejected" }) {
             return Self.toolActivityLabel(active.name)
         }
-        if !turnToolCalls.isEmpty {
+        if pending == nil, messageDraft == nil, !turnToolCalls.isEmpty,
+           turnToolCalls.allSatisfy({ $0.finished && $0.decision != "deny" && $0.decision != "rejected" && !$0.looksFailed }) {
             return "Drafting your answer…"
         }
         return activity.isEmpty ? "Working…" : "Running tools…"
@@ -2462,7 +2470,8 @@ final class OverlayModel: ObservableObject {
         var completedDispatch = false
         switch ev.type {
         case "session": sessionId = ev.str("id")
-        case "status": statusText = ev.str("text")
+        case "status":
+            if pending == nil && messageDraft == nil { statusText = ev.str("text") }
         case "routed":
             role = ev.str("role")
             modelAbbrev = Self.abbrev(ev.str("model"))
@@ -2556,6 +2565,7 @@ final class OverlayModel: ObservableObject {
             let cid = ev.str("id")
             if let idx = turnToolCalls.lastIndex(where: { $0.callId == cid }) {
                 turnToolCalls[idx].result = ev.str("result")
+                turnToolCalls[idx].finished = true
                 // Only present when the tool itself recorded something about
                 // its own internals (debug_capture.record) — most tools never
                 // set this. Each entry is {"kind": "source"|"model_call", ...}.
