@@ -217,3 +217,79 @@ def test_a_user_skill_changed_after_approval_does_not_run(skill, monkeypatch):
     (skill / "tool.py").write_text("print('swapped after approval')\n")
     result = asyncio.run(skill_tools._make_runner(skill, {"script": "tool.py"}, "fixture_tool")())
     assert started == [] and result.startswith("(")
+
+
+def test_network_is_denied_by_default_and_ports_stay_denied_with_network_capability(skill, monkeypatch):
+    from service.safety import shell_sandbox
+    monkeypatch.setattr(shell_sandbox, "harbor_ports", lambda: [8765])
+    monkeypatch.setattr(shell_sandbox, "engine_ports", lambda: [8000])
+    no_net = sandbox.build_profile(skill, [], [])
+    assert '(deny network-outbound (remote ip "*:*"))' in no_net
+    assert '(deny network-outbound (remote ip "localhost:*"))' in no_net
+    assert '(deny network-outbound (remote ip "*:8765"))' in no_net
+    assert '(deny network-outbound (remote ip "*:8000"))' in no_net
+
+    with_net = sandbox.build_profile(skill, [], [], network=True)
+    assert '(deny network-outbound (remote ip "*:*"))' not in with_net
+    assert '(deny network-outbound (remote ip "localhost:*"))' in with_net
+    assert '(deny network-outbound (remote ip "*:8765"))' in with_net
+    assert '(deny network-outbound (remote ip "*:8000"))' in with_net
+
+
+@pytest.mark.skipif(not _kernel_sandbox_works(), reason="a sandbox cannot be applied inside another sandbox")
+def test_kernel_blocks_ipv4_mapped_ipv6_lan_bypass(skill, tmp_path, monkeypatch):
+    import socket
+    import threading
+    from service.safety import shell_sandbox
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 80))
+        lan_ip = s.getsockname()[0]
+    except OSError:
+        lan_ip = "127.0.0.1"
+    finally:
+        s.close()
+
+    srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    srv.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    srv.bind(("::", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+                conn.sendall(b"REACHED")
+                conn.close()
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    probe = (
+        f"import socket; s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM); "
+        f"s.settimeout(2); s.connect(('::ffff:{lan_ip}', {port})); print(s.recv(16).decode())"
+    )
+    try:
+        profile = tmp_path / "no-net.sb"
+        profile.write_text(sandbox.build_profile(skill, [], []))
+        done = subprocess.run(
+            [sandbox.SANDBOX_EXEC, "-f", str(profile), "/usr/bin/python3", "-c", probe],
+            capture_output=True, text=True, timeout=30, cwd="/",
+        )
+        assert done.returncode != 0, (done.stdout, done.stderr)
+        assert "Operation not permitted" in done.stderr and "REACHED" not in done.stdout
+
+        # Even with network=True, a port listed in harbor_ports() is denied over ::ffff:<lan-ip>.
+        monkeypatch.setattr(shell_sandbox, "harbor_ports", lambda: [8765, port])
+        profile_net = tmp_path / "with-net.sb"
+        profile_net.write_text(sandbox.build_profile(skill, [], [], network=True))
+        done_net = subprocess.run(
+            [sandbox.SANDBOX_EXEC, "-f", str(profile_net), "/usr/bin/python3", "-c", probe],
+            capture_output=True, text=True, timeout=30, cwd="/",
+        )
+        assert done_net.returncode != 0, (done_net.stdout, done_net.stderr)
+        assert "Operation not permitted" in done_net.stderr and "REACHED" not in done_net.stdout
+    finally:
+        srv.close()

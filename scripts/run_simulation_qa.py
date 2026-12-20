@@ -374,6 +374,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_r2_conftestpy_1.py",
     "tests/test_r2_sw_1.py",
     "tests/test_r2_sw_2.py",
+    # Workstream 3 (P1): Smart Hybrid Mode, empty-key /search fix, modern Keychain APIs,
+    # cloud routing consistency, per-turn provenance SSE, and Retry with Cloud consent.
+    "tests/test_smart_hybrid_ws3.py",
     # The audit's regression tests: pure Python over scratch stores, fakes and source text; the
     # reader-sandbox module starts real sandboxed children on synthetic files and skips where
     # a sandbox cannot be nested.
@@ -406,6 +409,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_audit_document_child_sandbox.py",
     "tests/test_audit_fs_read_private_paths.py",
     "tests/test_audit_phone_token_idle_expiry.py",
+    "tests/test_phone_pairing_api.py",
     "tests/test_cache_restore_recorded_install.py",
     "tests/test_email_triage_account.py",
     "tests/test_harbor_reset_legacy_keychain.py",
@@ -795,6 +799,9 @@ ADDITIONAL_FULL_TESTS = {
     # Save memory: a fake client and clock, settings in tmp_path; one read-only
     # sysctl of macOS memory pressure (unknown when denied), no engine or model.
     "tests/test_memory_saver.py",
+    # Non-model memory trim: lazy imports, compact Smart Search arrays, SQLite shrink,
+    # idle Laya/MCP sleep, and /diagnostics/memory; isolated tmp_path and fake sh child.
+    "tests/test_memory_trim.py",
     # Other models on the user's oMLX.app: fake clients and mock transports, settings
     # in tmp_path, no engine, model or port. Same one read-only sysctl as above.
     "tests/test_omlx_other_models.py",
@@ -978,6 +985,9 @@ ADDITIONAL_FULL_TESTS = {
     # WhatsApp adapter and native reader: invented records, a synthetic ChatStorage
     # SQLite built by tests/WhatsAppReaderRegression.swift in a temp dir; no WhatsApp.
     "tests/test_platform_whatsapp.py",
+    # Workstream 2 (P1): built-in Google PKCE client-ID-only OAuth, incremental scopes,
+    # dual-copy use_log Limited Use latch, and WhatsApp 3-state read-only safe tier.
+    "tests/test_ws2_oauth_pkce_and_whatsapp_modes.py",
     # Picked chats on the Brief, Day, Needs you and cross-app reads (chat_attention):
     # scratch store and selection, fake connected adapters; no network or model.
     "tests/test_platform_consumers.py",
@@ -1191,6 +1201,9 @@ ADDITIONAL_FULL_TESTS = {
     # The service serves while macOS's privacy prompt holds a model-folder or skill-folder
     # look: blocking stubs on invented tmp folders, lifespan(None), no socket, no engine.
     "tests/test_startup_privacy_prompt.py",
+    # Startup 404 / connection-refused exponential backoff & circuit breaker: mocked httpx
+    # transports and injectable fake clock/sleep; no network, no engine, no ~/.moe or Keychain.
+    "tests/test_startup_404_backoff.py",
     # The Emails tab's one-line gist: invented mail, a fake model, a tmp proactive store.
     "tests/test_email_gist.py",
     # 0.2.2 quality fixes from the owner's build-181 shots: invented mail, texts, reminders and
@@ -1198,6 +1211,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_brief_quality_022.py",
     "tests/test_day_quality_022.py",
     "tests/test_ask_quality_022.py",
+    # Live streaming for read-only Ask turns, inline think/claim gates, and live status labels:
+    # scripted chunked clients and synthetic tools only; no model, Keychain, or network.
+    "tests/test_readonly_ask_streaming.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

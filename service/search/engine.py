@@ -114,6 +114,23 @@ _docs: dict[str, _Document] = {}
 _DOC_MAX = 200
 
 
+def trim_cache(keep: int = 8) -> int:
+    """Evict oldest cached chunk/BM25 document records down to `keep`."""
+    keep = max(0, int(keep))
+    evicted = 0
+    while len(_docs) > keep:
+        _docs.pop(next(iter(_docs)))
+        evicted += 1
+    return evicted
+
+
+def cache_stats() -> dict[str, int]:
+    return {
+        "docs": len(_docs),
+        "with_bm25": sum(1 for d in _docs.values() if d.bm25 is not None),
+    }
+
+
 def _document(text: str) -> tuple[str, _Document]:
     key = embedder.doc_key(text)
     document = _docs.get(key)

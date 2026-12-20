@@ -240,4 +240,90 @@ final class HarborAppTests: XCTestCase {
         XCTAssertEqual(ActForConsent.kind(method: "reminder", title: "Reply to Alex"), .followUp)
         XCTAssertNil(ActForConsent.kind(method: "send_email", title: "Send"))
     }
+
+    // MARK: - WS-2 Built-in PKCE Google OAuth State & Visibility
+
+    func testWS2GooglePKCEStatusVisibilityAndIncrementalConsentCopy() {
+        XCTAssertEqual(NotchGoogleModel.continueTitle, "Continue with Google")
+        XCTAssertTrue(NotchGoogleModel.consentText.contains("read-only Gmail and Google Calendar"))
+        XCTAssertTrue(NotchGoogleModel.consentText.contains("Upgrade anytime"))
+
+        let builtinStatus = GoogleStatus.parse([
+            "configured": true,
+            "client_source": "builtin",
+            "can_connect": true,
+            "accounts": [],
+        ])
+        XCTAssertEqual(builtinStatus.clientSource, "builtin")
+        XCTAssertTrue(builtinStatus.canConnect)
+        XCTAssertEqual(GoogleConsentCopy.notice(builtinStatus), GoogleConsentCopy.unverified)
+
+        // First-connect row appears when loaded, unlinked, and built-in PKCE client is available.
+        XCTAssertFalse(NotchGoogleVisibility.showsConnect(loaded: false, status: builtinStatus, signInInProgress: false))
+        XCTAssertTrue(NotchGoogleVisibility.showsConnect(loaded: true, status: builtinStatus, signInInProgress: false))
+        XCTAssertTrue(NotchGoogleVisibility.showsConnect(loaded: false, status: builtinStatus, signInInProgress: true))
+
+        let cancelled = NotchGoogleStage.from(
+            authorization: ["generation": 7, "state": "cancelled"],
+            generation: 7,
+            current: .waiting
+        )
+        XCTAssertEqual(cancelled, .idle)
+
+        let reading = NotchGoogleStage.from(
+            authorization: ["generation": 7, "state": "connected", "phase": "reading"],
+            generation: 7,
+            current: .waiting
+        )
+        XCTAssertEqual(reading, .reading)
+        XCTAssertTrue(reading.busy)
+    }
+
+    // MARK: - WS-4 Phone QR Renderer & Pairing Payload Parsing
+
+    func testWS4PhoneQRRendererGeneratesValidImageAndRejectsInvalidInput() {
+        XCTAssertNil(PhoneQRRenderer.image(for: "", pixelSize: 240))
+        XCTAssertNil(PhoneQRRenderer.image(for: "harbor-pair://sample", pixelSize: 0))
+        XCTAssertNil(PhoneQRRenderer.image(for: "harbor-pair://sample", pixelSize: -10))
+
+        let payload = #"{"v":1,"host":"100.64.0.10","port":8770,"code":"sample-pairing-code"}"#
+        let img = PhoneQRRenderer.image(for: payload, pixelSize: 240)
+        XCTAssertNotNil(img)
+        XCTAssertEqual(img?.size.width, 240)
+        XCTAssertEqual(img?.size.height, 240)
+    }
+
+    func testWS4PhonePairStatusAndDeviceParsing() {
+        let parsedStatus = PhonePairStatus.parse([
+            "gateway": ["running": true, "port": 8770, "host": "100.64.0.10"],
+            "tailscale": ["state": "ready", "message": "Connected", "ip": "100.64.0.10", "name": "macbook.ts.net"],
+            "pairing": ["active": true, "claimed": false, "device_id": "dev-1"],
+            "lan": ["ip": "192.168.1.5", "note": "Same Wi-Fi"],
+            "has_paired_devices": true,
+        ])
+        XCTAssertTrue(parsedStatus.gatewayRunning)
+        XCTAssertEqual(parsedStatus.gatewayPort, 8770)
+        XCTAssertEqual(parsedStatus.gatewayHost, "100.64.0.10")
+        XCTAssertEqual(parsedStatus.tailscaleState, "ready")
+        XCTAssertEqual(parsedStatus.tailscaleIP, "100.64.0.10")
+        XCTAssertTrue(parsedStatus.pairingActive)
+        XCTAssertFalse(parsedStatus.pairingClaimed)
+        XCTAssertEqual(parsedStatus.pairingDeviceId, "dev-1")
+        XCTAssertTrue(parsedStatus.hasPairedDevices)
+
+        // Missing or empty id is rejected.
+        XCTAssertNil(PairedPhoneDevice.parse(["name": "No ID"]))
+        XCTAssertNil(PairedPhoneDevice.parse(["id": "", "name": "Empty ID"]))
+
+        let waitingDevice = PairedPhoneDevice.parse(["id": "dev-1", "name": "Adi's iPhone", "waiting": true])
+        XCTAssertEqual(waitingDevice?.name, "Adi's iPhone")
+        XCTAssertEqual(waitingDevice?.statusLine, "Waiting for scan…")
+
+        let staleDevice = PairedPhoneDevice.parse(["id": "dev-2", "name": "", "unused_90_days": true])
+        XCTAssertEqual(staleDevice?.name, "iPhone")
+        XCTAssertEqual(staleDevice?.statusLine, "Unused for 90 days · Pair again")
+
+        let idleDevice = PairedPhoneDevice.parse(["id": "dev-3", "name": "Work iPhone"])
+        XCTAssertEqual(idleDevice?.statusLine, "Paired · Not connected yet")
+    }
 }

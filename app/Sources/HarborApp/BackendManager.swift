@@ -902,7 +902,7 @@ final class BackendManager {
         }
     }
 
-    private func backendRoot() -> URL? {
+    func backendRoot() -> URL? {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("backend"),
            FileManager.default.fileExists(atPath: bundled.appendingPathComponent("service/main.py").path) {
             return bundled
@@ -916,7 +916,7 @@ final class BackendManager {
         return nil
     }
 
-    private func pythonPath(in root: URL) -> URL? {
+    func pythonPath(in root: URL) -> URL? {
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("backend").standardizedFileURL
         return Self.interpreter(in: root, packaged: bundled == root.standardizedFileURL)
     }

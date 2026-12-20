@@ -343,6 +343,27 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Selection
 
+    /// Release in-memory message histories for idle, already-persisted chats
+    /// so closed or backgrounded conversations don't hold SwiftUI/text buffers
+    /// in RAM. Selecting any trimmed chat reloads its turns from the service.
+    @discardableResult
+    func trimIdleConversations(keepSelected: Bool = true) -> Int {
+        var trimmed = 0
+        for conversation in conversations {
+            if keepSelected && conversation === selected { continue }
+            guard !conversation.sessionId.isEmpty,
+                  !conversation.busy,
+                  !conversation.loading,
+                  !conversation.corpusRunning,
+                  conversation.composerDraft.isEmpty,
+                  !conversation.messages.isEmpty else { continue }
+            conversation.messages.removeAll(keepingCapacity: false)
+            conversation.loaded = false
+            trimmed += 1
+        }
+        return trimmed
+    }
+
     func select(_ conversation: ChatConversation) {
         // A saved chat shown here before may have gained turns in the notch since:
         // the list's turn count says so, and the load below then fetches them.
@@ -933,6 +954,7 @@ final class ChatStore: ObservableObject {
         guard !(approved && conversation.messages[i].corpusEvaluation != nil) else { return }
         approval.state = approved ? .allowed : .denied
         conversation.messages[i].approval = approval
+        conversation.messages[i].status = ""
         conversation.messages[i].phase = .working
         let sid = conversation.sessionId
         Task { await backend.approve(sessionId: sid, actionId: approval.actionId, approved: approved,

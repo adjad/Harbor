@@ -56,14 +56,13 @@ private enum CloudCredentialStore {
     }
 
     private static func write(_ data: Data, name: String, baseURL: String) throws {
-        let query = query(name: name, baseURL: baseURL)
-        let attributes = [kSecValueData as String: data]
-        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else { throw CloudCredentialError.storage }
-        var item = query
-        item[kSecValueData as String] = data
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+        do {
+            try PlatformCredentialStore.saveGenericPassword(
+                data,
+                service: service,
+                account: account(name: name, baseURL: baseURL),
+                label: "Harbor cloud inference key")
+        } catch {
             throw CloudCredentialError.storage
         }
     }
@@ -83,7 +82,8 @@ private enum CloudCredentialStore {
         #if HARBOR_SETTINGS_QA
         try SettingsQAEnvironment.removeCredential(account: account(name: name, baseURL: baseURL))
         #else
-        let status = SecItemDelete(query(name: name, baseURL: baseURL) as CFDictionary)
+        let status = PlatformCredentialStore.removeGenericPassword(
+            service: service, account: account(name: name, baseURL: baseURL))
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw CloudCredentialError.storage
         }
@@ -176,6 +176,7 @@ struct CloudProviderPreset: Identifiable {
     let provider: String
     let baseURL: String
     let apiPrefix: String
+    let defaultModelID: String
 }
 
 private enum CloudSettingsError: LocalizedError {
@@ -341,6 +342,8 @@ final class SettingsLoader: ObservableObject {
     @PublishedIfChanged var cloudStateUnknown = true
     @PublishedIfChanged var cloudTestOutcomeUnknown = false
     @PublishedIfChanged var superModelEnabled = false
+    /// Live status of the on-device `laya-coreml` privacy router: "ready", "warming", "unavailable", or "not_loaded".
+    @PublishedIfChanged var superModelRouterStatus = "not_loaded"
     @PublishedIfChanged var cloudConnected = false
     @PublishedIfChanged var cloudSaving = false
     @PublishedIfChanged var cloudStatus = "Checking cloud settings…"
@@ -381,15 +384,22 @@ final class SettingsLoader: ObservableObject {
 
     let cloudPresets = [
         CloudProviderPreset(id: "openrouter", label: "OpenRouter", provider: "openrouter",
-                            baseURL: "https://openrouter.ai", apiPrefix: "/api/v1"),
-        CloudProviderPreset(id: "openai", label: "OpenAI", provider: "openai-compatible",
-                            baseURL: "https://api.openai.com", apiPrefix: "/v1"),
+                            baseURL: "https://openrouter.ai", apiPrefix: "/api/v1",
+                            defaultModelID: "anthropic/claude-sonnet-4"),
         // The Gemini API's own provider: pinned by the service to Google's origin and
         // prefix, and its tool steps carry their thought signatures back.
         CloudProviderPreset(id: "gemini", label: "Gemini API", provider: "gemini",
-                            baseURL: "https://generativelanguage.googleapis.com", apiPrefix: "/v1beta/openai"),
+                            baseURL: "https://generativelanguage.googleapis.com", apiPrefix: "/v1beta/openai",
+                            defaultModelID: "gemini-2.5-flash"),
+        CloudProviderPreset(id: "openai", label: "OpenAI", provider: "openai-compatible",
+                            baseURL: "https://api.openai.com", apiPrefix: "/v1",
+                            defaultModelID: "gpt-4.1"),
+        CloudProviderPreset(id: "anthropic", label: "Anthropic", provider: "openai-compatible",
+                            baseURL: "https://api.anthropic.com", apiPrefix: "/v1",
+                            defaultModelID: "claude-sonnet-4-20250514"),
         CloudProviderPreset(id: "custom", label: "OpenAI-compatible", provider: "openai-compatible",
-                            baseURL: "", apiPrefix: "/v1"),
+                            baseURL: "", apiPrefix: "/v1",
+                            defaultModelID: ""),
     ]
     // No "Everything" option: running all of Harbor (Ask, Brief, mail sync,
     // memory, tool results) on the cloud model is too wide for one checkbox.
@@ -888,6 +898,8 @@ final class SettingsLoader: ObservableObject {
             preset = "gemini"
         } else if baseURL == "https://api.openai.com" {
             preset = "openai"
+        } else if baseURL == "https://api.anthropic.com" {
+            preset = "anthropic"
         } else if baseURL == "https://generativelanguage.googleapis.com" {
             // Saved by an earlier build as OpenAI-compatible: the next save uses the
             // Gemini API provider, which the service pins to this exact prefix.
@@ -902,8 +914,8 @@ final class SettingsLoader: ObservableObject {
         if connected && cloudTestOutcomeUnknown {
             status = "Provider configuration is present; the last connection test outcome remains unconfirmed. Test & Save again."
         }
+        let routerStatus = object["super_model_router"] as? String ?? "not_loaded"
         if superModel {
-            let routerStatus = object["super_model_router"] as? String
             if routerStatus == "unavailable" {
                 status += ". Super Model's privacy check is unavailable on this Mac, so Super Model requests stay local"
             } else if routerStatus != "ready" {
@@ -926,6 +938,7 @@ final class SettingsLoader: ObservableObject {
         setIfChanged(\.savedCloudRoles, roles)
         setIfChanged(\.cloudRoles, roles)
         setIfChanged(\.superModelEnabled, superModel)
+        setIfChanged(\.superModelRouterStatus, routerStatus)
         setIfChanged(\.cloudPreset, preset)
         setIfChanged(\.cloudStatus, status)
     }
@@ -1076,6 +1089,9 @@ final class SettingsLoader: ObservableObject {
                     cloudStatus += ". Restarting Harbor's engine on the cloud model…"
                     NotificationCenter.default.post(name: .harborRestartBackend, object: nil)
                 }
+                if let router = object["super_model_router"] as? String {
+                    superModelRouterStatus = router
+                }
                 if requestedSuperModel, object["super_model_router"] as? String != "ready" {
                     cloudStatus += ". Super Model's privacy check is getting ready; requests stay local until it is"
                 }
@@ -1110,6 +1126,34 @@ final class SettingsLoader: ObservableObject {
     /// `baseURL` is the provider the person was asked about (nil: whichever is saved).
     /// True once nothing of those kinds goes to that provider: the saved settings show them
     /// off, or the cloud was disconnected or pointed elsewhere in the meantime.
+    /// Quick 1-field Smart Hybrid setup: selects the provider preset (OpenRouter,
+    /// Gemini, OpenAI, or Anthropic), fills a sensible default model ID when none is
+    /// typed, stores the API key in Keychain via `PlatformCredentialStore`, and enables
+    /// Smart Hybrid (`super_model_enabled: true`) while keeping all personal roles local.
+    func connectSmartHybrid(presetID: String, apiKey: String, modelID: String = "") {
+        selectCloudPreset(presetID)
+        let chosenPreset = selectedPreset
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        cloudModelID = trimmedModel.isEmpty ? chosenPreset.defaultModelID : trimmedModel
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            cloudAPIKey = trimmedKey
+        }
+        cloudRoles = []
+        superModelEnabled = true
+        let key = CloudConsent.providerKey(preset: cloudPreset, baseURL: cloudBaseURL)
+        CloudConsent.record([CloudConsent.superModel], provider: key)
+        connectCloud()
+    }
+
+    /// Return from Smart Hybrid to 100% Local (Default) without losing the saved key
+    /// if the user only wants to turn off Smart Hybrid, or disconnect cleanly when requested.
+    func disableSmartHybridKeepLocal() {
+        Task { @MainActor in
+            _ = await switchOffCloudKinds([CloudConsent.superModel])
+        }
+    }
+
     func switchOffCloudKinds(_ kinds: [String], baseURL: String? = nil) async -> Bool {
         guard !cloudSaving, PendingCloudCredential.load() == nil,
               let saved = try? await request("GET", path: "inference/cloud") else { return false }
@@ -1624,7 +1668,7 @@ final class SettingsLoader: ObservableObject {
         }
         let state = on ? "Commands, file changes, drafts and mailbox tidying run without asking. Sending, "
                            + "calendar and contacts changes, deleting folders, AppleScript, skills and MCP tools still ask."
-                       : "Risky actions pause for your confirmation."
+                       : "Off by default — risky actions pause for your confirmation. Power users can turn this on to auto-run routine commands, file changes, drafts, and mailbox tidying without asking."
         guard let problem = fullAccessSaveProblem else { return state }
         return state + " " + problem
     }

@@ -5,6 +5,32 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func double(forKey defaultName: String) -> Double { (object(forKey: defaultName) as? NSNumber)?.doubleValue ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Double, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 // Pure checks for the first-run window: when it shows, and what step 1 says for
 // every engine, model and download state. No window, service or engine.
 @main
@@ -631,7 +657,8 @@ struct FirstRunSetupChecks {
               && NotchPermissionPage.next(.calendar, .notAsked, unanswered: true).contains("didn't show"),
               "A question that hasn't landed says so")
         // Quit & Reopen brings the page back once, only soon after the Settings page opened.
-        let resume = UserDefaults(suiteName: "harbor.permissionPage.checks.\(UUID().uuidString)")!
+        let resume = EphemeralDefaults()
+        defer { resume.removePersistentDomain(forName: "harbor.permissionPage.checks") }
         let clicked = Date(timeIntervalSince1970: 1_000_000)
         NotchPermissionPage.noteResume(.fullDiskAccess, defaults: resume, now: clicked)
         check(NotchPermissionPage.takeResume(defaults: resume, now: clicked.addingTimeInterval(60)) == .fullDiskAccess
@@ -1961,11 +1988,12 @@ struct FirstRunSetupChecks {
         check(useLog.contains("starts on") && useLog.contains("90 days") && useLog.contains("Turn it off in Settings"),
               "First run: Learn from my use is on, kept 90 days, and where to turn it off")
         let fullAccess = FirstRunSetupView.fullAccessLine
-        check(fullAccess.hasPrefix("Full access starts on")
-              && fullAccess.contains("without asking")
+        check(fullAccess.hasPrefix("Harbor asks before acting by default")
+              && fullAccess.contains("opt in to Full access")
+              && fullAccess.contains("auto-run routine commands and file changes")
               && fullAccess.contains("still asks before it sends mail or messages")
               && fullAccess.contains("Settings \u{203A} Privacy \u{203A} What Harbor may do"),
-              "First run: Full access is on, what that means, and where to turn it off")
+              "First run: Full access is opt-in, explains what it auto-runs, and says where to turn it on")
         check(FirstRunSetupView.ageLine == "Harbor is for people 18 and over.",
               "First run: the privacy policy link carries the minimum age")
         // Settings › Change engine: "My installed oMLX" only when there is one to run.

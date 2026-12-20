@@ -632,6 +632,11 @@ async def tick(client, now: float | None = None, *, pressure: str | None = None,
             reason = "pressure" if level == CRITICAL else "idle"
         note_parked(reason, now)
         log.info("memory saver: unloaded %s (%s)", model, _state.last_reason)
+        try:
+            from service import memory_trim
+            memory_trim.trim(aggressive=True)
+        except Exception:  # noqa: BLE001 — non-model trim is always best-effort
+            pass
     elif action == OPEN_WINDOW:
         if view is not None and view.others:
             return LEAVE               # a load could evict them: try again next tick

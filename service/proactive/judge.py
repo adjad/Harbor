@@ -577,6 +577,9 @@ async def judge(survivors: list[dict], sched: dict, reply_fn, abort, *, now: flo
         try:
             reply = await reply_fn(_system(), "<<<LINES\n" + material + "\nLINES>>>", abort, TOKENS)
         except Exception as exc:  # noqa: BLE001 — the rule items stand in
+            from service.inference.inference_errors import is_engine_unavailable
+            if is_engine_unavailable(exc):
+                return "standdown", [], ""
             print(f"[proactive] judge reply failed ({type(exc).__name__}: {str(exc)[:120]}); ranking by rule",
                   flush=True)
             reply = ""

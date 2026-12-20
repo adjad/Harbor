@@ -5,6 +5,32 @@
 import AppKit
 import Foundation
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func double(forKey defaultName: String) -> Double { (object(forKey: defaultName) as? NSNumber)?.doubleValue ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Double, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 @main
 struct RelaunchSpeedChecks {
     @MainActor static func main() {
@@ -45,7 +71,7 @@ struct RelaunchSpeedChecks {
 
         // Back on the same page.
         let suite = "harbor.relaunch-speed-checks.\(getpid())"
-        guard let defaults = UserDefaults(suiteName: suite) else { fputs("FAIL: defaults\n", stderr); exit(1) }
+        let defaults = EphemeralDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         typealias Window = PrivacyRelaunch.ReopenWindow

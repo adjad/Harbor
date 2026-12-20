@@ -1,6 +1,32 @@
 import Carbon.HIToolbox
 import Foundation
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func integer(forKey defaultName: String) -> Int { (object(forKey: defaultName) as? NSNumber)?.intValue ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Int, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 // Pure checks for the Ask shortcut (app/Sources/HarborApp/AskShortcut.swift):
 // what a recorded key may be, how it is written and saved, and the voice key
 // that goes with it. Registers no hot key and never touches real defaults.
@@ -149,7 +175,8 @@ struct AskShortcutChecks {
 
         // Saving through UserDefaults: ⌥ Space leaves nothing; a label goes and comes back.
         let suite = "harbor.askShortcutChecks.\(UInt32.random(in: 0...UInt32.max))"
-        if let defaults = UserDefaults(suiteName: suite) {
+        do {
+            let defaults = EphemeralDefaults()
             defer { defaults.removePersistentDomain(forName: suite) }
             labelled.save(defaults)
             check(defaults.string(forKey: AskShortcut.labelKey) == "A", "The label is saved")
@@ -162,8 +189,6 @@ struct AskShortcutChecks {
             check(defaults.object(forKey: AskShortcut.keyCodeKey) == nil && defaults.object(forKey: AskShortcut.modifiersKey) == nil
                   && defaults.object(forKey: AskShortcut.labelKey) == nil && AskShortcut.stored(defaults) == standard,
                   "⌥ Space stores nothing")
-        } else {
-            check(false, "A scratch defaults suite")
         }
 
         // The ISO key beside left ⇧ and the JIS ¥ and _ keys may be the shortcut too.
@@ -235,7 +260,7 @@ struct AskShortcutChecks {
         check(macOS[cmdShiftSpace] == "a macOS shortcut", "A macOS key set on ⌘ ⇧ Space is passed over")
         // Kept: the person's own key is never re-picked; a picked default stays, and is replaced by any saved key.
         let chainSuite = "harbor.askShortcutChecks.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: chainSuite)!
+        let defaults = EphemeralDefaults()
         defer { defaults.removePersistentDomain(forName: chainSuite) }
         check(!AskShortcut.chosenByPerson(defaults) && AskShortcut.stored(defaults) == standard, "Fresh: ⌥ Space, not the person's")
         AskShortcut.saveAutoPicked(cmdShiftSpace, defaults)

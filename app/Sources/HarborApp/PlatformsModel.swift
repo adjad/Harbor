@@ -57,13 +57,17 @@ struct PlatformInfo: Identifiable, Equatable {
     var saved: [String: Bool] = [:]
     var discovered = 0
     var selectedCount = 0
+    /// Three-state capability mode for WhatsApp ("off" | "read_only" | "read_and_send"); empty for other platforms.
+    var mode = ""
+    var sendAllowedByBuild = false
 
     var anySaved: Bool { saved.values.contains(true) }
 
     /// The status line under the platform's name.
     var statusLine: String {
         if !connected { return detail.isEmpty ? "Not connected" : detail }
-        let who = accountLabel.isEmpty ? "Connected" : "Connected to \(accountLabel)"
+        let base = accountLabel.isEmpty ? "Connected" : "Connected to \(accountLabel)"
+        let who = mode == "read_only" ? "\(base) (read-only)" : base
         switch storeState {
         case "syncing": return who + " · reading…"
         case "unavailable": return storeReason.isEmpty ? who + " · can't read right now" : storeReason
@@ -112,6 +116,8 @@ enum PlatformsParse {
         let channels = row["channels"] as? [String: Any] ?? [:]
         info.discovered = channels["discovered"] as? Int ?? 0
         info.selectedCount = channels["selected"] as? Int ?? 0
+        info.mode = row["mode"] as? String ?? ""
+        info.sendAllowedByBuild = row["send_allowed_by_build"] as? Bool ?? info.canSend
         return info
     }
 
@@ -419,9 +425,14 @@ final class PlatformsModel: ObservableObject {
     }
 
     func connect(_ id: String) async {
+        await connect(id, mode: nil)
+    }
+
+    func connect(_ id: String, mode: String?) async {
         busy.insert(id)
         defer { busy.remove(id) }
-        let reply = await request("POST", "platforms/\(id)/connect", body: [:]) as? [String: Any]
+        let payload: [String: Any] = mode.map { ["mode": $0] } ?? [:]
+        let reply = await request("POST", "platforms/\(id)/connect", body: payload) as? [String: Any]
         if live && reply == nil { notes[id] = "Harbor couldn't reach its service. Try again." }
         if let reply, let info = PlatformsParse.platform(reply) {
             replace(info)
@@ -430,6 +441,25 @@ final class PlatformsModel: ObservableObject {
                 notes[id] = nil
                 await loadChannels(id, rediscover: true)
                 if info.nativeReader { await readNow(id, untilChats: true) }
+            }
+        }
+    }
+
+    func setMode(_ id: String, mode: String) async {
+        busy.insert(id)
+        defer { busy.remove(id) }
+        let reply = await request("POST", "platforms/\(id)/mode", body: ["mode": mode]) as? [String: Any]
+        if live && reply == nil {
+            notes[id] = "Harbor couldn't reach its service. Try again."
+            return
+        }
+        if let reply, let info = PlatformsParse.platform(reply) {
+            replace(info)
+            if reply["ok"] as? Bool != true, let err = reply["error"] as? String, !err.isEmpty {
+                notes[id] = err
+            } else {
+                notes[id] = nil
+                if info.connected && info.nativeReader { await readNow(id, untilChats: false) }
             }
         }
     }

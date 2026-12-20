@@ -14,6 +14,9 @@ struct QueuedPrompt: Equatable {
     var document: QueuedDocument? = nil
     /// What a screen capture shows ("Safari — Pricing"); nil otherwise.
     var imageLabel: String? = nil
+    /// Explicit, user-consented escalation from a local reply ("Retry with Cloud").
+    var forceCloud: Bool = false
+    var cloudConsentConfirmed: Bool = false
 }
 
 extension QueuedPrompt {

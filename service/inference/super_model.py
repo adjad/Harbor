@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import html
 import re
+import time
 import unicodedata
 from urllib.parse import unquote
 import threading
@@ -56,7 +57,9 @@ _agent = None
 _agent_lock = threading.Lock()
 _loading = False
 _load_failed = False
+_last_used_at: float = 0.0
 _warm_task: asyncio.Task | None = None
+LAYA_IDLE_UNLOAD_S = 600.0
 
 # These are non-negotiable policy checks rather than a semantic taxonomy.
 # Everything nuanced is delegated to local Laya and uncertainty fails local.
@@ -115,11 +118,13 @@ _QUESTIONS = {
 def _load_agent():
     from service.inference.remote_policy import require_local_models_disabled
     require_local_models_disabled("Local Laya classifier")
-    global _agent, _loading, _load_failed
+    global _agent, _loading, _load_failed, _last_used_at
     if _agent is not None:
+        _last_used_at = time.monotonic()
         return _agent
     with _agent_lock:
         if _agent is not None:
+            _last_used_at = time.monotonic()
             return _agent
         _loading = True
         try:
@@ -132,12 +137,34 @@ def _load_agent():
                 compute_units="cpu_gpu",
             )
             _load_failed = False
+            _last_used_at = time.monotonic()
             return _agent
         except Exception:  # noqa: BLE001 - every setup/runtime failure fails local
             _load_failed = True
             raise
         finally:
             _loading = False
+
+
+def unload_if_idle(*, idle_seconds: float = LAYA_IDLE_UNLOAD_S) -> bool:
+    """Release the local Laya CoreML classifier after idle_seconds of non-use."""
+    global _agent, _last_used_at
+    if _agent is None or _loading:
+        return False
+    if idle_seconds > 0 and _last_used_at and (time.monotonic() - _last_used_at) < idle_seconds:
+        return False
+    if not _agent_lock.acquire(blocking=False):
+        return False
+    try:
+        if _agent is None or _loading:
+            return False
+        if idle_seconds > 0 and _last_used_at and (time.monotonic() - _last_used_at) < idle_seconds:
+            return False
+        _agent = None
+        _last_used_at = 0.0
+        return True
+    finally:
+        _agent_lock.release()
 
 
 async def warm_laya_classifier() -> None:
@@ -156,14 +183,36 @@ def start_laya_warmup() -> None:
         _warm_task = asyncio.create_task(warm_laya_classifier())
 
 
+def _laya_package_available() -> bool:
+    import importlib.util
+    import sys
+    if "laya_coreml" in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec("laya_coreml") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def laya_router_status() -> str:
     if _agent is not None:
         return "ready"
-    if _loading:
-        return "loading"
-    if _load_failed:
+    if _loading or (_warm_task is not None and not _warm_task.done()):
+        return "warming"
+    if _load_failed or not _laya_package_available():
         return "unavailable"
     return "not_loaded"
+
+
+def is_private_reason(reason: str) -> bool:
+    """Whether a Super Model fail-local reason indicates private/personal/local context."""
+    low = (reason or "").lower()
+    if not low:
+        return False
+    return any(marker in low for marker in (
+        "private", "personal", "secret", "local tool", "computer access",
+        "conversation context", "page reference", "requested local", "active local skill",
+    ))
 
 
 def _predict_with_laya(prompt: str) -> tuple[float, float, float]:

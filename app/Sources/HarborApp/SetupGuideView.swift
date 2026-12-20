@@ -952,6 +952,9 @@ struct SetupGuideView: View {
                 modelSection(status)
                 searchSection(status)
                 otherEnginesSection(status)
+                if status.remoteOnly != true {
+                    OnboardingSmartHybridCard(refreshes: true, palette: palette)
+                }
                 testSection(status)
             } else if model.loading {
                 HStack(spacing: 8) {

@@ -1012,3 +1012,68 @@ def test_an_effect_word_past_the_64_character_cut_still_asks(full_access, regist
     (name,) = registered_mcp("server", tool)
     assert len(name) == 64 and "delete" not in name
     assert _tier(name) is policy.Tier.CONFIRM
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.moe/sessions.db",
+    "cat ~/.moe/facts.db",
+    "head ~/.moe/assistant.db",
+    "tail ~/.moe/sessions.db-wal",
+    "strings ~/.moe/mail_memory/index.db",
+    "cat ~/.moe/cache/messages.txt",
+    "cat ~/.moe/attention/state.json",
+    "head ~/.moe/daily-workspace/plan.json",
+    "tail ~/.moe/use-log/events.jsonl",
+    "awk '{print}' ~/.moe/audit.jsonl",
+    "cat ~/.moe/grants.json",
+    "cat ~/.ssh/id_rsa",
+    "cat $HARBOR_HOME/sessions.db",
+    "python3 -c \"print(open('~/.moe/sessions.db', 'rb').read())\"",
+    "node -e \"require('fs').readFileSync('~/.moe/facts.db')\"",
+    "perl -e \"open(F, '<', '~/.moe/audit.jsonl')\"",
+    "ruby -e \"File.read('~/.moe/cache/contacts.txt')\"",
+])
+def test_private_harbor_dbs_and_caches_never_auto_allow(monkeypatch, full, cmd):
+    monkeypatch.setattr(policy, "_FULL_ACCESS", full)
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(grants, "check", lambda *a, **k: "allow")
+    decision = policy.decide("shell", {"cmd": cmd}, tool="run_shell")
+    assert decision.tier is not policy.Tier.ALLOW, (full, cmd, decision)
+
+
+@pytest.mark.parametrize("rel", [
+    "sessions.db", "facts.db", "assistant.db", "mail_memory/index.db",
+    "cache/messages.txt", "attention/state.json", "daily-workspace/today.json",
+    "use-log/events.jsonl", "audit.jsonl", "grants.json",
+])
+def test_custom_harbor_home_paths_never_auto_allow_in_shell_or_fs_read(monkeypatch, tmp_path, rel):
+    from service import paths
+    custom = tmp_path / "custom-harbor-home"
+    monkeypatch.setattr(paths, "MOE_DIR", custom)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", True)
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(grants, "check", lambda *a, **k: "allow")
+    target = str(custom / rel)
+    assert policy.decide("fs_read", {"path": target}, tool="read_file").tier is policy.Tier.CONFIRM, rel
+    assert policy.decide("shell", {"cmd": f"cat {target}"}, tool="run_shell").tier is policy.Tier.CONFIRM, rel
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c 'print(1)'",
+    "node -e 'console.log(1)'",
+    "perl -e 'print 1'",
+    "ruby -e 'puts 1'",
+])
+def test_inline_interpreters_require_confirm_in_standard_mode(monkeypatch, cmd):
+    monkeypatch.setattr(policy, "_FULL_ACCESS", False)
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(grants, "check", lambda *a, **k: None)
+    assert policy.decide("shell", {"cmd": cmd}, tool="run_shell").tier is policy.Tier.CONFIRM
+
+
+def test_view_only_outbound_denial_uses_harbor_brand():
+    from service.agent.loop import _denied_outbound_text
+    text = _denied_outbound_text("view-only mode: email_send is disabled")
+    assert "Harbor is in view-only mode" in text
+    assert "Quayside" not in text

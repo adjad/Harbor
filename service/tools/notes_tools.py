@@ -491,7 +491,7 @@ def _end(key: str) -> str:
     return key
 
 
-@lru_cache(maxsize=65536)
+@lru_cache(maxsize=4096)
 def stem_keys(word: str) -> frozenset[str]:
     """Candidate stems for `word`; two words are 'the same' when their sets meet.
 

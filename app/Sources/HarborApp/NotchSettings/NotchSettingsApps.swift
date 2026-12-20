@@ -35,10 +35,12 @@ struct NotchSettingsApps: View {
         + "to answer you can go to that cloud provider, including other people's messages."
 
     /// WhatsApp has no official API for a person's own account (docs/platforms.md › WhatsApp).
-    static let whatsAppNote = "WhatsApp offers no official API for an app to read your messages or send "
-        + "them for you. Harbor reads the WhatsApp app's own store and sends by opening the chat with "
-        + "WhatsApp's link and pressing Return. WhatsApp's terms may not permit this, and WhatsApp "
-        + "could restrict your account."
+    /// Reading is 100% local SQLite (Full Disk Access, zero automation/scraping); sending is
+    /// an optional Accessibility opt-in.
+    static let whatsAppNote = "WhatsApp reading is 100% local: Harbor opens WhatsApp's own SQLite database "
+        + "on this Mac read-only via Full Disk Access, with zero automation, scraping, or unofficial "
+        + "network clients. Optional sending opens WhatsApp's link and presses Return via Accessibility "
+        + "— WhatsApp's terms may not permit automated sending, so sending stays off unless you opt in."
 
     /// Disconnect & erase: what goes (service/platforms/api.py disconnect: the stored
     /// messages, the chat list and choices, learned names, Keychain items) and the
@@ -131,6 +133,10 @@ struct NotchSettingsApps: View {
             if platform.setupKind == "full_disk_access" {
                 NotchSettingsChrome.hairline
                 accessRow(platform)
+                if platform.id == "whatsapp" && platform.connected {
+                    NotchSettingsChrome.hairline
+                    whatsAppSendRow(platform)
+                }
             } else {
                 ForEach(platform.fields.filter { !platform.connected || !(platform.saved[$0.account] ?? false) }) { field in
                     NotchSettingsChrome.hairline
@@ -226,10 +232,37 @@ struct NotchSettingsApps: View {
                     }
                 }
                 if !platform.connected {
-                    NotchSettingsChrome.pill("Turn on", primary: true) { Task { await apps.connect(platform.id) } }
-                        .disabled(apps.busy.contains(platform.id))
+                    NotchSettingsChrome.pill(platform.id == "whatsapp" ? "Turn on (Read-only)" : "Turn on",
+                                             primary: true) {
+                        Task { await apps.connect(platform.id, mode: platform.id == "whatsapp" ? "read_only" : nil) }
+                    }
+                    .disabled(apps.busy.contains(platform.id))
                 }
             }
+        }
+    }
+
+    /// Explicit opt-in for Accessibility-driven WhatsApp sending, kept separate from
+    /// 100% local read-only SQLite indexing.
+    private func whatsAppSendRow(_ platform: PlatformInfo) -> some View {
+        let sendingOn = platform.mode == "read_and_send"
+        let allowed = platform.sendAllowedByBuild
+        return NotchSettingsRow("Allow WhatsApp sending",
+                                help: "Reading is 100% local via Full Disk Access. Sending uses Accessibility to press Send in WhatsApp and requires explicit opt-in.",
+                                detailLines: nil) {
+            Text(!allowed ? "Read-only build: WhatsApp reading works 100% locally; automated sending is disabled."
+                 : sendingOn ? "Sending enabled (requires Accessibility). Harbor always asks on a card before sending."
+                 : "Off (read-only safe tier). Brief, Ask and Search read picked chats 100% locally.")
+        } control: {
+            Toggle("Allow WhatsApp sending", isOn: Binding(
+                get: { sendingOn },
+                set: { on in
+                    guard allowed, !apps.busy.contains(platform.id) else { return }
+                    Task { await apps.setMode(platform.id, mode: on ? "read_and_send" : "read_only") }
+                }))
+                .labelsHidden()
+                .toggleStyle(NotchSwitch())
+                .disabled(!allowed || apps.busy.contains(platform.id))
         }
     }
 

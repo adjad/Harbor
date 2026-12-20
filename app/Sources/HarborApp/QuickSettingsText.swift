@@ -86,7 +86,7 @@ struct EncoderResidency: Equatable {
 /// where the owner picks the chats Harbor reads), and everything else waits
 /// under Advanced, in groups that start closed.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, models, apps, privacy, advanced
+    case general, brief, models, phone, apps, privacy, advanced
 
     var id: String { rawValue }
 
@@ -95,6 +95,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .brief: return "Brief"
         case .models: return "Models"
+        case .phone: return "Phone"
         case .apps: return "Apps"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
@@ -105,10 +106,11 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// alone doesn't say where Text size went.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate, Tabs, and About Harbor: version, help and the privacy policy"
+        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate, Tabs, and About Harbor: version, updates, help and the privacy policy"
         case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
         case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
             + "the setup guide, and model folders and GPU power limits"
+        case .phone: return "Pair your iPhone with a QR code over Tailscale, check gateway status, and revoke paired devices"
         case .apps: return (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
             + ": connect, pick the chats Harbor reads, and disconnect and erase"
         case .privacy: return "Full access, acting for you, your Google accounts, Mac permissions and the privacy policy"
@@ -118,8 +120,8 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The switcher's rows: all on one line where they fit, otherwise two rows of three.
-    static let firstRow: [QuickSettingsSection] = [.general, .brief, .models]
+    /// The switcher's rows: all on one line where they fit, otherwise two balanced rows.
+    static let firstRow: [QuickSettingsSection] = [.general, .brief, .models, .phone]
     static let secondRow: [QuickSettingsSection] = [.apps, .privacy, .advanced]
 
     /// Sections that were merged away, and the one each now lives in, so a saved
@@ -205,7 +207,7 @@ enum QuickSettingsText {
         if pending { return (nil, "Updating · waiting for confirmation…") }
         switch on {
         case true?: return ("On", "Commands and file changes run without asking")
-        case false?: return ("Off", "Risky actions wait for you")
+        case false?: return ("Off", "Opt-in for power users · auto-runs routine commands and file changes")
         case nil: return (nil, "Not confirmed · Harbor may still act without asking")
         }
     }

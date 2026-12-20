@@ -94,8 +94,18 @@ def usable() -> bool:
         _usable = _ask()
         if not _usable and not _warned:
             _warned = True
-            log.warning("sandbox-exec cannot be applied here; run_shell runs without the write guard")
+            log.warning(
+                "WARNING: macOS sandbox-exec is unavailable here; run_shell cannot enforce "
+                "kernel read/write guards and all shell commands will require confirmation "
+                "(set HARBOR_SHELL_SANDBOX_STRICT=1 to fail closed)"
+            )
     return _usable
+
+
+def strict_mode() -> bool:
+    """Opt-in fail-closed mode on macOS (HARBOR_SHELL_SANDBOX_STRICT=1): refuse to run
+    shell commands when sandbox-exec is unavailable instead of falling back."""
+    return os.environ.get("HARBOR_SHELL_SANDBOX_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def app_bundle() -> Path | None:
@@ -186,9 +196,22 @@ def engine_ports() -> list[int]:
     return [port for port in dict.fromkeys(ports) if isinstance(port, int) and 1 <= port <= 65535]
 
 
+def denied_read_paths() -> list[Path]:
+    """Secret stores and Harbor internal DBs/caches that no shell command may read.
+    Reuses _NEVER_READ and _NEVER_READ_HARBOR from service/skills/sandbox.py."""
+    from service.paths import MOE_DIR
+    from service.skills.sandbox import _NEVER_READ, _NEVER_READ_HARBOR
+    home = Path.home()
+    paths = [Path(raw.replace("~", str(home), 1)) for raw in _NEVER_READ]
+    for moe in dict.fromkeys((Path(MOE_DIR), home / ".moe")):
+        paths += [moe / name for name in _NEVER_READ_HARBOR]
+    return list(dict.fromkeys(paths))
+
+
 def build_profile() -> str:
     """The sandbox profile: everything allowed, except writing under protected_roots(),
-    mounting over them, and reaching Harbor's own service or the local engines."""
+    mounting over them, reading secret stores or Harbor's internal DBs/caches, and
+    reaching Harbor's own service or the local engines."""
     folders, parents = [], []
     for root in protected_roots():
         for path in _spellings(root):
@@ -197,10 +220,15 @@ def build_profile() -> str:
     folders = list(dict.fromkeys(folders))
     # A parent's exact path only: renaming or replacing it is refused, files in it are not.
     parents = [path for path in dict.fromkeys(parents) if path not in folders]
+    read_denied: list[Path] = []
+    for target in denied_read_paths():
+        read_denied.extend(_spellings(target))
+    read_denied = list(dict.fromkeys(read_denied))
     lines = ["(version 1)", "(allow default)"]
     for what in ("file-write*", "file-mount"):
         lines += [f'(deny {what} (subpath "{_q(path)}"))' for path in folders]
         lines += [f'(deny {what} (literal "{_q(path)}"))' for path in parents]
+    lines += [f'(deny file-read* (subpath "{_q(path)}"))' for path in read_denied]
     ports = dict.fromkeys([*harbor_ports(), *engine_ports()])
     lines += [f'(deny network-outbound (remote ip "localhost:{port}"))' for port in ports]
     # An engine may listen on this Mac's LAN address too, which "localhost" does not
@@ -215,11 +243,13 @@ class GuardUnavailable(RuntimeError):
     """No write guard can be applied on this host, and nothing runs without one."""
 
 
-def contain(argv: list[str], *, read_only: bool = False) -> tuple[list[str], bool]:
-    """`argv` to run under the write guard, and whether the guard is on. On Linux the
+def contain(argv: list[str], *, read_only: bool = False, strict: bool | None = None) -> tuple[list[str], bool]:
+    """`argv` to run under the write/read guard, and whether the guard is on. On Linux the
     guard is the whole sandbox (service/linux/sandbox.py), `read_only` the stricter one for
     the fixed commands that only look, and where none works this refuses (GuardUnavailable)
-    instead of running unguarded."""
+    instead of running unguarded. On macOS, pass strict=True or set
+    HARBOR_SHELL_SANDBOX_STRICT=1 to fail closed with GuardUnavailable if sandbox-exec is
+    unavailable."""
     from service import hostplatform
     if hostplatform.IS_LINUX:
         from service.linux import sandbox
@@ -228,12 +258,15 @@ def contain(argv: list[str], *, read_only: bool = False) -> tuple[list[str], boo
         except sandbox.Unavailable as error:
             raise GuardUnavailable(str(error)) from None
     if not usable():
+        if strict if strict is not None else strict_mode():
+            raise GuardUnavailable("macOS shell sandbox (sandbox-exec) is unavailable and strict mode is enabled")
         return list(argv), False
     return [SANDBOX_EXEC, "-p", build_profile(), *argv], True
 
 
 _NOTE = ("[note] Harbor's shell cannot change or mount over Harbor's own data folder or the "
-         "Keychains folder, cannot call Harbor's own local service, and a command run from it "
+         "Keychains folder, cannot read saved credentials or Harbor's private databases, "
+         "cannot call Harbor's own local service, and a command run from it "
          "cannot start a sandbox of its own (`swift build` needs --disable-sandbox). "
          "\"Operation not permitted\" above may be that guard. Do not retry it another way; "
          "tell the person what was refused.")

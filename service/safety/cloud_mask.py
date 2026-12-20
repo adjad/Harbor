@@ -28,6 +28,16 @@ import json
 import re
 from typing import Any, Iterable, Iterator
 
+_SECRET_WORD_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+_SECRET = "|".join((
+    _SECRET_WORD_START + r"sk-or-v1-[A-Za-z0-9]{20,}",
+    _SECRET_WORD_START + r"sk-ant-[A-Za-z0-9_-]{20,}",
+    _SECRET_WORD_START + r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}",
+    _SECRET_WORD_START + r"gh[pousr]_[A-Za-z0-9]{20,}",
+    r"github_pat_[A-Za-z0-9_]{40,}",
+    r"AKIA[0-9A-Z]{16}",
+    r"AIza[0-9A-Za-z_-]{35}",
+))
 _EMAIL = r"(?<![\w.+%-])[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}"
 _CARD = r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"
 # An international number must start with "+"; a national one is the 3-3-4 shape.
@@ -37,11 +47,14 @@ _PHONE_NATIONAL = r"(?<![\w+.-])(?:1[ .-]?)?(?:\(\d{3}\)[ ]?|\d{3}[ .-])\d{3}[ .
 # Ten digits with no separators ("4155550134"): only the North American shape (area code and
 # exchange start 2-9), so an epoch timestamp or an order number starting with 1 or 0 is left alone.
 _PHONE_BARE = r"(?<![\w+.-])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![\w-])"
+# US Social Security Number (3-2-4 with hyphens, spaces, or bare 9 digits; invalid prefixes excluded).
+_SSN = r"(?<![\w-])(?!000|666|9\d\d)\d{3}[-\s]?(?!00)\d{2}[-\s]?(?!0000)\d{4}(?![\w-])"
 _DETECT = re.compile(
-    f"(?P<email>{_EMAIL})|(?P<card>{_CARD})|(?P<phone>{_PHONE_INTL}|{_PHONE_NATIONAL}|{_PHONE_BARE})")
+    f"(?P<secret>{_SECRET})|(?P<email>{_EMAIL})|(?P<card>{_CARD})"
+    f"|(?P<phone>{_PHONE_INTL}|{_PHONE_NATIONAL}|{_PHONE_BARE})|(?P<ssn>{_SSN})")
 _NAME_KIND = "NAME"
 # A model may write a placeholder back in another case ("[email_1]"); it is still that value.
-_PLACEHOLDER = re.compile(r"\[(EMAIL|PHONE|NUMBER|NAME)_(\d+)\]", re.IGNORECASE)
+_PLACEHOLDER = re.compile(r"\[(EMAIL|PHONE|NUMBER|NAME|SSN|SECRET)_(\d+)\]", re.IGNORECASE)
 # The longest placeholder is "[NUMBER_999999]"; anything longer is not one.
 _PARTIAL = re.compile(r"\[[A-Za-z]{0,6}(?:_\d{0,6})?")
 _MAX_PARTIAL = 16
@@ -71,6 +84,7 @@ class Masker:
         self._names: list[str] = []
         self._name_set: set[str] = set()
         self._seeded: tuple[str, ...] | None = None
+        self.seed_known_names()
 
     # The mapping must never leak through a log line, a debug dump or a copy.
     def __repr__(self) -> str:
@@ -122,6 +136,8 @@ class Masker:
 
     def _replace(self, match: re.Match) -> str:
         text = match.group(0)
+        if match.group("secret"):
+            return self._placeholder("SECRET", text, text)
         if match.group("email"):
             return self._placeholder("EMAIL", text.lower(), text)
         digits = re.sub(r"\D", "", text)
@@ -129,6 +145,8 @@ class Masker:
             if 13 <= len(digits) <= 19 and _luhn(digits):
                 return self._placeholder("NUMBER", digits, text)
             return text
+        if match.group("ssn"):
+            return self._placeholder("SSN", digits, text)
         if 8 <= len(digits) <= 15:
             return self._placeholder("PHONE", ("+" if text.startswith("+") else "") + digits, text)
         return text
@@ -296,16 +314,69 @@ class StreamUnmasker:
 # ---- per-conversation registry (memory only) ----
 
 _current: ContextVar[str | None] = ContextVar("harbor_cloud_mask_conversation", default=None)
+_turn_placeholders: ContextVar[set[str] | None] = ContextVar("harbor_cloud_mask_turn_placeholders", default=None)
 _registry: "OrderedDict[str, Masker]" = OrderedDict()
+
+
+def _collect_placeholders(value: Any, known: dict[str, str], found: set[str], _depth: int = 0) -> None:
+    if _depth > _MAX_DEPTH or not known:
+        return
+    if isinstance(value, str):
+        if "[" in value:
+            for match in _PLACEHOLDER.finditer(value):
+                token = f"[{match.group(1).upper()}_{match.group(2)}]"
+                if token in known:
+                    found.add(token)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                _collect_placeholders(k, known, found, _depth + 1)
+            _collect_placeholders(v, known, found, _depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_placeholders(item, known, found, _depth + 1)
+
+
+def count_masked_entities(masker: Masker, messages: list[dict[str, Any]]) -> int:
+    """Return how many distinct known placeholders appear in masked `messages`."""
+    found: set[str] = set()
+    _collect_placeholders(messages, masker._reverse, found)
+    return len(found)
+
+
+def record_masked_messages(masker: Masker, messages: list[dict[str, Any]]) -> int:
+    """Record distinct known placeholders seen in outbound cloud messages for this turn."""
+    found: set[str] = set()
+    _collect_placeholders(messages, masker._reverse, found)
+    bucket = _turn_placeholders.get()
+    if bucket is not None and found:
+        bucket.update(found)
+    return len(found)
+
+
+def turn_masked_count() -> int:
+    """Number of distinct masked entities sent to cloud during the active turn."""
+    bucket = _turn_placeholders.get()
+    return len(bucket) if bucket is not None else 0
+
+
+def preview_mask(text: str) -> tuple[str, int]:
+    """Locally preview PII masking for `text` without mutating any live conversation mapping."""
+    temp = Masker()
+    temp.seed_known_names()
+    masked = temp.mask(text or "")
+    return masked, len(temp)
 
 
 @contextmanager
 def conversation(key: str | None) -> Iterator[None]:
     """Bind the conversation whose mapping requests made inside this block use."""
     token = _current.set(str(key) if key else None)
+    turn_token = _turn_placeholders.set(set())
     try:
         yield
     finally:
+        _turn_placeholders.reset(turn_token)
         _current.reset(token)
 
 
@@ -340,6 +411,7 @@ def masker_for(key: str | None) -> Masker | None:
 _NAMES_TTL_S = 60.0
 _EMPTY_NAMES_TTL_S = 5.0
 _names_cache: tuple[float, tuple[str, ...]] = (0.0, ())
+_names_cache_modules: tuple[bool, bool] = (False, False)
 _COMMON_WORDS = frozenset("""
     january february march april may june july august september october november december
     monday tuesday wednesday thursday friday saturday sunday today tomorrow
@@ -367,6 +439,68 @@ def _is_organisation(full: str) -> bool:
     return bool(set(words) & _ORG_WORDS_WEAK) and (bool({"of", "the"} & set(words)) or len(words) >= 3)
 
 
+def _disk_contact_names() -> list[str]:
+    """Read-only load of locally cached contact names (~/.moe/cache/contacts.txt)
+    without importing heavy tool modules."""
+    names: list[str] = []
+    try:
+        from service.paths import MOE_DIR
+        raw = (MOE_DIR / "cache" / "contacts.txt").read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            for value in data.values():
+                if not isinstance(value, str):
+                    continue
+                for part in value.split(" / "):
+                    part = part.strip()
+                    if part:
+                        names.append(part)
+    except Exception:  # noqa: BLE001 - best-effort read-only cache lookup
+        pass
+    return names
+
+
+def _disk_platform_names() -> list[str]:
+    """Read-only load of selected chat DM labels and inbound sender names from
+    ~/.moe/platforms/ without importing platform adapters."""
+    names: list[str] = []
+    try:
+        from service.paths import MOE_DIR
+        root = MOE_DIR / "platforms"
+        sel_path = root / "selection.json"
+        if not sel_path.is_file():
+            return names
+        sel = json.loads(sel_path.read_text(encoding="utf-8"))
+        if not isinstance(sel, dict):
+            return names
+        for pid, entry in sel.items():
+            if not isinstance(entry, dict):
+                continue
+            chosen = {str(s) for s in (entry.get("selected") or [])}
+            if not chosen:
+                continue
+            for ch in entry.get("channels") or []:
+                if (isinstance(ch, dict) and ch.get("kind") == "dm"
+                        and str(ch.get("id") or "") in chosen and isinstance(ch.get("label"), str)):
+                    names.append(ch["label"])
+            msg_path = root / str(pid) / "messages.json"
+            if msg_path.is_file():
+                try:
+                    msgs = json.loads(msg_path.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    msgs = []
+                for msg in msgs if isinstance(msgs, list) else []:
+                    if not isinstance(msg, dict) or str(msg.get("channel_id") or "") not in chosen:
+                        continue
+                    if msg.get("direction") == "in" and isinstance(msg.get("sender_name"), str):
+                        names.append(msg["sender_name"])
+                    if msg.get("channel_kind") == "dm" and isinstance(msg.get("channel_label"), str):
+                        names.append(msg["channel_label"])
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
 def _name_sources() -> list[str]:
     """Raw names from on-device sources only; nothing here is fetched or synced."""
     names: list[str] = []
@@ -375,7 +509,6 @@ def _name_sources() -> list[str]:
         names += [user_name(), _preferred_name()]
     except Exception:  # noqa: BLE001 - masking is best-effort and never fails a request
         pass
-    # Contacts as the Messages sync already holds them; never imported (or read) here.
     import sys
     messages = sys.modules.get("service.tools.imessage_tools")
     if messages is not None:
@@ -383,24 +516,32 @@ def _name_sources() -> list[str]:
             names += list(messages.contact_names())
         except Exception:  # noqa: BLE001
             pass
-    # People in the WhatsApp/Slack/Discord chats already held; never loaded here.
+    else:
+        names += _disk_contact_names()
     chats = sys.modules.get("service.platforms.store")
     if chats is not None:
         try:
             names += list(chats.sender_names())
         except Exception:  # noqa: BLE001
             pass
+    else:
+        names += _disk_platform_names()
     return names
 
 
 def known_names() -> tuple[str, ...]:
-    """Full names and their parts to mask, cached for a minute."""
-    global _names_cache
+    """Full names and their parts to mask, cached for a minute and invalidated
+    immediately whenever imessage_tools or platforms.store is imported."""
+    global _names_cache, _names_cache_modules
+    import sys
     import time
     now = time.monotonic()
     stamp, cached = _names_cache
+    loaded = ("service.tools.imessage_tools" in sys.modules,
+              "service.platforms.store" in sys.modules)
     # An empty list only briefly: the Messages sync may not have loaded contacts yet.
-    if stamp and now - stamp < (_NAMES_TTL_S if cached else _EMPTY_NAMES_TTL_S):
+    if (stamp and loaded == _names_cache_modules
+            and now - stamp < (_NAMES_TTL_S if cached else _EMPTY_NAMES_TTL_S)):
         return cached
     out: dict[str, None] = {}
     for raw in _name_sources():
@@ -417,6 +558,7 @@ def known_names() -> tuple[str, ...]:
     if names == cached:
         names = cached                       # same object: a Masker skips re-adding
     _names_cache = (now, names)
+    _names_cache_modules = loaded
     return names
 
 

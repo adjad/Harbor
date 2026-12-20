@@ -123,23 +123,35 @@ _READ_DENY_ROOTS = [
 # and these are the paths where a mistake is unrecoverable rather than annoying.
 _NEVER_READ = [
     "~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.config/gh", "~/.config/gcloud",
-    "~/Library/Keychains",
-    "~/.moe/sessions.db", "~/.moe/facts.db", "~/.moe/assistant.db",
+    "~/.kube", "~/Library/Keychains",
+    "~/.moe/sessions.db", "~/.moe/sessions.db-wal", "~/.moe/sessions.db-shm", "~/.moe/sessions.db-journal",
+    "~/.moe/facts.db", "~/.moe/facts.db-wal", "~/.moe/facts.db-shm", "~/.moe/facts.db-journal",
+    "~/.moe/assistant.db", "~/.moe/assistant.db-wal", "~/.moe/assistant.db-shm", "~/.moe/assistant.db-journal",
     "~/.moe/gmail.json", "~/.moe/mcp.json", "~/.moe/google_workspace", "~/.moe/grants.json",
-    "~/.moe/access_mode.json", "~/.moe/phone_gateway",
+    "~/.moe/access_mode.json", "~/.moe/act_for_me.json", "~/.moe/act_for_me_asked.json",
+    "~/.moe/phone_gateway",
+    "~/.moe/mail_memory", "~/.moe/cache", "~/.moe/attention",
+    "~/.moe/daily-workspace", "~/.moe/use-log", "~/.moe/audit.jsonl",
 ]
 # The same Harbor files under HARBOR_HOME, when it points somewhere else.
-_NEVER_READ_HARBOR = ["sessions.db", "facts.db", "assistant.db", "gmail.json", "mcp.json",
-                    "google_workspace", "grants.json", "access_mode.json",
-                    # the phone gateway's link key and paired-device secrets (pentest #20)
-                    "phone_gateway"]
+_NEVER_READ_HARBOR = [
+    "sessions.db", "sessions.db-wal", "sessions.db-shm", "sessions.db-journal",
+    "facts.db", "facts.db-wal", "facts.db-shm", "facts.db-journal",
+    "assistant.db", "assistant.db-wal", "assistant.db-shm", "assistant.db-journal",
+    "gmail.json", "mcp.json", "google_workspace", "grants.json", "access_mode.json",
+    "act_for_me.json", "act_for_me_asked.json",
+    # the phone gateway's link key and paired-device secrets (pentest #20)
+    "phone_gateway",
+    "mail_memory", "cache", "attention", "daily-workspace", "use-log", "audit.jsonl",
+]
 
-# Network: a skill tool may reach the internet (a weather skill must), but not
-# this Mac's own services. Harbor's API on 127.0.0.1:8765 treats some requests
-# as the user's own tap, and oMLX takes load/unload commands; neither is a
-# skill's business. Verified: with this rule a loopback connect fails with
-# EPERM while an outside host still connects.
+# Network: by default a skill tool without declared `network: true` capability
+# gets NO outbound IP network access at all (blocking IPv4, IPv6, and
+# IPv4-mapped IPv6 LAN bypasses like `::ffff:<lan-ip>:<port>`). Even when
+# `network: true` is declared, loopback (`localhost:*`) and Harbor/engine ports
+# (`*:<port>`) remain unconditionally denied across all address families.
 _NETWORK_DENY = ['(deny network-outbound (remote ip "localhost:*"))']
+_NETWORK_DENY_ALL = ['(deny network-outbound (remote ip "*:*"))']
 
 
 _probe_cache: dict[str, str] = {}
@@ -204,7 +216,8 @@ def _q(path: Path) -> str:
 
 
 def build_profile(skill_dir: Path, read_scopes: list[Path],
-                  write_scopes: list[Path], apple_events: list[str] | None = None) -> str:
+                  write_scopes: list[Path], apple_events: list[str] | None = None,
+                  *, network: bool = False) -> str:
     """A sandbox profile allowing reads/writes only within the given scopes.
 
     The skill's own folder is readable but never writable: it holds the
@@ -215,6 +228,11 @@ def build_profile(skill_dir: Path, read_scopes: list[Path],
     `apple_events` is a list of bundle ids (apple_event_destinations) the tool
     may send Apple Events to, and nothing else; empty keeps every Apple Event
     denied.
+
+    `network` defaults to False: skills without declared `network` capability
+    cannot make outbound IP connections (including IPv4-mapped IPv6 LAN
+    connections such as `::ffff:<lan-ip>:<port>`). Harbor's and the local
+    engines' ports stay unconditionally denied even when `network` is True.
     """
     home = Path.home()
     scratch = scratch_dir(skill_dir)
@@ -265,8 +283,13 @@ def build_profile(skill_dir: Path, read_scopes: list[Path],
     for p in dict.fromkeys(_spellings([skill_dir, SKILLS_DIR, TRUST_PATH])):
         lines.append(f'(deny file-write* (subpath "{_q(Path(p))}"))')
     lines.extend(_NETWORK_DENY)
+    if not network:
+        # Block all outbound IPv4, IPv6, and IPv4-mapped IPv6 (::ffff:0.0.0.0/96)
+        # connections when the skill has not declared network capability.
+        lines.extend(_NETWORK_DENY_ALL)
     # Harbor's and the engines' ports on every address, not only loopback: either
-    # may listen on this Mac's LAN address too (candidate review #4).
+    # may listen on this Mac's LAN address too (candidate review #4), and "*"
+    # covers IPv4, IPv6, and IPv4-mapped IPv6 unconditionally.
     from service.safety import shell_sandbox
     try:
         ports = dict.fromkeys([*shell_sandbox.harbor_ports(), *shell_sandbox.engine_ports()])

@@ -714,6 +714,10 @@ struct ChatMessageRow: View {
         message.isLive && message.text.isEmpty && message.tools.isEmpty && message.approval == nil && message.draft == nil
     }
 
+    private var liveStatusText: String? {
+        showsThinking ? nil : message.liveStatusText
+    }
+
     private var assistant: some View {
         HStack(alignment: .top, spacing: 14) {
             ChatOrb(size: 20, thinking: message.isLive).padding(.top, 2)
@@ -748,8 +752,8 @@ struct ChatMessageRow: View {
                 if message.draft != nil {
                     ChatDraftCard(message: message, store: store, conversation: conversation)
                 }
-                if message.phase == .streaming && message.status.isEmpty == false {
-                    Text(message.status).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
+                if let liveStatus = liveStatusText {
+                    Text(liveStatus).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.text3)
                 }
                 let copyText = AnswerCopy.text(message.text, finished: message.phase == .done, isError: message.isError,
                                                awaitsDecision: message.approval?.state == .pending

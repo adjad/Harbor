@@ -62,6 +62,10 @@ _LINE_LIMIT_BYTES = 16 * 1024 * 1024
 _HANDSHAKE_TIMEOUT_S = 20.0
 _CALL_TIMEOUT_S = 90.0
 _MAX_RESULT_CHARS = 8000
+# Idle timeout before sleeping the heavy google_workspace MCP subprocess
+# (reclaiming its Python child process and retiring its temp credential files
+# until the next Workspace tool call wakes it transparently).
+_IDLE_SLEEP_S = 900.0
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -90,10 +94,16 @@ class MCPServer:
         self._reader: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
+        self._wake_lock = self._start_lock
         self.last_used_at: float | None = None
+        self._last_used_at: float = 0.0
+        self._in_flight: int = 0
+        self.sleeping: bool = False
 
     def touch(self, now: float | None = None) -> None:
-        self.last_used_at = time.monotonic() if now is None else now
+        stamp = time.monotonic() if now is None else now
+        self.last_used_at = stamp
+        self._last_used_at = stamp
 
     @property
     def running(self) -> bool:
@@ -151,6 +161,7 @@ class MCPServer:
             await self.stop()
             return False
         self.error = ""
+        self.sleeping = False
         self.touch()
         return True
 
@@ -232,7 +243,38 @@ class MCPServer:
         finally:
             self._pending.pop(mid, None)
 
+    async def ensure_running(self) -> bool:
+        """Wake a sleeping MCP server on demand before a tool call."""
+        if self.running:
+            return True
+        if not self.sleeping:
+            return False
+        async with self._wake_lock:
+            if self.running:
+                return True
+            if not self.sleeping:
+                return False
+            return await self.start()
+
+    async def sleep_if_idle(self, idle_seconds: float = _IDLE_SLEEP_S) -> bool:
+        """Stop an idle subprocess while preserving its registered tool specs."""
+        if not self.running or self._in_flight > 0 or self._pending:
+            return False
+        if idle_seconds > 0 and self._last_used_at and (time.monotonic() - self._last_used_at) < idle_seconds:
+            return False
+        async with self._wake_lock:
+            if not self.running or self._in_flight > 0 or self._pending:
+                return False
+            if idle_seconds > 0 and self._last_used_at and (time.monotonic() - self._last_used_at) < idle_seconds:
+                return False
+            await self.stop()
+            self.sleeping = True
+            return True
+
     async def call_tool(self, tool_name: str, args: dict) -> str:
+        if not self.running and self.sleeping:
+            await self.ensure_running()
+        self._in_flight += 1
         self.touch()
         try:
             result = await self._call("tools/call",
@@ -240,9 +282,12 @@ class MCPServer:
                                       timeout=_CALL_TIMEOUT_S)
             return _render_content(result)
         finally:
+            self._in_flight = max(0, self._in_flight - 1)
             self.touch()
 
     async def stop(self) -> None:
+        self.sleeping = False
+        self._next_id = 0
         if self._reader:
             self._reader.cancel()
             self._reader = None
@@ -432,14 +477,15 @@ class MCPManager:
         for server in list(self.servers.values()):
             if not server.running or not self._should_lazy_start(server.name, server.config):
                 continue
-            if server._pending:
+            if server._in_flight > 0 or server._pending:
                 continue
             if server.last_used_at is not None and (current - server.last_used_at) >= timeout:
                 async with server._start_lock:
-                    if (server.running and not server._pending
+                    if (server.running and server._in_flight == 0 and not server._pending
                             and server.last_used_at is not None
                             and (current - server.last_used_at) >= timeout):
                         await server.stop()
+                        server.sleeping = True
                         stopped.append(server.name)
         return stopped
 
@@ -552,12 +598,20 @@ class MCPManager:
     async def reload(self, *, eager_servers: set[str] | frozenset[str] = frozenset()) -> dict:
         return await self.start(eager_servers=eager_servers)
 
+    async def sleep_idle_servers(self, idle_seconds: float = _IDLE_SLEEP_S) -> list[str]:
+        """Put idle workspace-mcp sidecar to sleep without unregistering its tools."""
+        slept: list[str] = []
+        server = self.servers.get(_WORKSPACE_SERVER)
+        if server is not None and await server.sleep_if_idle(idle_seconds=idle_seconds):
+            slept.append(_WORKSPACE_SERVER)
+        return slept
+
     def status(self) -> dict:
         return {
             "configured": bool(self._read_config()),
             "config_path": str(CONFIG_PATH),
             "servers": [
-                {"name": s.name, "running": s.running, "error": s.error,
+                {"name": s.name, "running": s.running, "sleeping": s.sleeping, "error": s.error,
                  "lazy": self._should_lazy_start(s.name, s.config),
                  "tools": [t.get("name") for t in s.tools]}
                 for s in self.servers.values()
@@ -657,10 +711,13 @@ def _make_caller(server: MCPServer, remote_name: str, schema: dict | None = None
             args = routed
         owner = mgr if mgr is not None else manager
         active_server = server
-        if not active_server.running and owner._should_lazy_start(active_server.name, active_server.config):
-            started = await owner.ensure_started(active_server.name)
-            if started is not None:
-                active_server = started
+        if not active_server.running:
+            if owner._should_lazy_start(active_server.name, active_server.config):
+                started = await owner.ensure_started(active_server.name)
+                if started is not None:
+                    active_server = started
+            elif active_server.sleeping:
+                await active_server.ensure_running()
         if not active_server.running:
             return (f"(the '{active_server.name}' MCP server isn't running"
                     + (f": {active_server.error}" if active_server.error else "") + ")")

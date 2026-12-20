@@ -184,6 +184,24 @@ struct ChatChecks {
         _ = ChatTurnReducer.apply(ev("heartbeat"), to: &s, now: t0)
         check(s.status.isEmpty && s.meta?.heartbeats == 1, "heartbeat clears status and is counted")
 
+        // Live status never sits under a pending approval card and clears on confirm / tool_result.
+        var approvalStatus = ChatMessage(role: .assistant, phase: .working)
+        _ = ChatTurnReducer.apply(ev("tool_call", ["id": "t1", "name": "view_emails", "decision": "allow"]), to: &approvalStatus, now: t0)
+        _ = ChatTurnReducer.apply(ev("tool_result", ["id": "t1", "result": "From: Dana"]), to: &approvalStatus, now: t0)
+        check(approvalStatus.liveStatusText == "Drafting your answer…", "clean finished read shows drafting fallback")
+        _ = ChatTurnReducer.apply(ev("status", ["text": "Drafting your answer…"]), to: &approvalStatus, now: t0)
+        _ = ChatTurnReducer.apply(ev("confirm", ["id": "a1", "request_id": "r1", "tool": "send_email", "reason": "send"]), to: &approvalStatus, now: t0)
+        check(approvalStatus.status.isEmpty && approvalStatus.liveStatusText == nil, "confirm clears live status under approval card")
+        _ = ChatTurnReducer.apply(ev("status", ["text": "Drafting your answer…"]), to: &approvalStatus, now: t0)
+        check(approvalStatus.status.isEmpty && approvalStatus.liveStatusText == nil, "late status does not appear under a pending approval card")
+
+        var failedToolStatus = ChatMessage(role: .assistant, phase: .working)
+        _ = ChatTurnReducer.apply(ev("tool_call", ["id": "t2", "name": "send_email", "decision": "allow"]), to: &failedToolStatus, now: t0)
+        _ = ChatTurnReducer.apply(ev("status", ["text": "Sending your email…"]), to: &failedToolStatus, now: t0)
+        check(failedToolStatus.liveStatusText == "Sending your email…", "running tool status shows while executing")
+        _ = ChatTurnReducer.apply(ev("tool_result", ["id": "t2", "result": "(error: SMTP failed)"]), to: &failedToolStatus, now: t0)
+        check(failedToolStatus.status.isEmpty && failedToolStatus.liveStatusText == nil, "failed tool_result clears sending status without falling back to drafting")
+
         // Speed estimate matches the notch.
         check(ChatTurnReducer.tokensPerSecond(chars: 400, since: t0, now: t0.addingTimeInterval(0.2)) == 0, "too early to estimate")
         check(ChatTurnReducer.tokensPerSecond(chars: 400, since: t0, now: t0.addingTimeInterval(2)) == 50, "400 chars in 2 s is 50 tok/s")
