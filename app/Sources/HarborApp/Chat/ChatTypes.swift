@@ -249,6 +249,11 @@ struct ChatMeta: Equatable {
     var role = ""
     var routeReason = ""
     var routeSource = ""
+    var route = ""                 // "local" | "cloud"
+    var layaReason = ""
+    var layaFlaggedPrivate = false
+    var maskedEntitiesCount = 0
+    var providerLabel = ""
     var needsTools = false
     var tokensPerSecond = 0
     var startedAt: Date?
@@ -269,6 +274,19 @@ struct ChatMeta: Equatable {
             if out.hasSuffix(suffix) { out = String(out.dropLast(suffix.count)) }
         }
         return out
+    }
+
+    /// Subtle per-turn provenance label: e.g. "Local · Gemma" or "Cloud · claude-sonnet (3 items masked)".
+    var provenanceLabel: String {
+        guard !model.isEmpty else { return "" }
+        let name = shortModel
+        if route == "cloud" {
+            let masked = maskedEntitiesCount > 0
+                ? " (\(maskedEntitiesCount) item\(maskedEntitiesCount == 1 ? "" : "s") masked)"
+                : ""
+            return "Cloud · \(name)\(masked)"
+        }
+        return "Local · \(name)"
     }
 
     /// The route in one friendly word, for the line under an answer.
@@ -385,8 +403,26 @@ enum ChatTurnReducer {
             meta.role = ev.str("role")
             meta.routeReason = ev.str("reason")
             meta.routeSource = ev.str("route_source")
+            meta.route = ev.str("route")
+            meta.layaReason = ev.str("laya_reason")
+            meta.layaFlaggedPrivate = ev.bool("laya_flagged_private")
+            meta.maskedEntitiesCount = ev.payload["masked_entities_count"] as? Int ?? 0
+            meta.providerLabel = ev.str("provider_label")
             meta.needsTools = ev.bool("needs_tools")
             msg.phase = meta.needsTools ? .working : .streaming
+        case "provenance":
+            let r = ev.str("route")
+            if !r.isEmpty { meta.route = r }
+            let lr = ev.str("laya_reason")
+            if !lr.isEmpty { meta.layaReason = lr }
+            if let flagged = ev.payload["laya_flagged_private"] as? Bool {
+                meta.layaFlaggedPrivate = flagged
+            }
+            if let count = ev.payload["masked_entities_count"] as? Int {
+                meta.maskedEntitiesCount = count
+            }
+            let pl = ev.str("provider_label")
+            if !pl.isEmpty { meta.providerLabel = pl }
         case "tool_call":
             let row = ChatToolRow(id: ev.str("id").isEmpty ? UUID().uuidString : ev.str("id"),
                                   name: ev.str("name"), decision: ev.str("decision"),

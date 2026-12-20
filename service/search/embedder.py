@@ -97,8 +97,9 @@ async def _embed_batches(texts: list[str], *, timeout: float, target: Target | N
         key = target.endpoint.api_key()
     except EndpointConfigurationError as exc:
         raise EmbedUnavailable(str(exc)) from exc
-    headers = {"Authorization": f"Bearer {key}",
-               "Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"}
+    if (key or "").strip():
+        headers["Authorization"] = f"Bearer {key.strip()}"
     batches = [texts[i:i + _BATCH] for i in range(0, len(texts), _BATCH)]
     sem = asyncio.Semaphore(_MAX_CONCURRENT_BATCHES)
 

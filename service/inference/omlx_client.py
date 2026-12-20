@@ -1430,7 +1430,10 @@ class OMLXClient:
                 except Exception:  # noqa: BLE001 - recording never fails a request
                     pass
             return data
-        data = await self._chat(model, masker.mask_messages(messages), **kwargs)
+        masked_messages = masker.mask_messages(messages)
+        from service.safety import cloud_mask
+        cloud_mask.record_masked_messages(masker, masked_messages)
+        data = await self._chat(model, masked_messages, **kwargs)
         for choice in (data.get("choices") or []) if isinstance(data, dict) else []:
             if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
                 masker.unmask_message(choice["message"])
@@ -1566,7 +1569,10 @@ class OMLXClient:
 
     async def _masked_events(self, masker, model, messages, **kwargs) -> AsyncIterator[dict[str, Any]]:
         streams = {"content": masker.stream(), "reasoning": masker.stream()}
-        events = self._stream_events(model, masker.mask_messages(messages), **kwargs)
+        masked_messages = masker.mask_messages(messages)
+        from service.safety import cloud_mask
+        cloud_mask.record_masked_messages(masker, masked_messages)
+        events = self._stream_events(model, masked_messages, **kwargs)
         try:
             async for event in events:
                 kind = event.get("kind")

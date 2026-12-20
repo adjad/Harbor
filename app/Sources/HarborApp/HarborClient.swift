@@ -585,6 +585,8 @@ final class HarborClient {
                   sessionId: String = "",
                   debug: Bool = false,
                   testMode: Bool = false,
+                  forceCloud: Bool = false,
+                  cloudConsentConfirmed: Bool = false,
                   corpusCaseID: String? = nil, corpusToken: String? = nil, corpusNormal: Bool = false,
                   onEvent: @escaping @Sendable (Event) -> Void) async {
         var req = URLRequest(url: Self.baseURL.appendingPathComponent(corpusCaseID == nil ? "agent" : "corpus/run"))
@@ -600,6 +602,10 @@ final class HarborClient {
         // only goes out when the user has Debug Mode on and might export.
         var body: [String: Any] = ["prompt": prompt, "debug": debug]
         if testMode { body["test_mode"] = true }
+        if forceCloud && cloudConsentConfirmed {
+            body["force_cloud"] = true
+            body["cloud_consent_confirmed"] = true
+        }
         if !testMode && !sessionId.isEmpty { body["session_id"] = sessionId }
         if let image { body["image"] = image }
         if image != nil, let imageSource { body["image_source"] = imageSource }
@@ -982,12 +988,53 @@ final class HarborClient {
         return Self.fullAccessFlag(data)
     }
 
+    struct CloudMaskPreview: Equatable, Sendable {
+        let cloudConfigured: Bool
+        let providerLabel: String
+        let modelID: String
+        let maskedPrompt: String
+        let maskedEntitiesCount: Int
+        let flaggedPrivate: Bool
+        let layaReason: String
+        let routerStatus: String
+    }
+
     // GET /inference/cloud -> the display-safe cloud settings (never credentials).
     func cloudInference() async -> [String: Any]? {
         let url = Self.baseURL.appendingPathComponent("inference/cloud")
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    // POST /inference/cloud/preview_mask -> pure local PII mask preview before a
+    // user-consented "Retry with Cloud" escalation. Never contacts the cloud.
+    func previewCloudMask(prompt: String, layaReason: String = "",
+                          layaFlaggedPrivate: Bool = false) async -> CloudMaskPreview? {
+        var req = URLRequest(url: Self.baseURL.appendingPathComponent("inference/cloud/preview_mask"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = [
+            "prompt": prompt,
+            "laya_reason": layaReason,
+            "laya_flagged_private": layaFlaggedPrivate,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return CloudMaskPreview(
+            cloudConfigured: obj["cloud_configured"] as? Bool ?? false,
+            providerLabel: obj["provider_label"] as? String ?? "Cloud",
+            modelID: obj["model_id"] as? String ?? "",
+            maskedPrompt: obj["masked_prompt"] as? String ?? prompt,
+            maskedEntitiesCount: obj["masked_entities_count"] as? Int ?? 0,
+            flaggedPrivate: obj["flagged_private"] as? Bool ?? layaFlaggedPrivate,
+            layaReason: obj["laya_reason"] as? String ?? layaReason,
+            routerStatus: obj["router_status"] as? String ?? "not_loaded"
+        )
     }
 
     // POST /mode -> set full-access (no-confirmation) mode. Returns the flag the
