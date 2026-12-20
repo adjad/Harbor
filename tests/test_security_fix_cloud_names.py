@@ -113,3 +113,51 @@ def test_each_background_cloud_call_gets_its_own_mapping():
     assert second is not first and len(second) == 0
     # A placeholder from one call means nothing to the next: no value carried across.
     assert second.unmask(masked) == masked
+
+
+def test_fresh_process_masker_masks_cached_contacts_on_turn_1_without_importing_imessage_tools(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    moe = tmp_path / "moe"
+    (moe / "cache").mkdir(parents=True)
+    (moe / "cache" / "contacts.txt").write_text(json.dumps({"+15550199": "Zelda Quixote"}), encoding="utf-8")
+    env = {**os.environ, "HARBOR_HOME": str(moe), "HOME": str(tmp_path / "home"), "HARBOR_KEYCHAIN_LEGACY": "off"}
+    probe = (
+        "import sys; from service.safety.cloud_mask import Masker; "
+        "assert 'service.tools.imessage_tools' not in sys.modules; "
+        "m = Masker(); out = m.mask('Call Zelda Quixote back'); "
+        "assert 'Zelda' not in out and 'Quixote' not in out, out; "
+        "assert m.unmask(out) == 'Call Zelda Quixote back', out; "
+        "assert 'service.tools.imessage_tools' not in sys.modules; "
+        "print('OK', out)"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parent.parent,
+                          env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert done.stdout.startswith("OK [NAME_") or "OK Call [NAME_" in done.stdout
+
+
+def test_importing_imessage_tools_invalidates_stale_names_cache(monkeypatch):
+    import sys
+    import types
+
+    calls = []
+    monkeypatch.setattr(cloud_mask, "_names_cache", (0.0, ()), raising=False)
+    monkeypatch.setattr(cloud_mask, "_names_cache_modules", (False, False), raising=False)
+    monkeypatch.delitem(sys.modules, "service.tools.imessage_tools", raising=False)
+    monkeypatch.setattr(cloud_mask, "_name_sources", lambda: (calls.append(1) or ["Early Person"])
+                        if "service.tools.imessage_tools" not in sys.modules
+                        else (calls.append(2) or ["Early Person", "Late Contact"]))
+
+    first = cloud_mask.known_names()
+    assert "Early Person" in first and "Late Contact" not in first and calls == [1]
+    # Calling again while loaded modules unchanged uses cache.
+    assert cloud_mask.known_names() == first and calls == [1]
+    # Importing imessage_tools immediately invalidates the TTL cache.
+    monkeypatch.setitem(sys.modules, "service.tools.imessage_tools", types.ModuleType("service.tools.imessage_tools"))
+    second = cloud_mask.known_names()
+    assert "Late Contact" in second and calls == [1, 2]

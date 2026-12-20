@@ -335,3 +335,31 @@ def test_registry_is_bounded_and_forgettable():
     assert cloud_mask.masker_for(None) is None
     cloud_mask.forget("k10")
     assert "k10" not in cloud_mask._registry
+
+
+def test_us_ssns_are_masked_and_restored_while_invalid_prefixes_stay_untouched():
+    m = Masker()
+    for ssn in ("123-45-6789", "234 56 7890", "345678901"):
+        masked = m.mask(f"SSN is {ssn} on file")
+        assert ssn not in masked and "[SSN_" in masked, (ssn, masked)
+        assert m.unmask(masked) == f"SSN is {ssn} on file"
+    for invalid in ("000-12-3456", "666-12-3456", "900-12-3456", "123-00-6789", "123-45-0000"):
+        assert m.mask(f"code {invalid}") == f"code {invalid}", invalid
+
+
+def test_api_key_prefixes_are_masked_consistently_with_redaction():
+    m = Masker()
+    keys = [
+        "sk-proj-" + "AbCdEfGh" * 4,
+        "sk-ant-" + "api03-" + "AbCdEfGh" * 3,
+        "sk-or-v1-" + "0123456789abcdef" * 2,
+        "ghp_" + "a1b2c3d4" * 5,
+        "AKIA" + "IOSFODNN7EXAMPLE",
+    ]
+    for key in keys:
+        masked = m.mask(f"token={key}")
+        assert key not in masked and "[SECRET_" in masked, (key, masked)
+        assert m.unmask(masked) == f"token={key}"
+    # Ordinary words ending in "sk-" must not be masked.
+    benign = "my notes are in ask-ant-man-and-the-wasp-review-second-draft.md"
+    assert m.mask(benign) == benign

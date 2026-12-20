@@ -205,7 +205,7 @@ enum QuickSettingsText {
         if pending { return (nil, "Updating · waiting for confirmation…") }
         switch on {
         case true?: return ("On", "Commands and file changes run without asking")
-        case false?: return ("Off", "Risky actions wait for you")
+        case false?: return ("Off", "Opt-in for power users · auto-runs routine commands and file changes")
         case nil: return (nil, "Not confirmed · Harbor may still act without asking")
         }
     }

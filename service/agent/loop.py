@@ -119,7 +119,7 @@ def _denied_outbound_text(result: object = "") -> str:
     elif "no address" in low or "no recipient" in low or "no contact" in low:
         reason = "I couldn't find an address for that name"
     elif "view-only" in low:
-        reason = "Quayside is in view-only mode"
+        reason = "Harbor is in view-only mode"
     elif "blocked by safety" in low:
         reason = "it wasn't allowed to go out as asked"
     else:

@@ -3402,11 +3402,12 @@ struct FirstRunSetupView: View {
     /// and where its switch is.
     nonisolated static let useLogLine = UseLogCopy.firstRunLine
 
-    /// How to use's line on Full access: it starts on, what that means, what still asks,
-    /// and where its switch is (the row QuickSettingsText.fullAccess describes).
-    nonisolated static let fullAccessLine = "Full access starts on: Harbor runs commands and changes files on this Mac "
-        + "without asking you first. It still asks before it sends mail or messages as you. "
-        + "Turn it off in Settings \u{203A} Privacy \u{203A} What Harbor may do."
+    /// How to use's line on Full access: off by default (Ask before acting), opt-in for power
+    /// users, what it auto-runs when turned on, and where its switch is (the row
+    /// QuickSettingsText.fullAccess describes).
+    nonisolated static let fullAccessLine = "Harbor asks before acting by default. Power users can opt in to Full access "
+        + "in Settings \u{203A} Privacy \u{203A} What Harbor may do to auto-run routine commands and file changes "
+        + "(it still asks before it sends mail or messages as you)."
 
     /// Beside the privacy policy link on the first screen.
     nonisolated static let ageLine = "Harbor is for people 18 and over."
