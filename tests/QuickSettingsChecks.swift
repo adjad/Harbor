@@ -133,16 +133,16 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
           "the summary's times don't claim to set the Brief")
 
     // One section at a time; a Text size change rebuilds the panel and must keep it.
-    // Every setting is in the notch: six sections, in two rows of three where one line
+    // Every setting is in the notch: seven sections, in two balanced rows where one line
     // won't fit, the rest under Advanced in groups that start closed.
     check(QuickSettingsSection.allCases.map(\.title)
-          == ["General", "Brief", "Models", "Apps", "Privacy", "Advanced"], "the six sections")
+          == ["General", "Brief", "Models", "Phone", "Apps", "Privacy", "Advanced"], "the seven sections")
     check(NotchAdvancedGroup.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty },
           "every Advanced group has a name and says what it holds")
     check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
           "the switcher's two rows hold every section once, in order")
-    check(QuickSettingsSection.firstRow.count == 3 && QuickSettingsSection.secondRow.count == 3,
-          "two rows of three")
+    check(QuickSettingsSection.firstRow.count == 4 && QuickSettingsSection.secondRow.count == 3,
+          "two balanced rows")
     check(QuickSettingsSection.apps.contents.contains("WhatsApp"), "the Apps section says it holds WhatsApp")
     // A build without WhatsApp (BuildFeatures.whatsApp, from Info.plist) never names it.
     check(BuildFeatures.decideWhatsApp(info: [:]), "a run without the pipeline's Info.plist keeps WhatsApp")

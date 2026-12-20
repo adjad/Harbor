@@ -3458,6 +3458,83 @@ assert not violations, violations
         self.assertFalse(forbidden.exists())
         self.assertIn("ISOLATION VIOLATIONS", proc.stderr)
 
+    def test_sparkle_plist_disables_telemetry_and_javascript(self):
+        info = p.plist(self.meta)
+        self.assertTrue(info["SUFeedURL"].startswith("https://"))
+        self.assertIn("SUPublicEDKey", info)
+        self.assertIs(info["SUEnableSystemProfiling"], False)
+        self.assertIs(info["SUEnableJavaScript"], False)
+        bundle = self.fixture()
+        for key in ("SUEnableSystemProfiling", "SUEnableJavaScript"):
+            bad = dict(info, **{key: True})
+            (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(bad))
+            with self.assertRaisesRegex(p.BuildError, "SUEnableSystemProfiling"):
+                p.validate_structure(bundle, self.meta)
+
+    def test_sparkle_framework_embedding_and_eddsa_appcast_roundtrip(self):
+        import base64
+        import sparkle_appcast
+
+        # RFC 8032 Section 7.1 TEST 1 (empty message) verifies exact Ed25519 math
+        rfc_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        rfc_pub = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        rfc_sig = bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
+        self.assertEqual(sparkle_appcast._ed25519_public_bytes(rfc_seed), rfc_pub)
+        self.assertEqual(sparkle_appcast._ed25519_sign(rfc_seed, b""), rfc_sig)
+        sparkle_appcast._ed25519_verify(rfc_pub, rfc_sig, b"")
+
+        # Synthetic ephemeral Ed25519 keypair (never real)
+        raw_key = base64.b64encode(os.urandom(32)).decode("ascii")
+        pub_b64 = sparkle_appcast.public_key_b64(raw_key)
+
+        archive = self.root / "Harbor-0.2.3.zip"
+        archive.write_bytes(b"PK\x03\x04synthetic-harbor-release-archive")
+        sig = sparkle_appcast.sign_archive(archive, raw_key)
+        sparkle_appcast.verify_signature(archive, sig, pub_b64)
+        # Tampered archive fails verification
+        tampered = self.root / "Harbor-tampered.zip"
+        tampered.write_bytes(b"PK\x03\x04tampered-harbor-release-archive")
+        with self.assertRaises(sparkle_appcast.AppcastError):
+            sparkle_appcast.verify_signature(tampered, sig, pub_b64)
+        xml = sparkle_appcast.render_appcast(
+            version="0.2.3",
+            build_number="42",
+            download_url="https://github.com/adjad/Harbor/releases/download/v0.2.3/Harbor-0.2.3.zip",
+            length=archive.stat().st_size,
+            ed_signature=sig,
+            minimum_macos="14.0",
+        )
+        self.assertIn("sparkle:edSignature=", xml)
+        self.assertIn(sig, xml)
+        self.assertIn("<sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>", xml)
+        self.assertIn("<sparkle:version>42</sparkle:version>", xml)
+
+        # Embedding Sparkle.framework when present beside the built binary
+        bin_dir = self.root / "swift-out"
+        fw = bin_dir / "Sparkle.framework"
+        (fw / "Versions/B").mkdir(parents=True)
+        (fw / "Versions/B/Sparkle").write_bytes(b"\xcf\xfa\xed\xfe")
+        (fw / "Versions/Current").symlink_to("B")
+        (fw / "Sparkle").symlink_to("Versions/Current/Sparkle")
+        binary = bin_dir / "HarborApp"
+        binary.write_bytes(b"\xcf\xfa\xed\xfe")
+        bundle = self.fixture()
+        calls = []
+
+        class FakeRunner:
+            def run(inner, label, command):
+                calls.append((label, [str(c) for c in command]))
+                log = self.root / f"{label}.log"
+                log.write_text("")
+                return 0, log
+
+        self.assertTrue(p.embed_sparkle_framework(FakeRunner(), binary, bundle))
+        self.assertTrue((bundle / "Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle").is_file())
+        self.assertTrue(any(label == "sparkle-add-rpath" for label, _ in calls))
+
     def test_guard_denies_network_sqlite_and_subprocess(self):
         # Run in a child because Python audit hooks cannot be removed.
         snippet = f'''

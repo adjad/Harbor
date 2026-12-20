@@ -533,6 +533,8 @@ def build_swift(runner: Runner) -> Path:
     stage = stage_swift_sources()
     args = ["swift", "build", "--package-path", stage, "--scratch-path", STATE / "swift",
             "--disable-sandbox", "-c", "release", "--arch", "arm64"]
+    if (stage / "Package.resolved").is_file():
+        args.append("--only-use-versions-from-resolved-file")
     for source, replacement in ((stage, "/harbor/source/app"), (ROOT, "/harbor/source")):
         for flag in ("-debug-prefix-map", "-file-prefix-map"):
             args.extend(["-Xswiftc", flag, "-Xswiftc", f"{source}={replacement}"])
@@ -542,6 +544,54 @@ def build_swift(runner: Runner) -> Path:
     if not binary.is_file():
         raise BuildError("Swift did not produce HarborApp")
     return binary
+
+
+DEFAULT_SPARKLE_FEED_URL = "https://github.com/adjad/Harbor/releases/latest/download/appcast.xml"
+SPARKLE_FEED_URL_ENV = "HARBOR_SPARKLE_FEED_URL"
+SPARKLE_PUBLIC_ED_KEY_ENV = "HARBOR_SPARKLE_PUBLIC_ED_KEY"
+SPARKLE_FRAMEWORK_REL = Path("Contents/Frameworks/Sparkle.framework")
+
+
+def is_sparkle_target(bundle: Path, path: Path) -> bool:
+    try:
+        rel = path.resolve().relative_to(bundle.resolve())
+    except ValueError:
+        return False
+    return rel == SPARKLE_FRAMEWORK_REL or SPARKLE_FRAMEWORK_REL in rel.parents
+
+
+def find_sparkle_framework(binary: Path) -> Path | None:
+    """Locate Sparkle.framework built or unpacked alongside SwiftPM's output."""
+    beside = binary.parent / "Sparkle.framework"
+    if beside.is_dir():
+        return beside
+    artifacts = STATE / "swift" / "artifacts"
+    if artifacts.is_dir():
+        for candidate in sorted(artifacts.rglob("Sparkle.framework")):
+            if candidate.is_dir() and (candidate / "Sparkle").exists():
+                return candidate
+    return None
+
+
+def embed_sparkle_framework(runner: Runner, binary: Path, bundle: Path) -> bool:
+    """Embed Sparkle.framework into Contents/Frameworks/ when present and wire @rpath."""
+    framework = find_sparkle_framework(binary)
+    if framework is None:
+        return False
+    dest = bundle / SPARKLE_FRAMEWORK_REL
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(framework, dest, symlinks=True)
+    app_binary = bundle / "Contents/MacOS/Harbor"
+    _, log = runner.run("sparkle-rpath-check", ["otool", "-arch", "arm64", "-l", app_binary])
+    rpaths = re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (\S+)", log.read_text())
+    if "@executable_path/../Frameworks" not in rpaths:
+        runner.run(
+            "sparkle-add-rpath",
+            ["/usr/bin/install_name_tool", "-add_rpath", "@executable_path/../Frameworks", app_binary],
+        )
+    return True
 
 
 # Purpose strings must be true in every mode a user can turn on (cloud models, Let Harbor act
@@ -586,6 +636,12 @@ def plist(meta: dict) -> dict:
         "HarborSourceCommit": meta["commit"], "HarborPreviewBuild": bool(meta["dirty"] or meta.get("preview")),
         # Read once by the app (BuildFeatures.whatsApp); build-info.json "whatsapp" says the same.
         "HarborWhatsAppEnabled": bool(meta.get("whatsapp")),
+        # Sparkle EdDSA auto-updates: zero vendor telemetry (profiling & JS strictly disabled).
+        "SUFeedURL": meta.get("sparkle_feed_url") or os.environ.get(SPARKLE_FEED_URL_ENV) or DEFAULT_SPARKLE_FEED_URL,
+        "SUPublicEDKey": meta.get("sparkle_public_ed_key") if "sparkle_public_ed_key" in meta
+        else os.environ.get(SPARKLE_PUBLIC_ED_KEY_ENV, ""),
+        "SUEnableSystemProfiling": False,
+        "SUEnableJavaScript": False,
     }
 
 
@@ -879,6 +935,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
     (contents / "MacOS").mkdir(parents=True)
     backend.mkdir(parents=True)
     shutil.copy2(binary, contents / "MacOS" / "Harbor")
+    embed_sparkle_framework(runner, binary, bundle)
     corpus = ROOT / "app/Sources/HarborApp/Resources/assistant-task-corpus-v1.jsonl"
     if not corpus.is_file():
         raise BuildError("Missing source assistant task corpus")
@@ -985,6 +1042,8 @@ def validate_structure(bundle: Path, meta: dict):
     if bundled_corpus.read_bytes() != source_corpus.read_bytes():
         raise BuildError("Packaged assistant task corpus differs from the repository corpus")
     actual = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    if actual.get("SUEnableSystemProfiling") is not False or actual.get("SUEnableJavaScript") is not False:
+        raise BuildError("Info.plist must explicitly disable SUEnableSystemProfiling and SUEnableJavaScript")
     for key, value in plist(meta).items():
         if actual.get(key) != value:
             raise BuildError(f"Info.plist mismatch: {key}")
@@ -1091,7 +1150,7 @@ def scan_host_paths(bundle):
 
 def prepare_native_for_signing(runner, bundle):
     for i, path in enumerate(p for p in bundle.rglob("*") if is_macho(p)):
-        if not engine_build.is_engine_target(bundle, path):
+        if not engine_build.is_engine_target(bundle, path) and not is_sparkle_target(bundle, path):
             runner.run(f"strip-debug-{i}", ["/usr/bin/strip", "-S", path])
         _, log = runner.run(f"signing-load-commands-{i}", ["otool", "-arch", "arm64", "-l", path])
         commands = log.read_text()
@@ -1103,10 +1162,18 @@ def prepare_native_for_signing(runner, bundle):
             # oMLX's custom kernels were linked on the developer's machine: their absolute
             # rpaths point at a build tree that does not exist anywhere else, and they load
             # @rpath/libmlx.dylib, which dyld resolves to the image `import mlx.core` already
-            # loaded (same install name). Removing the dead absolute paths is therefore safe,
-            # but only for the engine and only for @rpath names, never for absolute libraries.
-            if external and not (engine_build.is_engine_target(bundle, path)
-                                 and all(dep.startswith("@rpath/") for dep in external)):
+            # loaded (same install name). Similarly, Harbor's main binary loads
+            # @rpath/Sparkle.framework via @executable_path/../Frameworks; any absolute
+            # SwiftPM build-tree rpath is dead outside the build host.
+            bundled_app_rpath = (
+                path == bundle / "Contents/MacOS/Harbor"
+                and "@executable_path/../Frameworks" in rpaths
+                and all(dep.startswith("@rpath/") for dep in external)
+            )
+            if external and not bundled_app_rpath and not (
+                engine_build.is_engine_target(bundle, path)
+                and all(dep.startswith("@rpath/") for dep in external)
+            ):
                 raise BuildError("Cannot remove an absolute search path used by non-system dependencies")
             for rpath in absolute:
                 runner.run(f"remove-unused-rpath-{i}", ["/usr/bin/install_name_tool", "-delete_rpath", rpath, path])

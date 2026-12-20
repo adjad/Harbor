@@ -947,6 +947,17 @@ final class HarborClient {
         _ = try? await URLSession.shared.data(for: req)
     }
 
+    /// Ask the bundled oMLX engine to lift any active Mac-wide GPU power cap immediately
+    /// (`POST /v1/harbor/gpu-power/lift`). Used before an updater relaunch alongside
+    /// `shutdownOMLX()` so no GPU power cap can outlive the restarting app.
+    func liftBundledGPUPowerCap(port: Int = 8000) async {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/harbor/gpu-power/lift") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 2
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     // GET /mode -> current safety mode flags.
     enum TranscriptResult { case success(String), failure(String) }
 

@@ -406,6 +406,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_audit_document_child_sandbox.py",
     "tests/test_audit_fs_read_private_paths.py",
     "tests/test_audit_phone_token_idle_expiry.py",
+    "tests/test_phone_pairing_api.py",
     "tests/test_cache_restore_recorded_install.py",
     "tests/test_email_triage_account.py",
     "tests/test_harbor_reset_legacy_keychain.py",

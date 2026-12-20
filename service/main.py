@@ -978,6 +978,7 @@ if _study_blocks.ENABLED:
 from service.study.find_api import router as study_find_router; app.include_router(study_find_router)  # noqa: E702,E402
 app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
+app.include_router(__import__("service.phone_gateway.pairing_api", fromlist=["router"]).router)
 
 
 # Ideate (service/ideate): a creative chat on Harbor's General model, the one Ask's /chat uses.

@@ -157,6 +157,8 @@ struct QuickSettingsView: View {
             NotchSettingsBrief(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .models:
             NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
+        case .phone:
+            NotchSettingsPhone(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .apps:
             NotchSettingsApps(model: model, settings: settings, refreshes: refreshes, preset: preset)
         case .privacy:

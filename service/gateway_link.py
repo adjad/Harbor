@@ -51,7 +51,16 @@ GATEWAY_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# Routes the phone gateway may NEVER access, even if GATEWAY_ROUTES is edited.
+_GATEWAY_FORBIDDEN_PREFIXES: tuple[str, ...] = (
+    "/phone/pair",
+    "/phone/devices",
+)
+
+
 def is_gateway_route(method: str, path: str) -> bool:
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in _GATEWAY_FORBIDDEN_PREFIXES):
+        return False
     method = method.upper()
     return any(m == method and rx.fullmatch(path) for m, rx in GATEWAY_ROUTES)
 

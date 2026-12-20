@@ -439,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { await MemoryReviewCount.shared.refresh() }
                 self.settingsLoader.warmUp()
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
+                Task { await PhoneGatewayManager.shared.reconcileIfPaired() }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     await self.todayModel.refresh()
@@ -485,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         backend.startReachabilityWatch()
+        PhoneGatewayManager.shared.configure(backend: backend)
         Task { await BrowserBridgeActivation.shared.begin() }
         // The backend starts only after the port has been judged. The judgment is retried for
         // a few seconds when a holder is there, because after a quick quit and relaunch the
@@ -702,6 +704,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ignoredResetMarker { model.showTransientNotice(HarborReset.ignoredMarkerNotice, duration: 15) }
         #if !HARBOR_NOTCH_QA
         UpdaterBundlePruner.pruneInBackgroundIfInstalled()
+        UpdateController.shared.configure { [weak self] in
+            self?.prepareForUpdaterRelaunch()
+        }
         #endif
     }
 
@@ -1412,6 +1417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // you is /about or Memory › About you.
         menu.addItem(withTitle: "Open Harbor Window", action: #selector(openChat), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         setupMenuItem = menu.addItem(withTitle: "Finish Setup…", action: #selector(openSetupFromMenu), keyEquivalent: "")
         setupMenuItem?.isHidden = true
         // For the first two days after setup, a way back into it (FirstRunSetup.offersChangeSetup);
@@ -1445,6 +1451,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// notification both use, so the alert and the Finder reveal are the same.
     @objc private func exportDebugLogFromMenu() {
         NotificationCenter.default.post(name: .harborExportDebugLog, object: nil)
+    }
+
+    @objc private func checkForUpdates() {
+        UpdateController.shared.checkForUpdates()
     }
     private var changeSetupMenuItem: NSMenuItem?
     private var demoModeMenuItem: NSMenuItem?
@@ -2958,10 +2968,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // doesn't wait out uvicorn's graceful bound on that open response.
             if !backend.portConflict { await client.shutdownOMLX() }
             await bridgeStopped
+            await PhoneGatewayManager.shared.stopAndWait()
             noteQuitStep("engine and browser bridge")
             await backend.stopAndWait()
             await MainActor.run { self.finishShutdown() }
         }
+    }
+
+    /// Invoked synchronously by Sparkle's `updaterWillRelaunchApplication` delegate
+    /// right before terminating Harbor to install an update. Gracefully lifts any GPU
+    /// power cap (`POST /v1/harbor/gpu-power/lift`), shuts down the bundled oMLX engine,
+    /// stops the phone gateway, and stops the Python backend (`SIGTERM`, 5 s window) so
+    /// no stale child processes or GPU power caps survive the relaunch.
+    private func prepareForUpdaterRelaunch() {
+        guard !shutdownFinished else { return }
+        noteTerminating()
+        shutdownStarted = true
+        todayModel.stopBackgroundRefresh()
+        var done = false
+        Task { @MainActor in
+            await PendingConfigWrites.shared.waitUntilIdle(timeoutMs: 1000)
+            if !backend.portConflict {
+                await client.liftBundledGPUPowerCap()
+                await client.shutdownOMLX()
+            }
+            await BrowserBridgeActivation.shared.shutdown()
+            await PhoneGatewayManager.shared.stopAndWait(timeout: 3)
+            await backend.stopAndWait(timeout: 5)
+            done = true
+        }
+        let deadline = Date().addingTimeInterval(9)
+        while !done && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        PhoneGatewayManager.shared.stop()
+        backend.stop()
+        #if !HARBOR_NOTCH_QA
+        if vaultPrepared { HarborVaultLaunch.lock() }
+        #endif
+        shutdownFinished = true
     }
 
     /// When this quit began, and each step's time so far (LaunchTimeline.quitLine).
@@ -3013,6 +3058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // service start erases the engine's prompt cache, now that it is stopped.
         await client.shutdownOMLX()
         await BrowserBridgeActivation.shared.shutdown()
+        await PhoneGatewayManager.shared.stopAndWait()
         await backend.stopAndWait()
         // The vault this launch opened is locked as at quit (never forced), so a relaunch
         // that never comes leaves it locked. The relaunched Harbor unlocks it in prepare(),
@@ -3045,6 +3091,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Signals the backend if the stop steps did not get to it. After a clean
         // stop the backend is already detached, so this does nothing.
+        PhoneGatewayManager.shared.stop()
         backend.stop()
         // Locks the encrypted vault now that nothing of Harbor's writes to it (never
         // forced: still in use, it stays open until logout).
