@@ -218,9 +218,10 @@ None of this has been tested under Harbor's own Developer ID signature yet: the
 signed path has never run (see "CI and explicit release hooks"). Remove an
 entitlement only after `notarize-dry-run` on macOS 26.2 or later passes a GPU
 answer and an `mx.compile` CPU-stream case without it. Entitlements take effect
-only on executables, so signing them onto the engine's `.so`/`.dylib` files
-(`developer_sign` applies the engine role to every Mach-O under the engine) is
-harmless but has no effect.
+only on executables (`codesign` silently omits `--entitlements` on `.so`/`.dylib`
+libraries), so `developer_sign` applies `engine.entitlements` specifically to
+`Contents/Resources/engine/py/bin/python3.11` and applies empty `python.entitlements`
+to nested libraries so `verify_signed_entitlements` matches what `codesign` writes.
 
 ### Licence review and notices
 
@@ -737,6 +738,20 @@ are kept in `dist/candidate-notarize-dry-run/`, the notarization receipt in
 `dist/candidate-notarize-dry-run-evidence.json`; both must not exist beforehand.
 Before the first public notarized release, open that app once and try one Apple
 Events action (for example reading Mail), voice input and one local model answer.
+
+If `notarytool` returns `Invalid`, inspect Apple's per-file rejection report using
+the submission ID saved in `dist/candidate-notarize-dry-run-evidence.json`:
+
+```sh
+xcrun notarytool log <submission-id> \
+  --key /path/to/AuthKey.p8 \
+  --key-id "$HARBOR_APPLE_KEY_ID" \
+  --issuer "$HARBOR_APPLE_ISSUER_ID"
+```
+
+See [docs/store/NOTARIZATION_AND_GOOGLE_2027_PLAN.md](store/NOTARIZATION_AND_GOOGLE_2027_PLAN.md)
+for the complete Apple Developer ID setup, entitlement verification, and notarization
+checklist.
 
 ### Build provenance
 

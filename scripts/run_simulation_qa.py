@@ -932,6 +932,8 @@ ADDITIONAL_FULL_TESTS = {
     # Local-install re-sign (scripts/resign_local_install.py): fake codesign/security/ditto
     # over a tiny fake bundle in a temp dir; no signing, keychain or /Applications.
     "tests/test_resign_local_install.py",
+    # Updater/install backup & staged bundle pruning over disposable tmp_path dirs only.
+    "tests/test_updater_bundle_pruning.py",
     "tests/test_simulation_qa_runner.py",
     # --changed-since selection on synthetic trees with a stand-in git; release path unchanged.
     "tests/test_simulation_qa_affected.py",

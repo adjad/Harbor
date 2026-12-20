@@ -27,8 +27,8 @@ downloads and the connected apps are the other outbound paths, each started
 by the user. PRIVACY.md is the full list.
 
 ## Operating Context
-Notch panel (⌥Space or hover) with the tabs Ask · Brief · Day · Meet · Study, a hidden
-Research mode and Settings (all of them, one section at a time). When collapsed it is a black bar around the
+Notch panel (⌥Space or hover) with fixed tabs Ask · Brief · Day plus up to two optional tabs
+(Meet · Study · Ideate), a hidden Research mode, and Settings (all of them, six sections, one at a time). When collapsed it is a black bar around the
 camera housing (a virtual notch on built-in screens without one, a capsule on
 external monitors). The Harbor window holds chats, the Today planner, the
 Research library and Memory; its Settings row opens the notch's. ⌘⇧F opens Smart Search; ⌥⇧Space asks
@@ -45,7 +45,7 @@ show sheets or alerts.
 ## Brand Commitments
 - Name: Harbor. Mark: the orb.
 - The notch stays black and monochrome so it reads as part of the hardware.
-- The notch comes first: most use happens there. The window is for long reading, one-time setup, and settings that widen access.
+- The notch comes first: most use happens there, including all of Settings. The window is for long reading, Memory, the Research library and one-time first-run setup.
 - The default voice is gentle, not upbeat.
 
 ## Evidence on Hand
