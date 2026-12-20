@@ -3571,9 +3571,12 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertEqual(G.builtin_client(), ("", ""))
         self.assertEqual(G.resolve_client(), ("", "", "none"))
         self.assertEqual(G.status()["client_source"], "none")
-        for broken in ("not json", "[]", json.dumps({"client_id": "only-id"})):
+        for broken in ("not json", "[]", json.dumps({"client_id": "   "}), json.dumps({"client_secret": "only-secret"})):
             self.builtin_path.write_text(broken)
             self.assertEqual(G.resolve_client()[2], "none")
+        # A PKCE-only Desktop client ID (no client_secret) is valid as the built-in client.
+        self.builtin_path.write_text(json.dumps({"client_id": "only-id"}))
+        self.assertEqual(G.resolve_client(), ("only-id", "", "builtin"))
 
     def test_status_reports_the_source_and_never_the_built_in_secret(self):
         self.ship_builtin()

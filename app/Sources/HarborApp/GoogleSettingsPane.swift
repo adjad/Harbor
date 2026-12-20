@@ -143,7 +143,9 @@ final class GoogleAccountModel: ObservableObject {
     }
 
     /// Connect a new account, or (`reconnect`) sign an existing one in again.
-    func connect(reconnect account: String? = nil) {
+    /// Initial 1-click sign-ins with the built-in PKCE client default to minimal
+    /// read-only Gmail/Calendar scopes; pass `scopeTier` to upgrade on demand.
+    func connect(reconnect account: String? = nil, scopeTier: String? = nil) {
         guard !authorizing else { return }
         guard account != nil || canConnect else {
             message = "Add your own OAuth client under Advanced first."
@@ -159,6 +161,11 @@ final class GoogleAccountModel: ObservableObject {
             } else if !typedClientID.isEmpty {
                 body["client_id"] = typedClientID
                 body["client_secret"] = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let scopeTier, !scopeTier.isEmpty {
+                body["scope_tier"] = scopeTier
+            } else if account == nil && typedClientID.isEmpty && status.clientSource == "builtin" {
+                body["scope_tier"] = "minimal"
             }
             guard let r = await request("POST", "assistant/gmail/connect", body: body) else {
                 message = "Couldn't start Google sign-in."

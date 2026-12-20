@@ -318,12 +318,35 @@ class PipelineTests(unittest.TestCase):
 
     def test_google_client_errors_never_echo_the_value(self):
         for raw in ('{"client_id": "fake-id", "client_secret": FAKE-not-a-real-secret',
-                    json.dumps({"client_id": "fake-id"}), json.dumps({"client_secret": "FAKE-not-a-real-secret"}),
+                    json.dumps({"client_id": "  "}), json.dumps({"client_secret": "FAKE-not-a-real-secret"}),
+                    json.dumps({"client_id": "fake-id", "client_secret": 123}),
                     json.dumps(["FAKE-not-a-real-secret"])):
             with self.subTest(raw=raw), self.assertRaises(p.BuildError) as caught:
                 p.google_oauth_client(environ={p.GOOGLE_OAUTH_CLIENT_ENV: raw})
             self.assertNotIn("FAKE-not-a-real-secret", str(caught.exception))
             self.assertNotIn("fake-id", str(caught.exception))
+
+    def test_google_client_pkce_id_only_env_and_json_need_no_secret(self):
+        pkce_id = "fake-pkce-desktop.apps.googleusercontent.com"
+        environ = {p.GOOGLE_OAUTH_CLIENT_ID_ENV: pkce_id, "PATH": "/usr/bin"}
+        value = p.google_oauth_client(environ=environ)
+        self.assertEqual(json.loads(value), {"client_id": pkce_id})
+        self.assertNotIn(p.GOOGLE_OAUTH_CLIENT_ID_ENV, environ)
+        with patch.dict(os.environ, {p.GOOGLE_OAUTH_CLIENT_ID_ENV: pkce_id}):
+            self.assertNotIn(p.GOOGLE_OAUTH_CLIENT_ID_ENV, p.clean_env())
+        # JSON without client_secret (or with empty string) canonicalizes cleanly for PKCE.
+        for raw in (json.dumps({"client_id": pkce_id}),
+                    json.dumps({"client_id": pkce_id, "client_secret": ""}),
+                    json.dumps({"installed": {"client_id": pkce_id}})):
+            self.assertEqual(p.google_oauth_client(environ={p.GOOGLE_OAUTH_CLIENT_ENV: raw}), value)
+        # Bundle Info.plist and build-info agree on HarborGoogleOAuthClient.
+        bundle = self.fixture()
+        meta = dict(self.meta)
+        p.write_google_oauth_client(bundle, meta, value)
+        self.assertIs(meta["google_oauth_client"], True)
+        shipped = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        self.assertIs(shipped["HarborGoogleOAuthClient"], True)
+        p.validate_structure(bundle, meta)
 
     def test_google_client_local_file_wins_and_must_be_readable(self):
         path = self.root / "client.json"

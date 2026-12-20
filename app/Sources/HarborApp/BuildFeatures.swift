@@ -12,11 +12,37 @@ enum BuildFeatures {
     /// set it.
     nonisolated(unsafe) static var whatsApp: Bool = decideWhatsApp(info: Bundle.main.infoDictionary ?? [:])
 
+    /// Three-state WhatsApp build capability: "off" | "read_only" | "read_and_send".
+    /// Read-only allows 100% local SQLite indexing (ChatStorage.sqlite via Full Disk Access)
+    /// while refusing Accessibility-driven sending.
+    nonisolated(unsafe) static var whatsAppMode: String = decideWhatsAppMode(info: Bundle.main.infoDictionary ?? [:])
+
+    /// Whether Accessibility-driven WhatsApp sending is permitted in this build.
+    static var whatsAppSend: Bool { whatsApp && whatsAppMode == "read_and_send" }
+
+    /// Whether this packaged bundle ships a built-in Google OAuth Desktop client
+    /// (PKCE S256, zero client secret required).
+    nonisolated(unsafe) static var googleOAuthClient: Bool = decideGoogleOAuthClient(info: Bundle.main.infoDictionary ?? [:])
+
     /// The key when it is there. Without it: on only when this is not a pipeline bundle;
     /// every pipeline Info.plist carries HarborSourceCommit, so a pipeline bundle without
     /// the key (built before the switch existed) counts as off.
     static func decideWhatsApp(info: [String: Any]) -> Bool {
-        if let value = info["HarborWhatsAppEnabled"] { return value as? Bool == true }
-        return info["HarborSourceCommit"] == nil
+        decideWhatsAppMode(info: info) != "off"
+    }
+
+    static func decideWhatsAppMode(info: [String: Any]) -> String {
+        if let raw = info["HarborWhatsAppMode"] as? String,
+           ["off", "read_only", "read_and_send"].contains(raw) {
+            return raw
+        }
+        if let value = info["HarborWhatsAppEnabled"] {
+            return (value as? Bool == true) ? "read_and_send" : "off"
+        }
+        return info["HarborSourceCommit"] == nil ? "read_and_send" : "off"
+    }
+
+    static func decideGoogleOAuthClient(info: [String: Any]) -> Bool {
+        (info["HarborGoogleOAuthClient"] as? Bool) == true
     }
 }

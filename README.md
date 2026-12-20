@@ -112,8 +112,11 @@ Everything that needs you, gathered and refreshed through the day.
 - **Meet** takes meeting notes.
 - **Smart Search** (Command-Shift-F) answers a question about the document on your screen and shows
   the passage it came from.
-- **Slack and Discord:** Ask reads the chats you pick and sends to them after you approve
-  ([setup](docs/platforms.md)).
+- **Slack, Discord and local WhatsApp reading:** Ask reads the chats you pick and sends to Slack/Discord
+  after you approve ([setup](docs/platforms.md)). Where WhatsApp is enabled, **WhatsApp reading is 100%
+  local** — Harbor opens WhatsApp for Mac's `ChatStorage.sqlite` read-only via Full Disk Access (zero
+  automation, scraping, or unofficial protocol clients), while Accessibility-driven sending stays strictly
+  opt-in and excluded from release builds.
 - **Text me** texts your reminders to your own phone when you're away from your Mac.
 - **Let Harbor act for me** (optional) adds events and reminders by itself, each with Undo.
 
@@ -180,7 +183,10 @@ A short setup window downloads the model in the background and offers the permis
 use: Calendar, Reminders, Contacts, and Full Disk Access for Mail, Messages and Notes. Each is
 optional. Your first Brief is built as soon as setup finishes.
 
-To connect Google, set up your own sign-in client with [this guide](docs/google-cloud-setup.md).
+To connect Google in a packaged build with a bundled Desktop OAuth client, click **Continue with Google**
+(PKCE `S256` over a local `http://127.0.0.1:<port>/callback` loopback — no Google Cloud Console setup
+needed). For source builds or self-hosted setups, add your own Desktop client under **Settings › Privacy ›
+Advanced / Self-Hosted** using [this guide](docs/google-cloud-setup.md).
 
 To update, download the new ZIP and replace `Harbor.app`; your settings stay. To uninstall, type
 `/resetharbor` in Ask to delete Harbor's data, quit from the menu-bar icon and move the app to the
@@ -190,10 +196,10 @@ Trash.
 
 Harbor's use and transfer of information received from Google APIs adheres to the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
-including the Limited Use requirements. Sign-in asks to read Gmail and, optionally, Calendar, Drive,
-Docs, Sheets, Slides, Chat and Contacts, and to read and write Google Tasks. Sending Gmail or editing
-a Drive file takes a separate sign-in and your approval each time. Google data stays on your Mac and
-goes to a cloud model only if you turn one on.
+including the Limited Use requirements. Initial 1-click sign-in asks for minimal read-only Gmail and
+Calendar scopes first, upgrading incrementally to Drive, Docs, Sheets, Slides, Chat, Contacts, Google Tasks,
+or sending only when you enable them. Google data stays on your Mac and goes to a cloud model only if you
+turn one on.
 
 ## Build from source
 

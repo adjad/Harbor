@@ -3,17 +3,34 @@
 This guide is for whoever owns Harbor's Google sign-in: the developer who ships the tester builds, or
 anyone who wants to use their own Google Cloud project instead.
 
-A tester build can carry a built-in OAuth client, supplied at build time with `HARBOR_GOOGLE_OAUTH_CLIENT`
-(see [build-release.md](build-release.md)). That client belongs to a Google Cloud project in **Testing**
-mode, so only the Google accounts on its **Test users** list can sign in (sections 3 to 5 below). Testers
-see an "unverified app" warning and choose Continue, and their sign-in expires every 7 days. A build with
-no built-in client, or someone who prefers their own project, creates a client once (sections 1 to 8) and
-pastes it into **Settings ▸ Privacy ▸ Advanced ▸ Use your own OAuth client**. Harbor always uses a client you
-paste in before the built-in one. Allow about 15 minutes.
+A packaged build can carry a built-in Desktop OAuth client supplied at build time with
+`HARBOR_GOOGLE_OAUTH_CLIENT_ID` (public Desktop PKCE `S256` client ID, **zero `client_secret` required**)
+or `HARBOR_GOOGLE_OAUTH_CLIENT` / `--google-oauth-client` JSON (see [build-release.md](build-release.md)).
+Packaged builds with a built-in client render a single 1-click **Continue with Google** button using
+an RFC 8252 loopback redirect (`http://127.0.0.1:<port>/callback`) and PKCE `S256`, without requiring
+users to touch Google Cloud Console.
 
-Harbor makes one sign-in per Google account and asks for these scopes in that one consent
-(`service/gmail_source.py` `_consent_scopes`, `service/google_workspace.py` `WORKSPACE_SCOPES`,
-`service/google_tasks_source.py` `TASKS_SCOPE`). On the Mac, all are read-only except `tasks`:
+A build with no built-in client (such as a source checkout), or anyone who prefers their own Google Cloud
+project, can configure a **Desktop app** OAuth client once (sections 1 to 8) and paste it into
+**Settings ▸ Privacy ▸ Advanced ▸ Use your own OAuth client (Advanced / Self-Hosted)**. Harbor always
+prefers your own client over the built-in one. Allow about 15 minutes.
+
+### Incremental scopes
+
+Built-in 1-click sign-in requests **minimal read-only Gmail and Calendar scopes first**
+(`gmail.readonly` and `calendar.readonly`, with `include_granted_scopes=true`). Additional scopes —
+Google Drive, Docs, Sheets, Slides, Chat, Contacts, Google Tasks, or Gmail sending — are requested
+incrementally only when you enable those features. The persistent dual-copy Google Limited Use latch
+in `service/inference/use_log.py` (`google.json` + `.google-linked-once`) triggers identically for
+built-in PKCE OAuth sign-ins and self-hosted BYO OAuth sign-ins.
+
+If the built-in client belongs to a Google Cloud project in **Testing** mode, only Google accounts on
+its **Test users** list can sign in (sections 3 to 5 below), testers see an "unverified app" warning,
+and their sign-in expires every 7 days.
+
+Harbor uses the scopes below (`service/gmail_source.py` `_consent_scopes`, `service/google_workspace.py`
+`WORKSPACE_SCOPES`, `service/google_tasks_source.py` `TASKS_SCOPE`). On the Mac, initial sign-in is
+read-only (`gmail.readonly`, `calendar.readonly`), and all optional scopes are read-only except `tasks`:
 
 | Scope (after `https://www.googleapis.com/auth/`) | Google API to enable | Needed |
 | --- | --- | --- |
@@ -185,20 +202,29 @@ Testing-mode limits:
    - **Application type**: **Desktop app**.
    - **Name**: `Harbor Mac`.
    - Click **Create**.
-   - Desktop clients need no redirect URI. Harbor listens on `http://127.0.0.1:<random port>` for the sign-in
-     (loopback with PKCE).
+   - Desktop clients need no redirect URI. Harbor listens on `http://127.0.0.1:<random port>/callback`
+     for the sign-in (RFC 8252 loopback with PKCE `S256`).
 3. A dialog shows the **Client ID** (`…apps.googleusercontent.com`) and the **Client secret**.
-   - Copy both now, or click **Download JSON**.
+   - Copy both now, or click **Download JSON**. For a public Desktop PKCE client, only `client_id`
+     is required when injected via `HARBOR_GOOGLE_OAUTH_CLIENT_ID` (no `client_secret` required).
    - Newer consoles may not show the secret again after this dialog *(unverified)*. If you lose it, open the
      client and add a new secret, or delete the client and create another one.
    - For a Desktop app the "secret" isn't really confidential, but don't post it publicly.
 
 ## 8. Paste it into Harbor and connect your own account
 
-1. Open Harbor's Settings (**⌘,** or the gear in the notch; it opens in the notch) ▸ **Google**.
-2. Open **Advanced ▸ Use your own OAuth client**:
+1. Open Harbor's Settings (**⌘,** or the gear in the notch; it opens in the notch) ▸ **Privacy**.
+2. Open **Advanced ▸ Use your own OAuth client (Advanced / Self-Hosted)**:
    - Paste the **OAuth client ID**.
-   - Paste the **Client secret**.
+   - Optionally paste the **Client secret** (leave blank for a Desktop PKCE-only client).
+
+## Note on WhatsApp (100% local reading)
+
+WhatsApp integration is completely separate from Google OAuth and uses a 3-state capability model
+(`off`, `read_only`, `read_and_send`). **WhatsApp reading is 100% local**: Harbor reads WhatsApp for
+Mac's `ChatStorage.sqlite` read-only via macOS Full Disk Access with zero automation, zero scraping,
+and zero unofficial protocol clients. Accessibility-driven sending stays off by default and requires
+explicit opt-in (and remains excluded from release builds).
 3. Click **Connect Google account** (above Advanced).
    - Sign in with **your** Google account in the browser and allow the permissions.
    - This also saves the client to `~/.moe/gmail.json` (mode 0600).

@@ -5475,13 +5475,15 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
         from service.tools.email_tools import native_email_accounts
         if native_id not in {row["id"] for row in native_email_accounts()}:
             return {"ok": False, "error": "That Mail account is no longer available; refresh Settings and select it again"}
+    scope_tier = str(body.get("scope_tier") or "").strip().lower()
     try:
         receipt = await gmail_source.begin_authorization(
             client_id, secret, mail_account_id=native_id, include_receipt=True,
-            client_source=source, login_hint=reconnect)
+            client_source=source, login_hint=reconnect, scope_tier=scope_tier)
     except gmail_source.GmailError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **receipt, "client_source": source,
+            "scope_tier": scope_tier or "full",
             "consent_notice": gmail_source.UNVERIFIED_NOTICE if source == "builtin" else ""}
 
 

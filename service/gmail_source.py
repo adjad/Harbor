@@ -123,6 +123,13 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 CONFIG_PATH = MOE_DIR / "gmail.json"
 # Written by build-support/pipeline.py into the packaged backend; gitignored.
 BUILTIN_CLIENT_PATH = Path(__file__).with_name("google_oauth_client.json")
+# Public Desktop OAuth client ID (PKCE S256, zero client_secret required), injected
+# at build time into google_oauth_client.json or set directly in source checkouts.
+BUILTIN_CLIENT_ID_ENV = "HARBOR_GOOGLE_OAUTH_CLIENT_ID"
+
+# Incremental OAuth scope tiers: request minimal read-only Gmail/Calendar first,
+# upgrading to Drive/Workspace, Tasks, or Send only when the user enables them.
+SCOPE_TIERS = ("minimal", "tasks", "workspace", "send", "full")
 
 # User-facing copy for the Testing-mode realities of the built-in client.
 UNVERIFIED_NOTICE = "Google may warn that Harbor isn't verified yet."
@@ -673,22 +680,45 @@ def _save_locked(cfg: dict, *, forget: set[str] | frozenset[str] = frozenset()) 
         return _keychain_work_waiting(out, saving=True)
 
 
+def _valid_client_id(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in cleaned):
+        return ""
+    return cleaned
+
+
 def builtin_client() -> tuple[str, str]:
     """(client_id, client_secret) of the client the build shipped, or ("", "").
 
+    Supports both full Desktop OAuth JSON ({"client_id", "client_secret"}) and
+    public PKCE-only Desktop clients ({"client_id"} with empty/absent
+    client_secret, or HARBOR_GOOGLE_OAUTH_CLIENT_ID in a source checkout).
     Never logged, never returned by a route: callers that report it say only
     that it exists (`resolve_client`'s source)."""
     try:
         data = json.loads(BUILTIN_CLIENT_PATH.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — absent or unreadable means "no built-in client"
+    except FileNotFoundError:
+        from service import build_features
+        if not build_features.packaged():
+            env_id = _valid_client_id(os.environ.get(BUILTIN_CLIENT_ID_ENV, ""))
+            if env_id:
+                return env_id, ""
+        return "", ""
+    except Exception:  # noqa: BLE001 — unreadable means "no built-in client"
         return "", ""
     if not isinstance(data, dict):
         return "", ""
-    client_id, secret = data.get("client_id"), data.get("client_secret")
-    if not (isinstance(client_id, str) and isinstance(secret, str)
-            and client_id.strip() and secret.strip()):
+    if isinstance(data.get("installed"), dict):
+        data = data["installed"]
+    client_id = _valid_client_id(data.get("client_id"))
+    if not client_id:
         return "", ""
-    return client_id.strip(), secret.strip()
+    secret = data.get("client_secret")
+    if secret is not None and not isinstance(secret, str):
+        return "", ""
+    return client_id, (secret or "").strip()
 
 
 def resolve_client(cfg: dict | None = None, client_id: str = "",
@@ -864,6 +894,7 @@ def status() -> dict:
                "workspace_requested": bool(item.get("workspace_requested")),
                "workspace_declined": [scope for scope in W.WORKSPACE_SCOPES
                                       if scope not in granted and scope in _consent_scopes()],
+               "scope_tier": str(item.get("scope_tier") or ("full" if item.get("workspace") else "")),
                "last_headers_sync": sources.get(email, {}).get("last_success"),
                "fresh": sources.get(email, {}).get("fresh", False) and not expired,
                "last_error": error,
@@ -885,13 +916,15 @@ def status() -> dict:
     locked = [_locked_row(email, reason) for email, reason in sorted(locked_accounts().items())]
     _, _, source = resolve_client(cfg)
     elsewhere = any("disconnect_note" in row for row in rows)
+    shipped_id, shipped_secret = builtin_client()
     return {"connected": bool(rows), "email": first.get("email", ""), "accounts": rows + locked,
             **({"reset_note": RESET_ELSEWHERE} if elsewhere else {}),
             # client_id is only ever the user's own client; the built-in one is
             # reported by its source alone, and no secret is ever returned.
             "client_id": cfg.get("client_id", ""),
             "has_secret": bool(cfg.get("client_secret") or _linux() and _saved_client_marked()),
-            "client_source": source, "builtin_client": bool(builtin_client()[0]),
+            "client_source": source, "builtin_client": bool(shipped_id),
+            "pkce_only": bool(shipped_id and not shipped_secret),
             # Workspace server trouble, once for the section (only with accounts).
             "workspace_note": workspace_note(workspace) if rows else {"message": "", "detail": ""},
             "consent_notice": UNVERIFIED_NOTICE if source == "builtin" else "",
@@ -1028,7 +1061,13 @@ def account_state(row: dict, workspace: dict | None = None) -> dict:
     calendar = str(row.get("calendar_error") or "")
     if calendar:
         return attention(_plain_calendar_error(calendar), calendar)
-    if not row.get("workspace") or (not row.get("workspace_full") and not row.get("workspace_requested")):
+    if (not row.get("workspace")
+            or (not row.get("workspace_full") and not row.get("workspace_requested"))):
+        # An account intentionally connected with incremental minimal scopes
+        # (Gmail + Calendar read-only first) is cleanly connected and upgrades
+        # to Drive/Workspace or Tasks on demand.
+        if row.get("scope_tier") == "minimal":
+            return {"state": "connected", "message": "Connected", "detail": ""}
         return {"state": "needs_reconnect", "message": "Reconnect to finish setup.",
                 "detail": "This sign-in predates the Google Workspace scopes"}
     # Workspace server trouble is one section-level note (status()
@@ -1082,9 +1121,14 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
         return cached["token"]  # Another part refreshed it while this one waited.
     if (connected_accounts().get(email) or {}).get("auth_expired"):
         raise GmailError(_say("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
-    response = await http.post(TOKEN_URL, data={
-        "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
-        "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
+    refresh_data = {
+        "client_id": cfg.get("client_id", ""),
+        "refresh_token": cfg.get("refresh_token", ""),
+        "grant_type": "refresh_token",
+    }
+    if cfg.get("client_secret"):
+        refresh_data["client_secret"] = cfg["client_secret"]
+    response = await http.post(TOKEN_URL, data=refresh_data)
     try:
         body = response.json() if response.content else {}
     except ValueError:
@@ -3100,15 +3144,23 @@ def _keep_write_scopes(email: str, asked: tuple[str, ...], login_hint: str) -> N
 async def begin_authorization(client_id: str, client_secret: str = "",
                               timeout: float = 300.0, mail_account_id: str = "", *,
                               include_receipt: bool = False, client_source: str = "user",
-                              login_hint: str = "", access: str = "") -> str | dict:
+                              login_hint: str = "", access: str = "",
+                              scope_tier: str = "") -> str | dict:
     """Start the loopback listener and return the Google consent URL.
 
     `client_source` "builtin" signs in with the shipped client (it is not
     saved as the user's own); `login_hint` names the account a Reconnect is
-    for. `access` (Linux only) is the set to ask for: "read", "send", "calendar" or
+    for. `scope_tier` supports incremental authorization ("minimal" for
+    read-only Gmail/Calendar first, upgrading to "tasks", "workspace",
+    "send", or "full" on demand, with include_granted_scopes=true).
+    `access` (Linux only) is the set to ask for: "read", "send", "calendar" or
     "full" (ACCESS_SCOPES, _access_to_ask); without it a reconnect asks for what the
     account had."""
     global _pending_flow, _flow_generation, _signin_note
+    tier = str(scope_tier or "").strip().lower()
+    if tier and tier not in SCOPE_TIERS:
+        raise GmailError("Harbor doesn't know that Google scope tier.")
+    scopes_to_ask = _consent_scopes(tier)
     linux, writes = _linux(), ()
     if linux:
         access, writes = _access_to_ask(access, login_hint)
@@ -3148,7 +3200,10 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         try:
             if not _linux():
                 line = (await asyncio.wait_for(reader.readline(), 10)).decode("latin-1")
-            query = parse_qs(urlparse(line.split(" ")[1]).query) if " " in line else {}
+            parsed_req = urlparse(line.split(" ")[1]) if " " in line else None
+            if parsed_req is None or parsed_req.path not in ("", "/", "/callback"):
+                return writer.close()
+            query = parse_qs(parsed_req.query)
             if query.get("state", [""])[0] != state or generation != _flow_generation:
                 return writer.close()  # Unrelated/stale callbacks cannot consume the active flow.
             if linux:
@@ -3159,7 +3214,7 @@ async def begin_authorization(client_id: str, client_secret: str = "",
             elif query.get("code"):
                 email = await _finish(client_id, client_secret, query["code"][0], verifier, redirect,
                                       generation=generation, mail_account_id=mail_account_id,
-                                      client_source=client_source)
+                                      client_source=client_source, scope_tier=tier)
                 if generation != _flow_generation:
                     return writer.close()
                 _authorization.update(state="connected", email=email, error="")
@@ -3204,14 +3259,15 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         server.close()
         raise GmailError("This sign-in attempt was replaced by another attempt. Try again.")
     port = server.sockets[0].getsockname()[1]
-    redirect = f"http://127.0.0.1:{port}"
+    redirect = f"http://127.0.0.1:{port}" if linux else f"http://127.0.0.1:{port}/callback"
     _pending_flow = flow = {"server": server}
     if linux:
         # What complete_from_pasted_url needs; in memory only, and gone with the flow.
         flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
                     used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
                     client_secret=client_secret, client_source=client_source, access=access,
-                    writes=writes, login_hint=login_hint, mail_account_id=mail_account_id)
+                    writes=writes, login_hint=login_hint, mail_account_id=mail_account_id,
+                    scope_tier=tier)
 
     async def expire() -> None:
         global _pending_flow, _flow_generation
@@ -3232,9 +3288,11 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     asyncio.create_task(expire())
     query = {
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-        "scope": " ".join(_consent_scopes() + writes),
+        "scope": " ".join(scopes_to_ask + writes),
         "code_challenge": challenge, "code_challenge_method": "S256",
         "state": state, "access_type": "offline", "prompt": "consent"}
+    if tier:
+        query["include_granted_scopes"] = "true"
     if login_hint:
         query["login_hint"] = login_hint      # Reconnect: the account this sign-in is for
     url = AUTH_URL + "?" + urlencode(query)
@@ -3280,7 +3338,8 @@ async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
                                   flow["redirect"], generation=generation, client_source=flow["client_source"],
                                   mail_account_id=flow["mail_account_id"],
                                   access=flow["access"], writes=flow["writes"],
-                                  login_hint=flow["login_hint"]) or ""
+                                  login_hint=flow["login_hint"],
+                                  scope_tier=flow.get("scope_tier", "")) or ""
         elif query["error"][0] == "access_denied":
             message = CANCELLED_OR_NOT_TESTER if flow["client_source"] == "builtin" else CANCELLED
         else:
@@ -3325,7 +3384,7 @@ async def complete_from_pasted_url(url: str) -> str:
         parts = urlparse(text)
         if (parts.scheme != "http" or parts.hostname != "127.0.0.1" or parts.port != flow["port"]
                 or parts.username is not None or parts.password is not None
-                or parts.path not in ("", "/") or parts.params):
+                or parts.path not in ("", "/", "/callback") or parts.params):
             raise ValueError
         query = parse_qs(parts.query, max_num_fields=20)
         states = query.get("state") or []
@@ -3363,15 +3422,20 @@ def _note_answer(response: httpx.Response) -> None:
 @_signin_or_nothing
 async def _finish(client_id, client_secret, code, verifier, redirect, *,
                   generation: int, mail_account_id: str = "", client_source: str = "user",
-                  access: str = "", writes: tuple[str, ...] = (), login_hint: str = "") -> str | None:
+                  access: str = "", writes: tuple[str, ...] = (), login_hint: str = "",
+                  scope_tier: str = "") -> str | None:
     linux = _linux()
     if generation != _flow_generation:
         return None
     async with httpx.AsyncClient(timeout=30) as http:
-        response = await http.post(TOKEN_URL, data={
-            "client_id": client_id, "client_secret": client_secret, "code": code,
+        token_data = {
+            "client_id": client_id, "code": code,
             "code_verifier": verifier, "redirect_uri": redirect,
-            "grant_type": "authorization_code"})
+            "grant_type": "authorization_code",
+        }
+        if client_secret:
+            token_data["client_secret"] = client_secret
+        response = await http.post(TOKEN_URL, data=token_data)
         if _linux():
             _note_answer(response)
         if generation != _flow_generation:
@@ -3443,17 +3507,22 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         _raw.pop(email, None)
         _forget_auth(email)
         _errors.pop(email, None)       # e.g. the expired sign-in this replaces
-        # Every sign-in serves the Workspace tools too: its refresh token is
-        # copied for the Workspace server (sync_credentials below). An older
-        # account switched off is switched on again by its reconnect.
-        workspace = True
+        # Incremental scopes: "minimal" requests Gmail + Calendar read-only first
+        # (workspace stays off until the user upgrades to Drive/Workspace/Tasks).
+        # Otherwise every sign-in serves the Workspace tools too.
+        from service import google_workspace as _gw
+        minimal = scope_tier == "minimal"
+        asked_workspace = (not minimal) and scope_tier in ("", "workspace", "full")
+        workspace = bool(asked_workspace or any(s in granted for s in _gw.WORKSPACE_SCOPES))
         builtin = client_source == "builtin"
+        effective_tier = scope_tier or ("full" if workspace else "minimal")
         accounts[email] = {"client_id": client_id, "client_secret": client_secret,
                            "refresh_token": body["refresh_token"], "mail_account_id": mail_account_id,
                            "scopes": granted, "workspace": workspace,
-                           # This consent asked for the Workspace scopes; any
-                           # missing from `granted` were declined, not unasked.
-                           "workspace_requested": True,
+                           # Only true when this consent asked for the Workspace scopes;
+                           # minimal sign-ins upgrade on demand instead.
+                           "workspace_requested": asked_workspace,
+                           "scope_tier": effective_tier,
                            **({"client_source": "builtin"} if builtin else {}),
                            **({"access": access or "read"} if linux else {})}
         # The built-in client is never saved as the user's own: the top-level
@@ -3480,7 +3549,8 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         except Exception as exc:  # noqa: BLE001
             print(f"[google_calendar] scope-drop erase failed: {type(exc).__name__}", flush=True)
     _authorization.update(phase="reading", phase_email=email, analyze="")
-    _spawn(_ensure_workspace(client_id, client_secret, email, client_source))
+    if workspace:
+        _spawn(_ensure_workspace(client_id, client_secret, email, client_source))
     _spawn(_after_connect(email))
     return email
 
@@ -3526,13 +3596,31 @@ def reconnect_client(account: str) -> tuple[str, str, str] | None:
     return item.get("client_id", ""), item.get("client_secret", ""), "user"
 
 
-def _consent_scopes() -> tuple[str, ...]:
-    """Every sign-in asks for Gmail (required) and Calendar plus the
-    read-only Workspace scopes, in one consent. Writes (sending, editing
-    files) stay with the Workspace server's own on-demand sign-in, and each
-    of those tools still asks before it runs (service.mcp._category_for)."""
+def _consent_scopes(tier: str = "") -> tuple[str, ...]:
+    """Scopes requested at Google consent.
+
+    Supports incremental authorization via `tier`:
+    - "minimal": read-only Gmail and Calendar only (initial 1-click sign-in).
+    - "tasks": minimal + Google Tasks read/write.
+    - "workspace": minimal + read-only Drive/Docs/Sheets/Slides/Chat/Tasks/Contacts.
+    - "send": minimal + Gmail send.
+    - "full" or "": full default set (CONSENT_SCOPES + WORKSPACE_SCOPES + TASKS_SCOPE
+      on macOS; LINUX_CONSENT_SCOPES on Linux)."""
     from service import google_workspace
     from service.google_tasks_source import TASKS_SCOPE
+    tier = str(tier or "").strip().lower()
+    if tier == "minimal":
+        return CONSENT_SCOPES
+    if tier == "tasks":
+        return CONSENT_SCOPES + (TASKS_SCOPE,)
+    if tier == "workspace":
+        return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES
+    if tier == "send":
+        return CONSENT_SCOPES + (SEND_SCOPE,)
+    if tier == "full":
+        if _linux():
+            return LINUX_CONSENT_SCOPES
+        return CONSENT_SCOPES + google_workspace.WORKSPACE_SCOPES + (TASKS_SCOPE,)
     if _linux():
         return LINUX_CONSENT_SCOPES
     # Google Tasks is the one write scope: Harbor's reminder tools add, complete, edit
@@ -4480,9 +4568,11 @@ class PublicHistoryBridge:
             self._require_grant(grant)
             record = _history_records[grant.account_lease.account.account_id]
         try:
-            response = await http.post(TOKEN_URL, data={"client_id": record.client_id,
-                "client_secret": record.client_secret, "refresh_token": record.refresh_token,
-                "grant_type": "refresh_token"})
+            refresh_data = {"client_id": record.client_id, "refresh_token": record.refresh_token,
+                            "grant_type": "refresh_token"}
+            if record.client_secret:
+                refresh_data["client_secret"] = record.client_secret
+            response = await http.post(TOKEN_URL, data=refresh_data)
             self._require_grant(grant)
             data = response.json()
             if (response.status_code != 200 or not isinstance(data, dict)
