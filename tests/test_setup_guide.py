@@ -967,6 +967,18 @@ def _chat_pipeline(raw):
         def activity_key(self, model):
             return model
 
+        async def _guard_local_chat_circuit(self, model):
+            return None
+
+        def _record_local_connect_error(self):
+            return None
+
+        def _record_local_chat_404(self, model):
+            return None
+
+        def _clear_local_chat_circuits(self, model):
+            return None
+
         async def ensure_only(self, model):
             events.append("load")
 

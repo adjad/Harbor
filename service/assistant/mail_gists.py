@@ -740,6 +740,18 @@ def _unreachable_errors() -> tuple[type[BaseException], ...]:
 _UNREACHABLE = _unreachable_errors()
 
 
+def _is_unavailable_error(exc: BaseException) -> bool:
+    """True when `exc` means the engine or model isn't ready/reachable (including
+    HTTP 404 model-not-found, 502/503 engine starting, or startup cooldown)."""
+    if isinstance(exc, _UNREACHABLE):
+        return True
+    try:
+        from service.inference.inference_errors import is_engine_unavailable
+        return is_engine_unavailable(exc)
+    except ImportError:  # pragma: no cover
+        return False
+
+
 async def _resident_reply(system: str, material: str, abort, *,
                           tokens: tuple[int, int] = (_TOKENS, _THINKING_TOKENS),
                           local_only: bool = False) -> str | None:
@@ -786,7 +798,9 @@ async def _resident_reply(system: str, material: str, abort, *,
         else:
             try:
                 loaded = set(await client.loaded_models())
-            except _UNREACHABLE as exc:
+            except Exception as exc:
+                if not _is_unavailable_error(exc):
+                    raise
                 _stood_down(f"the engine isn't reachable ({type(exc).__name__})")
                 return None
             try:
@@ -833,9 +847,13 @@ async def _resident_reply(system: str, material: str, abort, *,
             await asyncio.wait({request}, timeout=0.5)
         try:
             response = request.result()
-        except _UNREACHABLE as exc:
-            # The engine went away or refused the load: no answer was judged, so
-            # this is a stand-down, never a failed attempt (cycle/triage retry).
+        except Exception as exc:
+            if not _is_unavailable_error(exc):
+                raise
+            # The engine went away, returned 404/503 (model not registered yet),
+            # or is in startup cooldown: no answer was judged, so this is a
+            # stand-down, never a failed attempt (which would let cycle/triage
+            # keep looping over every remaining item).
             _stood_down(f"the engine isn't reachable ({type(exc).__name__})")
             return None
     finally:

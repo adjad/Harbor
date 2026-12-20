@@ -1,5 +1,28 @@
 import Foundation
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 /// LookCapturePath: the picker is used only when it exists and is confirmed to work without the grant;
 /// otherwise Look behaves as before. Pure; compiled with the decision alone.
 @main
@@ -25,7 +48,8 @@ struct LookCapturePathChecks {
 
         // The stored setting: absent means false; a written true is read back.
         let suite = "LookCapturePathChecks.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = EphemeralDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         check(!P.storedPickerWorksWithoutGrant(defaults), "unset setting is false")
         defaults.set(true, forKey: P.pickerWorksWithoutGrantKey)
         check(P.storedPickerWorksWithoutGrant(defaults), "setting true is read")
