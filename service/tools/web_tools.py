@@ -29,9 +29,12 @@ from service import region
 from service.tools.registry import DisplayOnlyToolResult, PublicSearchToolResult, register
 from service.tools.untrusted import WEB_PAGE, fence, neutralize
 
-# Lazy hook for service.research.web.fetch_page so startup avoids importing
-# service.research.web while tests can still monkeypatch web_tools.research_fetch_page.
+# Lazy hooks for service.research.web helpers so startup avoids importing
+# service.research.web while tests can still patch attributes on web_tools.
 research_fetch_page = None
+search_web = None
+render_search_results = None
+short_text_fetch = None
 
 
 def _research_web():
@@ -1790,9 +1793,11 @@ async def web_search(query: str, limit: int = 6) -> str:
         if _current_news_intent(query):
             return await current_news(query, limit=limit)
         rw = _research_web()
-        hits = await rw.search_web(query, limit=max(1, min(int(limit), 10)))
+        search_fn = search_web if search_web is not None else rw.search_web
+        render_fn = render_search_results if render_search_results is not None else rw.render_search_results
+        hits = await search_fn(query, limit=max(1, min(int(limit), 10)))
         return PublicSearchToolResult(
-            rw.render_search_results(hits),
+            render_fn(hits),
             model_text=_public_search_model_evidence(hits),
             cloud_display=_public_search_display(hits))
     except Exception as exc:  # noqa: BLE001
@@ -2846,7 +2851,8 @@ async def web_fetch(url: str) -> str:
         # about 26 characters of JSON), so any non-empty response comes back.
         rw = _research_web()
         fetcher = research_fetch_page if research_fetch_page is not None else rw.fetch_page
-        with rw.short_text_fetch():
+        short_ctx = short_text_fetch if short_text_fetch is not None else rw.short_text_fetch
+        with short_ctx():
             page = await fetcher(url)
     except Exception as exc:  # noqa: BLE001
         return f"(fetch failed: {type(exc).__name__}: {exc}){_fetch_failure_hint(url, exc)}"
