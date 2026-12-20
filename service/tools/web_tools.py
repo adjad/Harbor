@@ -29,6 +29,10 @@ from service import region
 from service.tools.registry import DisplayOnlyToolResult, PublicSearchToolResult, register
 from service.tools.untrusted import WEB_PAGE, fence, neutralize
 
+# Lazy hook for service.research.web.fetch_page so startup avoids importing
+# service.research.web while tests can still monkeypatch web_tools.research_fetch_page.
+research_fetch_page = None
+
 
 def _research_web():
     from service.research import web as research_web
@@ -2841,8 +2845,9 @@ async def web_fetch(url: str) -> str:
         # short body is often the whole answer (the crypto recipe above returns
         # about 26 characters of JSON), so any non-empty response comes back.
         rw = _research_web()
+        fetcher = research_fetch_page if research_fetch_page is not None else rw.fetch_page
         with rw.short_text_fetch():
-            page = await rw.fetch_page(url)
+            page = await fetcher(url)
     except Exception as exc:  # noqa: BLE001
         return f"(fetch failed: {type(exc).__name__}: {exc}){_fetch_failure_hint(url, exc)}"
     # The page is fenced as untrusted, as web_search's snippets already are

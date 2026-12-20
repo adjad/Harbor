@@ -13,7 +13,7 @@ across:
      + temporal facts extraction)
   3. Light idle trim (`memory_trim.trim(aggressive=False)`)
   4. Deep idle trim (`memory_trim.trim(aggressive=True)`)
-  5. Optional isolated `uvicorn service.main:app` cold boot (`--with-uvicorn`)
+  5. Optional isolated `uvicorn service.main:app --no-proxy-headers` cold boot (`--with-uvicorn`)
 """
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def _measure_uvicorn_boot(python_exe: str, harbor_home: str) -> dict:
     env["HARBOR_KEYCHAIN_LEGACY"] = "off"
     env["PYTHONPATH"] = str(ROOT)
     proc = subprocess.Popen(
-        [python_exe, "-m", "uvicorn", "service.main:app",
+        [python_exe, "-m", "uvicorn", "service.main:app", "--no-proxy-headers",
          "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
         cwd=str(ROOT),
         env=env,

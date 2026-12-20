@@ -144,9 +144,8 @@ class ResearchStore:
             try:
                 db = sqlite3.connect(str(path), check_same_thread=False)
                 db.row_factory = sqlite3.Row
+                db.execute("PRAGMA cache_size=-1000")
                 self._db = db
-                from service.memory_trim import configure_sqlite_connection
-                configure_sqlite_connection(db)
                 db.executescript(_SCHEMA)
                 self._migrate()
                 db.commit()

@@ -172,9 +172,8 @@ class FactStore:
         # A forgotten memory's words are overwritten in the file, not only
         # unlinked from the row. Per connection; this store does the deletes.
         self._db.execute('PRAGMA secure_delete=ON')
+        self._db.execute('PRAGMA cache_size=-1000')
         self._lock = threading.RLock()
-        from service.memory_trim import configure_sqlite_connection
-        configure_sqlite_connection(self._db, self._lock)
         self._fts = True
         # DDL and data migration share one rollback boundary. Legacy provenance
         # stays unknown: migration does not claim that old rows were user quotes.

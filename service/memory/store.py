@@ -126,8 +126,7 @@ class SessionStore:
         # A deleted chat's text is overwritten in the file, not only unlinked
         # from its rows. Per connection; this store does the deletes.
         self._db.execute("PRAGMA secure_delete=ON")
-        from service.memory_trim import configure_sqlite_connection
-        configure_sqlite_connection(self._db)
+        self._db.execute("PRAGMA cache_size=-1000")
         self._db.executescript(_SCHEMA)
         from service.memory.queue import install as install_memory_queue
         install_memory_queue(self._db)

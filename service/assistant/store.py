@@ -465,9 +465,8 @@ class AssistantStore:
         self._db.row_factory = sqlite3.Row
         # Removed words are overwritten in the file, not only unlinked from the row.
         self._db.execute("PRAGMA secure_delete=ON")
+        self._db.execute("PRAGMA cache_size=-1000")
         self._lock = threading.RLock()
-        from service.memory_trim import configure_sqlite_connection
-        configure_sqlite_connection(self._db, self._lock)
         self._refresh_pruned_at: float | None = None
         self._delivery_writer = Authority("assistant-nudge-writer",owner=self)
         self._delivery_writer.publish()
