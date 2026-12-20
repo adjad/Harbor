@@ -1,5 +1,12 @@
 # Google OAuth verification kit
 
+> **Important (2026-12-20 update — Google Workspace AI Tools Addendum):** Before submitting this kit,
+> read [NOTARIZATION_AND_GOOGLE_2027_PLAN.md](NOTARIZATION_AND_GOOGLE_2027_PLAN.md#part-2-google-gmail--workspace-ai-agent-policy-feb-2027--verification-plan).
+> Google's November 24, 2026 Workspace AI Tools Addendum enforces official Workspace MCP routing, a
+> dedicated `"Use this client for an AI-powered agent"` OAuth client, and a strict 30-day cap on
+> derived AI memory starting **February 1, 2027**, plus Scaled Tier per-request billing starting
+> **April 1, 2027**.
+
 What the owner needs to take Harbor's built-in Google sign-in through Google's verification, in the
 order the Google Cloud console asks for it. Nothing here is submitted by the repository; the owner
 enters it. Placeholders only the owner can fill are written as `<<OWNER: …>>`.

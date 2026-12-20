@@ -1943,6 +1943,74 @@ print('external venv readable; private home and writes denied')
             self.assertEqual(release.signed_entitlements(helper),
                              release.canonical_entitlements(empty))
 
+    def test_real_engine_executable_and_dylib_preserve_exact_entitlements(self):
+        bundle = self.root / "RealEngine.app"
+        main = bundle / "Contents/MacOS/Harbor"
+        engine_py = bundle / "Contents/Resources/engine/py/bin/python3.11"
+        engine_dylib = bundle / "Contents/Resources/engine/sp/libfixture.dylib"
+        for path in (main, engine_py, engine_dylib):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        source = self.root / "engine_seq.swift"
+        source.write_text('@main enum Fixture { static func main() { print("fixture") } }\n')
+        dylib_src = self.root / "engine_lib.c"
+        dylib_src.write_text("int fixture_fn(void) { return 42; }\n")
+        cache = self.root / "engine-cache"
+        environment = {**os.environ, "TMPDIR": str(self.root),
+            "CLANG_MODULE_CACHE_PATH": str(cache / "clang"),
+            "SWIFT_MODULECACHE_PATH": str(cache / "swift")}
+        for output in (main, engine_py):
+            compiled = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "swiftc",
+                "-parse-as-library", str(source), "-o", str(output)], env=environment,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        compiled_lib = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang",
+            "-dynamiclib", str(dylib_src), "-o", str(engine_dylib)], env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(compiled_lib.returncode, 0, compiled_lib.stderr)
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "Harbor", "CFBundleIdentifier": "com.harbor.fixture",
+            "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+        }))
+        app = plistlib.dumps({"com.apple.security.automation.apple-events": True})
+        eng = plistlib.dumps({"com.apple.security.cs.allow-jit": True})
+        empty = plistlib.dumps({})
+        def blob(_commit, source_name):
+            if source_name.endswith("app.entitlements"):
+                return app
+            if source_name.endswith("engine.entitlements"):
+                return eng
+            return empty
+        with patch.object(release, "_git_blob", side_effect=blob), \
+                release.BoundEntitlements("a" * 40, self.root / "engine-entitlements") as entitlements:
+            for target in p.signing_targets(bundle):
+                role = release.entitlement_role(bundle, target)
+                argument, descriptor = entitlements.argument(role)
+                try:
+                    signed = subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-",
+                        "--timestamp=none", "--options", "runtime", "--entitlements", argument, str(target)],
+                        pass_fds=(descriptor,), stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, timeout=120)
+                except PermissionError as exc:
+                    self.codesign_denied_or_skip(exc)
+                self.assertEqual(signed.returncode, 0, signed.stderr)
+            release.verify_signed_entitlements(bundle, entitlements)
+            self.assertEqual(release.signed_entitlements(engine_py), release.canonical_entitlements(eng))
+            self.assertEqual(release.signed_entitlements(engine_dylib), release.canonical_entitlements(empty))
+
+    def test_signature_insensitive_inventory_handles_dsym_companion_macho(self):
+        bundle = self.root / "Dsym.app"
+        dsym = bundle / "Contents/Resources/engine/sp/x.dylib.dSYM/Contents/Resources/DWARF/x.dylib"
+        dsym.parent.mkdir(parents=True)
+        # MH_DSYM (filetype=10): Mach-O 64-bit companion file with no __LINKEDIT / LC_CODE_SIGNATURE.
+        dsym_bytes = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 10, 0, 0, 0, 0) + b"dwarf-bytes"
+        dsym.write_bytes(dsym_bytes)
+        before = release.signature_insensitive_inventory(bundle)
+        rel = dsym.relative_to(bundle).as_posix()
+        self.assertIn("sha256", before[rel])
+        self.assertNotIn("macho", before[rel])
+        dsym.write_bytes(dsym_bytes + b"!")
+        self.assertNotEqual(release.signature_insensitive_inventory(bundle), before)
+
     def test_signed_entitlement_expansion_is_rejected(self):
         bundle = self.signing_fixture()
         empty = release.canonical_entitlements({})
