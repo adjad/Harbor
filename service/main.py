@@ -4252,10 +4252,12 @@ async def agent(body: dict[str, Any]):
                 target = model_led_target if model_led_turn else role_target(decision.role)
                 if decision.role in models_config().get("inference", {}).get("bindings", {}):
                     decision.model = target.model
-                if (not target.endpoint.managed and not super_model_cloud
+                if (target.endpoint.name == "cloud" and not target.endpoint.managed
+                        and not super_model_cloud and not model_led_turn
+                        and picture_reading is None
                         and remote_only_profile() is None
                         and decision.needs_tools and "tools" not in target.capabilities):
-                    # An unqualified remote endpoint cannot safely invoke tools; keep
+                    # An unqualified cloud endpoint cannot safely invoke tools; keep
                     # tool-using turns on the qualified local model rather than failing.
                     target = local_role_target(decision.role)
                     decision.model = target.model
