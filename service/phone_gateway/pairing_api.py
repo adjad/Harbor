@@ -19,9 +19,7 @@ Security invariants:
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
-import socket
 import threading
 import time
 from typing import Any
@@ -31,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from service import gateway_link
 from . import DEFAULT_PORT
 from . import __main__ as cli
-from . import tailscale
+from . import tailscale, tls
 from .store import DeviceStore, StoreError, clean_name, idle_expired, new_token, state_dir
 
 router = APIRouter(prefix="/phone", tags=["phone-pairing"])
@@ -39,7 +37,7 @@ router = APIRouter(prefix="/phone", tags=["phone-pairing"])
 PAIR_TTL_SECONDS = 120.0
 _TAILSCALE_CACHE_SECONDS = 10.0
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
+_ALLOWED_TRANSPORTS = ("auto", "lan", "tailscale")
 
 _wall = time.time
 _lock = threading.RLock()
@@ -61,21 +59,12 @@ def reset_state_for_tests() -> None:
 
 def _detect_lan_ipv4() -> str | None:
     """Best-effort local RFC1918 IPv4 without making any outbound connection."""
-    try:
-        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-    except OSError:
-        return None
-    for info in infos:
-        raw = info[4][0]
-        try:
-            addr = ipaddress.IPv4Address(raw)
-        except ValueError:
-            continue
-        if addr.is_loopback or addr.is_link_local or addr in _TAILSCALE_V4:
-            continue
-        if addr.is_private:
-            return str(addr)
-    return None
+    return tls.detect_lan_ipv4()
+
+
+def _local_bonjour_hostname() -> str | None:
+    """Best-effort sanitized `<LocalHostName>.local` hostname."""
+    return tls.local_bonjour_hostname()
 
 
 def _tailscale_status(*, refresh: bool = False) -> tailscale.TailscaleStatus:
@@ -214,17 +203,41 @@ def _status_payload(refresh: bool = False) -> dict[str, Any]:
     now_ts = _wall()
     sweep_expired(now=now_ts)
     ts = _tailscale_status(refresh=refresh)
-    store = DeviceStore(state_dir(create=False))
+    directory = state_dir(create=False)
+    store = DeviceStore(directory)
     devices = store.devices()
     pairing = _pairing_snapshot(devices, now_ts)
     link_active = gateway_link.read_secret() is not None
-    lan_ip = _detect_lan_ipv4()
+    raw_lan_ip = _detect_lan_ipv4()
+    lan_ip = raw_lan_ip if tls.is_private_lan_ipv4(raw_lan_ip) else None
+    lan_available = lan_ip is not None
+    lan_host = _local_bonjour_hostname() if lan_available else None
+    ts_ready = ts.state == tailscale.READY and ts.ip is not None
+
+    rt = cli.read_runtime(directory) if link_active else None
+    rt_fp = rt.get("tls_fp") if isinstance(rt, dict) else None
+    existing_fp = (
+        rt_fp if tls.is_valid_tls_fingerprint(rt_fp) else tls.read_existing_fingerprint(directory)
+    )
+    rt_transport = rt.get("transport") if isinstance(rt, dict) and isinstance(rt.get("transport"), str) else None
+    rt_scheme = rt.get("scheme") if isinstance(rt, dict) and isinstance(rt.get("scheme"), str) else None
+    rt_host = rt.get("host") if isinstance(rt, dict) and isinstance(rt.get("host"), str) else None
+    rt_port = rt.get("port") if isinstance(rt, dict) and isinstance(rt.get("port"), int) else None
+
+    gw_transport = rt_transport or ("tailscale" if ts_ready else ("lan" if lan_available else None))
+    gw_scheme = rt_scheme or ("https" if gw_transport == "lan" else "http")
+    gw_host = rt_host or (ts.name or ts.ip if ts_ready else lan_ip)
+    gw_port = rt_port or DEFAULT_PORT
+
     active_devices = [d for d in devices if not idle_expired(d, now=now_ts)]
     return {
         "gateway": {
             "running": link_active,
-            "port": DEFAULT_PORT,
-            "host": ts.name or ts.ip if ts.state == tailscale.READY else None,
+            "transport": gw_transport,
+            "scheme": gw_scheme,
+            "port": gw_port,
+            "host": gw_host,
+            "tls_fp": existing_fp if gw_transport == "lan" else None,
             "link_active": link_active,
         },
         "tailscale": {
@@ -235,13 +248,18 @@ def _status_payload(refresh: bool = False) -> dict[str, Any]:
         },
         "pairing": pairing,
         "lan": {
+            "available": lan_available,
+            "supported": True,
             "ip": lan_ip,
-            "supported": False,
+            "host": lan_host,
+            "tls_fp": existing_fp,
             "note": (
-                "Harbor pairs over Tailscale WireGuard so your Mac stays private even on shared Wi-Fi. "
-                "Install Tailscale on both devices and sign in to the same account."
+                "Encrypted local Wi-Fi pairing with pinned TLS is ready. No Tailscale required."
+                if lan_available
+                else "Connect this Mac to Wi-Fi to pair over encrypted local Wi-Fi, or start Tailscale."
             ),
         },
+        "can_pair": bool(lan_available or ts_ready),
         "devices_count": len(active_devices),
         "has_paired_devices": bool(active_devices),
     }
@@ -253,24 +271,61 @@ async def pair_status(refresh: bool = False) -> dict[str, Any]:
     return await asyncio.to_thread(_status_payload, refresh)
 
 
-def _start_pairing_sync(name: str) -> dict[str, Any]:
+def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
     global _active_pairing
     try:
         clean = clean_name(name)
     except StoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    if transport not in _ALLOWED_TRANSPORTS:
+        raise HTTPException(status_code=422, detail="Transport must be 'auto', 'lan', or 'tailscale'.")
 
     now_ts = _wall()
     sweep_expired(now=now_ts)
-    ts = _tailscale_status(refresh=True)
-    if ts.state != tailscale.READY or ts.ip is None:
-        raise HTTPException(status_code=409, detail=ts.message)
+
+    raw_lan_ip = _detect_lan_ipv4()
+    lan_ip = raw_lan_ip if tls.is_private_lan_ipv4(raw_lan_ip) else None
+    lan_available = lan_ip is not None
+    lan_host = _local_bonjour_hostname() if lan_available else None
+
+    ts = _tailscale_status(refresh=(transport != "lan"))
+    ts_ready = ts.state == tailscale.READY and ts.ip is not None
+
+    if transport == "tailscale":
+        if not ts_ready:
+            raise HTTPException(status_code=409, detail=ts.message)
+        use_v2 = False
+    elif transport == "lan":
+        if not lan_available:
+            raise HTTPException(
+                status_code=409,
+                detail="Connect this Mac to Wi-Fi to pair over encrypted local Wi-Fi.",
+            )
+        use_v2 = True
+    else:  # auto
+        if lan_available:
+            use_v2 = True
+        elif ts_ready:
+            use_v2 = False
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail="Connect this Mac to Wi-Fi (or start Tailscale) to pair an iPhone.",
+            )
 
     token = new_token()
     expires_at = now_ts + PAIR_TTL_SECONDS
+    tls_fp: str | None = None
     try:
         with _lock:
-            store = DeviceStore(state_dir(create=True))
+            directory = state_dir(create=True)
+            if use_v2:
+                _, _, tls_fp = tls.ensure_tls_identity(
+                    directory,
+                    lan_ip=lan_ip,
+                    local_host=lan_host,
+                )
+            store = DeviceStore(directory)
             # Replace any prior unclaimed active pairing from this UI so only one
             # short-lived code is live at a time.
             if _active_pairing is not None:
@@ -294,16 +349,52 @@ def _start_pairing_sync(name: str) -> dict[str, Any]:
             detail="Harbor couldn't save the new pairing. Check the permissions on Harbor's data folder.",
         ) from None
 
+    mac_name = cli._computer_name()
+    if use_v2:
+        ts_host = (ts.name or ts.ip) if (transport == "auto" and ts_ready) else None
+        ts_ip = ts.ip if (transport == "auto" and ts_ready) else None
+        qr_payload = cli.build_pair_v2_url(
+            port=DEFAULT_PORT,
+            token=token,
+            mac=mac_name,
+            device_id=device["id"],
+            host=ts_host,
+            ip=ts_ip,
+            lan_ip=lan_ip,
+            lan_host=lan_host,
+            tls_fp=tls_fp,
+            bonjour=mac_name,
+        )
+        return {
+            "device_id": device["id"],
+            "name": device["name"],
+            "qr_payload": qr_payload,
+            "url": qr_payload,
+            "expires_in": int(PAIR_TTL_SECONDS),
+            "expires_at": expires_at,
+            "transport": "lan+tailscale" if ts_host else "lan",
+            "scheme": "https",
+            "host": lan_ip or lan_host,
+            "ip": lan_ip,
+            "lan_ip": lan_ip,
+            "lan_host": lan_host,
+            "tls_fp": tls_fp,
+            "tailscale_host": ts_host,
+            "tailscale_ip": ts_ip,
+            "port": DEFAULT_PORT,
+        }
+
     # Expiry is enforced immediately at the gateway via DeviceStore's `claim_by`
     # check and swept on the next status/devices/start call (no background Timer
     # writer thread needed).
     host = ts.name or ts.ip
+    assert host is not None and ts.ip is not None
     qr_payload = cli.build_pair_url(
         host=host,
         ip=ts.ip,
         port=DEFAULT_PORT,
         token=token,
-        mac=cli._computer_name(),
+        mac=mac_name,
     )
     return {
         "device_id": device["id"],
@@ -312,6 +403,8 @@ def _start_pairing_sync(name: str) -> dict[str, Any]:
         "url": qr_payload,
         "expires_in": int(PAIR_TTL_SECONDS),
         "expires_at": expires_at,
+        "transport": "tailscale",
+        "scheme": "http",
         "host": host,
         "ip": ts.ip,
         "port": DEFAULT_PORT,
@@ -322,6 +415,7 @@ def _start_pairing_sync(name: str) -> dict[str, Any]:
 async def pair_start(request: Request) -> dict[str, Any]:
     """Start a 120s single-use pairing code and return the HarborPhoneKit QR payload once."""
     name = "My iPhone"
+    transport = "auto"
     raw = await request.body()
     if raw.strip():
         try:
@@ -335,7 +429,11 @@ async def pair_start(request: Request) -> dict[str, Any]:
                 raise HTTPException(status_code=422, detail="Device name must be a string.")
             if body["name"].strip():
                 name = body["name"]
-    return await asyncio.to_thread(_start_pairing_sync, name)
+        if "transport" in body and body["transport"] is not None:
+            if not isinstance(body["transport"], str):
+                raise HTTPException(status_code=422, detail="Transport must be a string.")
+            transport = body["transport"].strip().lower() or "auto"
+    return await asyncio.to_thread(_start_pairing_sync, name, transport)
 
 
 def _list_devices_sync() -> dict[str, Any]:

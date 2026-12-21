@@ -1003,3 +1003,149 @@ func answerLinkToTheSiteItNamesStays(label: String, destination: String) {
     let out = MarkdownLinks.safe(linkedLabel(label, destination))
     #expect(out.runs.contains { $0.link != nil } && String(out.characters) == label)
 }
+
+// MARK: Zero-Tailscale Same-Wi-Fi Pinned TLS (`harbor-pair://v2` + Bonjour)
+
+private let sampleFingerprint = String(repeating: "a1b2c3d4", count: 8)
+
+@Test func pairingV2ParsesPinnedLanEndpointsAsHTTPS() throws {
+    let link = "harbor-pair://v2?lan_ip=192.168.1.42&lan_host=harbor-mac.local&tls_fp=\(sampleFingerprint)&port=8799&token=\(token)&mac=Adi%27s%20MacBook&bonjour=Adi%27s%20MacBook&device_id=dev12345"
+    let pairing = try MacPairing.parse(link)
+    #expect(pairing.lanIP == "192.168.1.42")
+    #expect(pairing.lanHost == "harbor-mac.local")
+    #expect(pairing.tlsFingerprint == sampleFingerprint)
+    #expect(pairing.bonjourName == "Adi's MacBook")
+    #expect(pairing.deviceId == "dev12345")
+    #expect(pairing.host == nil && pairing.ip == nil)
+    #expect(pairing.transportSummary == "Local Wi-Fi (Encrypted)")
+    #expect(pairing.baseURLs.map(\.absoluteString) == [
+        "https://192.168.1.42:8799",
+        "https://harbor-mac.local:8799",
+    ])
+}
+
+@Test func pairingV2CombinesPinnedLanAndTailscaleFallback() throws {
+    let link = "harbor-pair://v2?lan_ip=10.0.0.15&lan_host=mac.local&tls_fp=\(sampleFingerprint)&host=mac.tail1.ts.net&ip=100.64.2.3&port=8799&token=\(token)&mac=Mac"
+    let pairing = try MacPairing.parse(link)
+    #expect(pairing.transportSummary == "Local Wi-Fi + Tailscale")
+    #expect(pairing.baseURLs.map(\.absoluteString) == [
+        "https://10.0.0.15:8799",
+        "https://mac.local:8799",
+        "http://mac.tail1.ts.net:8799",
+        "http://100.64.2.3:8799",
+    ])
+}
+
+@Test func pairingV2RefusesLanWithoutValidTLSFingerprintOrPublicIP() {
+    // LAN IP without tls_fp MUST be refused (never plain HTTP on LAN).
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=192.168.1.42&port=8799&token=\(token)")
+    }
+    // .local host without tls_fp MUST be refused.
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_host=harbor-mac.local&port=8799&token=\(token)")
+    }
+    // Public IP in lan_ip MUST be refused even with a valid tls_fp.
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=8.8.8.8&tls_fp=\(sampleFingerprint)&port=8799&token=\(token)")
+    }
+    // Leading zeros or 0.0.0.0 MUST be refused.
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=192.168.01.42&tls_fp=\(sampleFingerprint)&port=8799&token=\(token)")
+    }
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=0.0.0.0&tls_fp=\(sampleFingerprint)&port=8799&token=\(token)")
+    }
+    // Short, uppercase, or non-hex tls_fp MUST be refused.
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=192.168.1.42&tls_fp=deadbeef&port=8799&token=\(token)")
+    }
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=192.168.1.42&tls_fp=\(sampleFingerprint.uppercased())&port=8799&token=\(token)")
+    }
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?lan_ip=192.168.1.42&tls_fp=\(String(repeating: "g", count: 64))&port=8799&token=\(token)")
+    }
+}
+
+@Test func pinnedTLSDelegateMatchesExactCertDERAndRejectsTampering() {
+    let certDER = Data("synthetic-x509-der-certificate-bytes-for-pinning-test".utf8)
+    let fp = PinnedTLSDelegate.certificateSHA256Hex(derData: certDER)
+    #expect(MacPairing.isValidTLSFingerprint(fp))
+    #expect(PinnedTLSDelegate.matches(derData: certDER, expectedHex: fp))
+
+    // Single tampered byte MUST fail pin check.
+    var tampered = certDER
+    tampered[0] ^= 0x01
+    #expect(!PinnedTLSDelegate.matches(derData: tampered, expectedHex: fp))
+
+    // Wrong fingerprint or malformed hex MUST fail pin check.
+    #expect(!PinnedTLSDelegate.matches(derData: certDER, expectedHex: String(repeating: "0", count: 64)))
+    #expect(!PinnedTLSDelegate.matches(derData: certDER, expectedHex: "not-valid-hex"))
+    #expect(!PinnedTLSDelegate.matches(derData: certDER, expectedHex: fp.uppercased()))
+
+    // Allowed host guard accepts private LAN / .local / loopback and rejects public hosts.
+    #expect(PinnedTLSDelegate.isAllowedPinnedHost("192.168.1.42"))
+    #expect(PinnedTLSDelegate.isAllowedPinnedHost("10.0.0.5"))
+    #expect(PinnedTLSDelegate.isAllowedPinnedHost("harbor-mac.local"))
+    #expect(PinnedTLSDelegate.isAllowedPinnedHost("127.0.0.1"))
+    #expect(!PinnedTLSDelegate.isAllowedPinnedHost("8.8.8.8"))
+    #expect(!PinnedTLSDelegate.isAllowedPinnedHost("example.com"))
+}
+
+@Test func lanDiscoveryParsesBonjourTXTAndMatchesFingerprintPrefix() {
+    let record = LanDiscovery.parseBonjourTXT([
+        "v": "2",
+        "fp": String(sampleFingerprint.prefix(16)),
+        "mac": "Adi's MacBook Pro",
+    ])
+    #expect(record.version == "2")
+    #expect(record.fingerprintPrefix == String(sampleFingerprint.prefix(16)))
+    #expect(record.macName == "Adi's MacBook Pro")
+    #expect(LanDiscovery.matchesFingerprintPrefix(record, expectedFullHex: sampleFingerprint))
+
+    let mismatch = LanDiscovery.parseBonjourTXT([
+        "v": "2",
+        "fp": "0000000000000000",
+        "mac": "Other Mac",
+    ])
+    #expect(!LanDiscovery.matchesFingerprintPrefix(mismatch, expectedFullHex: sampleFingerprint))
+
+    let tooShort = LanDiscovery.parseBonjourTXT(["v": "2", "fp": "a1b2c3d4"])
+    #expect(!LanDiscovery.matchesFingerprintPrefix(tooShort, expectedFullHex: sampleFingerprint))
+}
+
+@Test func gatewayClientFallsBackToBonjourDiscoveredLANEndpoint() async throws {
+    let port = 18_891
+    let reply: StubProtocol.ReplyHandler = { request in
+        guard request.url?.host == "192.168.1.99" else {
+            return StubReply(status: 503, body: Data())
+        }
+        return request.url!.path == "/phone/v1/ping" ? proved(request) : StubReply(status: 200, body: helloBody())
+    }
+    let pairing = MacPairing(
+        host: nil,
+        ip: nil,
+        port: port,
+        macName: "Mac",
+        token: token,
+        lanIP: "192.168.1.42",
+        lanHost: nil,
+        tlsFingerprint: sampleFingerprint
+    )
+    let discoveredURL = URL(string: "https://192.168.1.99:\(port)")!
+    let client = GatewayClient(
+        pairing: pairing,
+        session: URLSession(configuration: StubProtocol.configuration(port: port, reply: reply)),
+        discoverer: { prefix, p in
+            #expect(prefix == String(sampleFingerprint.prefix(16)))
+            #expect(p == port)
+            return [URL(string: "https://8.8.8.8:\(p)")!, discoveredURL]
+        }
+    )
+    let hello = try await client.hello()
+    #expect(hello.macName == "Mac")
+    let hosts = StubProtocol.requests(port: port).compactMap { $0.url?.host }
+    #expect(hosts.contains("192.168.1.99"))
+    #expect(!hosts.contains("8.8.8.8"))
+}

@@ -326,4 +326,48 @@ final class HarborAppTests: XCTestCase {
         let idleDevice = PairedPhoneDevice.parse(["id": "dev-3", "name": "Work iPhone"])
         XCTAssertEqual(idleDevice?.statusLine, "Paired · Not connected yet")
     }
+
+    func testPhoneLanTLSStatusParsingAndBonjourTXTRecord() {
+        let fullFP = String(repeating: "a1b2c3d4", count: 8)
+        let parsed = PhonePairStatus.parse([
+            "gateway": [
+                "running": true,
+                "transport": "lan",
+                "scheme": "https",
+                "port": 8799,
+                "host": "192.168.1.42",
+                "tls_fp": fullFP,
+            ],
+            "tailscale": ["state": "not_installed", "message": "Tailscale isn't installed."],
+            "pairing": ["active": false, "claimed": false],
+            "lan": [
+                "available": true,
+                "ip": "192.168.1.42",
+                "host": "harbor-mac.local",
+                "tls_fp": fullFP,
+                "note": "Ready over Wi-Fi",
+            ],
+            "can_pair": true,
+            "has_paired_devices": true,
+        ])
+        XCTAssertTrue(parsed.canPair)
+        XCTAssertTrue(parsed.lanAvailable)
+        XCTAssertEqual(parsed.lanIP, "192.168.1.42")
+        XCTAssertEqual(parsed.lanHost, "harbor-mac.local")
+        XCTAssertEqual(parsed.lanTLSFingerprint, fullFP)
+        XCTAssertEqual(parsed.gatewayTransport, "lan")
+        XCTAssertEqual(parsed.gatewayScheme, "https")
+        XCTAssertEqual(parsed.gatewayTLSFingerprint, fullFP)
+        XCTAssertEqual(parsed.tailscaleState, "not_installed")
+
+        // Bonjour TXT record must contain ONLY v=2, 16-char fp prefix, and mac (never any token/secret).
+        let txtData = PhoneBonjourAdvertiser.txtRecordData(fingerprint: fullFP, macName: "Adi's MacBook Pro")
+        let decoded = NetService.dictionary(fromTXTRecord: txtData)
+        XCTAssertEqual(Set(decoded.keys), Set(["v", "fp", "mac"]))
+        XCTAssertEqual(String(data: decoded["v"] ?? Data(), encoding: .utf8), "2")
+        XCTAssertEqual(String(data: decoded["fp"] ?? Data(), encoding: .utf8), String(fullFP.prefix(16)))
+        XCTAssertEqual(String(data: decoded["mac"] ?? Data(), encoding: .utf8), "Adi's MacBook Pro")
+        XCTAssertNil(decoded["token"])
+        XCTAssertNil(decoded["secret"])
+    }
 }

@@ -66,6 +66,11 @@ final class AppModel {
         var ip: String?
         var port: Int
         var macName: String
+        var lanIP: String?
+        var lanHost: String?
+        var tlsFingerprint: String?
+        var bonjourName: String?
+        var deviceId: String?
     }
 
     init() {
@@ -73,8 +78,18 @@ final class AppModel {
         let storedEngine = EngineKind(rawValue: UserDefaults.standard.string(forKey: Keys.engine) ?? "")
         var restored: MacPairing?
         if let stored = Self.load(StoredPairing.self, key: Keys.pairing), let token = Keychain.read(.macToken) {
-            restored = MacPairing(host: stored.host, ip: stored.ip, port: stored.port,
-                                  macName: stored.macName, token: token)
+            restored = MacPairing(
+                host: stored.host,
+                ip: stored.ip,
+                port: stored.port,
+                macName: stored.macName,
+                token: token,
+                lanIP: stored.lanIP,
+                lanHost: stored.lanHost,
+                tlsFingerprint: stored.tlsFingerprint,
+                bonjourName: stored.bonjourName,
+                deviceId: stored.deviceId
+            )
         }
         // Never start in Mac mode with no Mac paired: pick what this iPhone can actually do.
         engine = storedEngine ?? (restored != nil ? .mac : Self.firstRunEngine)
@@ -374,7 +389,20 @@ final class AppModel {
             macStatus = .problem("Couldn't save the pairing in the Keychain (error \(status)).")
             return
         }
-        save(StoredPairing(host: offer.host, ip: offer.ip, port: offer.port, macName: offer.macName), key: Keys.pairing)
+        save(
+            StoredPairing(
+                host: offer.host,
+                ip: offer.ip,
+                port: offer.port,
+                macName: offer.macName,
+                lanIP: offer.lanIP,
+                lanHost: offer.lanHost,
+                tlsFingerprint: offer.tlsFingerprint,
+                bonjourName: offer.bonjourName,
+                deviceId: offer.deviceId
+            ),
+            key: Keys.pairing
+        )
         pairing = offer
         gatewayClient = GatewayClient(pairing: offer)
         engine = .mac
