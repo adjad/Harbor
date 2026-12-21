@@ -913,6 +913,29 @@ def test_a_turn_is_on_this_mac_only_when_it_came_in_with_the_app_key(monkeypatch
     assert main._asked_on_this_mac({"prompt": "x"}, _request([app_key])) is True
     # no key at all: this Mac only when the backend requires none (started by hand, tests)
     assert main._asked_on_this_mac({"prompt": "x"}, _request([])) is (not required)
+
     assert main._asked_on_this_mac({"prompt": "x"}, _request([("x-harbor-app-key", "c" * 64)])) is (not required)
     # an in-process call (no HTTP request)
     assert main._asked_on_this_mac({"prompt": "x"}, None) is True
+
+
+def test_the_icloud_relay_marks_its_turns_as_phone_turns(monkeypatch):
+    # The Mac app itself posts an iPhone's request from the iCloud relay to /agent, and the app
+    # adds its own key to every local request, so the body marker is all that says "phone"
+    # (review 14: without it "File > New" from a phone away from home reached the front app).
+    import re
+    source = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/PhoneICloudRelay.swift").read_text()
+    posts = source.index('appendingPathComponent("agent")')       # the one request to /agent
+    assert source.count('appendingPathComponent("agent")') == 1
+    run = source[source.rindex("func runAgent(", 0, posts):posts]
+    literal = re.search(r"var body: \[String: Any\] = \[(.*?)\]\n", run, re.S).group(1)
+    assert '"origin": "phone"' in literal
+    # nothing in the file sets the marker from elsewhere or takes it out
+    assert 'body["origin"]' not in source and 'forKey: "origin"' not in source
+    from service import credential_pipe, main
+    monkeypatch.setattr(credential_pipe, "app_key_state", lambda: (True, APP_KEY))
+    app_key = ("x-harbor-app-key", APP_KEY)
+    relayed = {"prompt": "File > New", "debug": False, "origin": "phone", "session_id": "s1"}
+    assert main._asked_on_this_mac(relayed, _request([app_key])) is False
+    # the same request without the marker would count as this Mac: the marker is what holds
+    assert main._asked_on_this_mac({"prompt": "File > New", "debug": False}, _request([app_key])) is True

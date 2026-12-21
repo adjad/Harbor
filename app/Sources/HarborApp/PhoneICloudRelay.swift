@@ -415,7 +415,10 @@ struct LocalHarborBackendExecutor: PhoneICloudBackendExecutor {
         sessionId: String?,
         onEvent: @escaping @Sendable (PhoneRelayEventDTO) async -> Void
     ) async throws {
-        var body: [String: Any] = ["prompt": prompt, "debug": false]
+        // "origin" is set here, never taken from the phone. This request leaves the Mac app, so it
+        // carries the app's own key like a turn typed on this Mac; the marker is what tells the
+        // backend it is a phone turn (service/main.py _asked_on_this_mac: no app control).
+        var body: [String: Any] = ["prompt": prompt, "debug": false, "origin": "phone"]
         if let sessionId, !sessionId.isEmpty {
             body["session_id"] = sessionId
         }
