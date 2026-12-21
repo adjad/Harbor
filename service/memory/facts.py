@@ -428,12 +428,17 @@ class FactStore:
             return True
 
     def delete_unchanged(self, fid, updated_at=None):
-        """delete(fid), only if the memory is still the version the caller showed
-        (`updated_at`, when given): "changed" when it was edited or saved again since."""
+        """delete(fid), only if the memory is still the active version the caller showed
+        (`updated_at`, when given): "changed" when it was edited, saved again or replaced
+        since; False when it is already gone."""
         with self._write():
             if updated_at is not None:
                 row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
-                if row and row['status'] == 'active' and abs(float(row['updated_at']) - float(updated_at)) > 1e-3:
+                if not row or row['status'] == 'forgotten':
+                    return False
+                # Replaced since (superseded, or back under review): forgetting it now would
+                # take its whole correction family, the newer words included.
+                if row['status'] != 'active' or abs(float(row['updated_at']) - float(updated_at)) > 1e-3:
                     return 'changed'
             return self.delete(fid)
 
