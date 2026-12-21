@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var searchHotKey: GlobalHotKey?
     private var voiceHotKey: GlobalHotKey?
     private var lookHotKey: GlobalHotKey?
+    private let ambientOverlay = AmbientOverlayController()
+    private var ambientMonitor: AmbientShortcutMonitor?
     /// The Ask key in use: saved in Settings › General, ⌥ Space until changed.
     private var askShortcut = AskShortcut.stored()
     // Hosted in an OverlayPanel — the SAME notch-fused reveal panel class the
@@ -568,6 +570,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     modifiers: AskShortcut.search.modifiers) { [weak self] in
             DispatchQueue.main.async { self?.toggleSearch() }
         }
+        ambientMonitor = AmbientShortcutMonitor(
+            onReply: { [weak self] in self?.ambientOverlay.triggerReply() },
+            onSummarize: { [weak self] in self?.ambientOverlay.triggerSummarize() },
+            onProofread: { [weak self] in self?.ambientOverlay.triggerProofread() }
+        )
         // Notchbox-style: the panel lives at the top-centre permanently — the
         // notch on a notched MacBook, an invisible top-edge zone on other
         // built-in displays, a floating capsule on a monitor. Hovering it
@@ -1665,6 +1672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for key in [hotKey, voiceHotKey, lookHotKey, searchHotKey].compactMap({ $0 }) {
             if paused { key.unregister() } else { key.register() }
         }
+        ambientMonitor?.setPaused(paused)
         reportAskKeys()
     }
 
