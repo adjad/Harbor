@@ -178,7 +178,7 @@ def erase(address: str, *, archives: bool = True) -> str:
     an account's rows can be in)."""
     from service.mail_memory import profile_facts
     from service.mail_memory.store import store
-    from service.storage.consolidate import account_cleaners, erase_archives, locate
+    from service.storage.consolidate import account_erase, erase_archives, locate
     from service.memory.facts import store as facts
     forget(address)
     _erased.add(address)
@@ -190,7 +190,7 @@ def erase(address: str, *, archives: bool = True) -> str:
         done = "erased 0"
     if not archives:
         return done
-    archived = erase_archives(wipe=frozenset(), clean=account_cleaners(address))
+    archived = erase_archives(wipe=frozenset(), targeted=[account_erase(address)])
     return done if archived.ok else f"{done}; archived copies {archived.summary()}"
 
 

@@ -517,7 +517,7 @@ def test_erase_archives_puts_back_an_archive_whose_copy_was_lost(tmp_path):
     conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source='facts'")
     conn.commit()
     conn.close()
-    result = C.erase_archives(home, wipe=frozenset(), clean={})
+    result = C.erase_archives(home, wipe=frozenset(), targeted=[])
     assert result.ok and result.restored == ["facts.db"]
     assert _dump(home / "facts.db") == before["facts"]      # outside the erase: put back
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
@@ -615,7 +615,8 @@ def test_the_mail_erase_and_gmail_erase_report_a_failed_archive_erase(monkeypatc
     assert gmail_source._erase_archived_copies("a@example.invalid") == (
         "failed: storage move in progress; retried at next start")
     # Both erase one account's rows only: nothing is wiped whole.
-    assert all(k["wipe"] == frozenset() and set(k["clean"]) >= {"mail_memory", "facts"} for k in seen)
+    assert all(k["wipe"] == frozenset() and k["targeted"] == [C.account_erase("a@example.invalid")]
+               for k in seen)
     assert mail_memory.erase("a@example.invalid", archives=False) == "erased 0"
     assert len(seen) == 2
 
@@ -755,32 +756,108 @@ def test_a_full_erase_removes_an_unrecorded_copy_so_nothing_comes_back(tmp_path,
     assert _dump(home / paths.MEMORY_DB_NAME) == after_erase
 
 
+def _lose_the_copies(home: Path, *names: str) -> None:
+    """A power cut lost these consolidated files' copies: they are gone, so every legacy
+    file moved into them is unrecorded and its archived copy is the only one."""
+    for name in names:
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            (home / (name + suffix)).unlink(missing_ok=True)
+
+
+def _rows(path, sql, *args):
+    conn = sqlite3.connect(path)
+    try:
+        return [r[0] for r in conn.execute(sql, args)]
+    finally:
+        conn.close()
+
+
+def _facts_with_mark(home: Path) -> tuple[int, set[str]]:
+    archived = next((home / paths.MIGRATED_LEGACY_DIR_NAME).iterdir()) / "facts.db"
+    target = _rows(archived, "SELECT id FROM facts WHERE text LIKE ?", f"%{MARK}%")[0]
+    others = set(_rows(archived, "SELECT text FROM facts WHERE status='active' AND id<>?", target))
+    assert others
+    return target, others
+
+
 def test_forgetting_one_fact_keeps_every_other_fact_in_an_unrecorded_copy(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     _populate_legacy(home)
     C.migrate(home)
-    _lose_the_facts_record(home)
-    archived = next((home / paths.MIGRATED_LEGACY_DIR_NAME).iterdir()) / "facts.db"
-    conn = sqlite3.connect(archived)
-    target = conn.execute("SELECT id FROM facts WHERE text LIKE ?", (f"%{MARK}%",)).fetchone()[0]
-    others = {r[0] for r in conn.execute("SELECT text FROM facts WHERE status='active' AND id<>?",
-                                         (target,))}
-    conn.close()
-    assert others
-    result = C.erase_archives(home, wipe=frozenset(), clean=C.forget_facts_cleaners([target]))
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
+    target, others = _facts_with_mark(home)
+    result = C.erase_archives(home, wipe=frozenset(), targeted=[C.forget_facts_erase([target])])
     assert result.ok and result.cleaned == ["facts.db"] and result.removed == []
-    conn = sqlite3.connect(home / "facts.db")         # put back in use, with only that one gone
-    kept = {r[0] for r in conn.execute("SELECT text FROM facts WHERE status='active'")}
-    conn.close()
-    assert kept == others
+    assert "mail_memory/mail_memory.db" in result.restored          # not part of this erase
+    assert set(_rows(home / "facts.db", "SELECT text FROM facts WHERE status='active'")) == others
     assert MARK.encode() not in (home / "facts.db").read_bytes()   # secure-delete, not hidden
     monkeypatch.setattr(C, "_run_id", "a-later-start")
-    C.migrate(home)                                # the next move carries the forget along
-    assert MARK.encode() not in (home / "facts.db").read_bytes() if (home / "facts.db").exists() else True
+    report = C.migrate(home)                       # the next move copies the cleaned file in
+    assert "facts" in report.copied and not report.kept
+    assert not (home / "facts.db").exists()
+    assert set(_rows(home / paths.MEMORY_DB_NAME,
+                     "SELECT text FROM facts WHERE status='active'")) == others
+    for item in home.rglob("*"):
+        if item.is_file() and not item.name.startswith(paths.CORE_DB_NAME):
+            assert MARK.encode() not in item.read_bytes(), item   # the chat (core) still says it
 
 
-def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path):
+def test_a_cleaner_that_fails_keeps_the_copy_archived_and_the_next_start_finishes(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
+    target, others = _facts_with_mark(home)
+    real_apply = C._apply
+
+    def broken(spec, source, path):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(C, "_apply", broken)
+    result = C.erase_archives(home, wipe=frozenset(), targeted=[C.forget_facts_erase([target])])
+    assert not result.ok and "kept in the archive" in result.reason
+    assert not (home / "facts.db").exists()          # never put back with the fact in it
+    assert C._read_pending(home) == (frozenset(), [C.forget_facts_erase([target])])
+    monkeypatch.setattr(C, "_apply", real_apply)
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    report = C.migrate(home)                         # the pending erase runs first, then the move
+    assert "facts" in report.copied
+    assert set(_rows(home / paths.MEMORY_DB_NAME,
+                     "SELECT text FROM facts WHERE status='active'")) == others
+    assert not (home / C.ERASE_PENDING_NAME).exists()
+    assert MARK.encode() not in (home / paths.MEMORY_DB_NAME).read_bytes()
+
+
+def test_a_targeted_erase_that_times_out_is_finished_before_the_next_restore(tmp_path, monkeypatch):
+    import fcntl
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
+    target, others = _facts_with_mark(home)
+    monkeypatch.setattr(C, "ERASE_LOCK_WAIT_S", 0.2)
+    holder = os.open(home / C.LOCK_NAME, os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        result = C.erase_archives(home, wipe=frozenset(), targeted=[C.forget_facts_erase([target])])
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+    assert not result.ok and C._read_pending(home)[1] == [C.forget_facts_erase([target])]
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    report = C.migrate(home)                         # erase first: prune would have restored it
+    assert "facts" in report.copied
+    assert set(_rows(home / paths.MEMORY_DB_NAME,
+                     "SELECT text FROM facts WHERE status='active'")) == others
+    assert MARK.encode() not in (home / paths.MEMORY_DB_NAME).read_bytes()
+
+
+def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path, monkeypatch):
+    from service.assistant.store import AssistantStore
     from service.mail_memory.store import Store as MailStore
     from service.memory.facts import FactStore
     from service.mail_memory import profile_facts
@@ -810,49 +887,58 @@ def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path)
         cache.execute("INSERT INTO owners(digest, account) VALUES (?,?)", (digest, acct))
     cache.commit()
     cache.close()
+    assistant = AssistantStore(home / "assistant.db")
+    for n, (acct, title) in enumerate(((a, "Plinkerton review"), (b, "Brambleworth sync"))):
+        cid = f"c{n}"
+        assistant._db.execute(
+            "INSERT INTO commitments(id, source, source_id, kind, title, account, when_ts, "
+            "created_at, updated_at) VALUES (?, 'calendar', ?, 'event', ?, ?, ?, 1, 1)",
+            (cid, f"gcal:{acct}:evt{n}", title, acct, 2.0e9 + n))
+        assistant._db.execute("INSERT INTO assistant_schedule_versions VALUES (?, 'v1')", (cid,))
+    assistant._db.commit()
+    _close(assistant)
     C.migrate(home)
-    for name, source in ((paths.MEMORY_DB_NAME, "facts"), (paths.MEMORY_DB_NAME, "mail_memory"),
-                         (paths.CACHE_DB_NAME, "attachment_text")):
-        conn = sqlite3.connect(home / name)      # every copy of these three lost
-        conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source=?", (source,))
-        conn.commit()
-        conn.close()
-    result = C.erase_archives(home, wipe=frozenset(), clean=C.account_cleaners(a))
+    _lose_the_copies(home, paths.CORE_DB_NAME, paths.MEMORY_DB_NAME, paths.CACHE_DB_NAME)
+    result = C.erase_archives(home, wipe=frozenset(), targeted=[C.account_erase(a)])
     assert result.ok, result.reason
-    assert sorted(result.cleaned) == ["cache/attachment_text.db", "facts.db", "mail_memory/mail_memory.db"]
-
-    def rows(path, sql):
-        conn = sqlite3.connect(path)
-        try:
-            return [r[0] for r in conn.execute(sql)]
-        finally:
-            conn.close()
-
-    assert rows(home / "mail_memory" / "mail_memory.db", "SELECT account FROM messages") == [b]
-    active = rows(home / "facts.db", "SELECT text FROM facts WHERE status='active'")
+    assert sorted(result.cleaned) == ["assistant.db", "cache/attachment_text.db", "facts.db",
+                                      "mail_memory/mail_memory.db"]
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    report = C.migrate(home)                         # the cleaned copies move into fresh files
+    assert {"assistant", "facts", "mail_memory", "attachment_text"} <= set(report.copied)
+    assert not report.kept
+    core, memory, cache_db = (home / paths.CORE_DB_NAME, home / paths.MEMORY_DB_NAME,
+                              home / paths.CACHE_DB_NAME)
+    assert _rows(memory, "SELECT account FROM messages") == [b]
+    active = _rows(memory, "SELECT text FROM facts WHERE status='active'")
     assert "Works at Quillmint" in active and "Works at Zorbapple" not in active
-    assert rows(home / "cache" / "attachment_text.db", "SELECT account FROM owners") == [b]
-    for item in ("mail_memory/mail_memory.db", "cache/attachment_text.db"):
-        assert a.encode() not in (home / item).read_bytes(), item
+    assert _rows(cache_db, "SELECT account FROM owners") == [b]
+    assert _rows(core, "SELECT title FROM commitments WHERE source='calendar'") == ["Brambleworth sync"]
+    assert _rows(core, "SELECT commitment_id FROM assistant_schedule_versions") == ["c1"]
+    for item in (cache_db, core):
+        assert a.encode() not in item.read_bytes(), item
+    assert b"Plinkerton" not in core.read_bytes()
     # facts.db keeps, as the live store does, only the suppression of A's source ids (so that
-    # mail is never learned again), never the fact's words.
-    assert b"Zorbapple" not in (home / "facts.db").read_bytes()
-    assert rows(home / "facts.db", "SELECT kind || ':' || value FROM memory_suppression "
-                                   "WHERE value LIKE '%alice%'") == [f"source:mail:{a}|m1"]
+    # mail is never learned again), never the fact's words; mail memory likewise its meta.
+    assert b"Zorbapple" not in memory.read_bytes()
+    assert _rows(memory, "SELECT kind || ':' || value FROM memory_suppression "
+                         "WHERE value LIKE '%alice%'") == [f"source:mail:{a}|m1"]
 
 
-def test_an_unreadable_pending_marker_erases_only_the_recorded_copies(tmp_path, monkeypatch, caplog):
+def test_an_unreadable_pending_marker_keeps_the_older_copies_untouched(tmp_path, monkeypatch, caplog):
     home = tmp_path / "home"
     home.mkdir()
     _populate_legacy(home)
     C.migrate(home)
-    _lose_the_facts_record(home)
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
     (home / C.ERASE_PENDING_NAME).write_text("{not json")
     monkeypatch.setattr(C, "_run_id", "a-later-start")
     with caplog.at_level("ERROR"):
         C.migrate(home)
     assert "could not be read" in caplog.text
-    assert (home / "facts.db").is_file()              # never wiped on a guess: put back
+    assert not (home / "facts.db").exists()             # neither put back nor wiped on a guess
+    assert list((home / paths.MIGRATED_LEGACY_DIR_NAME).rglob("facts.db"))
+    assert (home / C.ERASE_PENDING_NAME).exists()
 
 
 def test_an_erase_that_cannot_finish_says_so_and_finishes_at_the_next_start(tmp_path, monkeypatch):
@@ -873,7 +959,7 @@ def test_an_erase_that_cannot_finish_says_so_and_finishes_at_the_next_start(tmp_
     assert not result.ok and "in progress" in result.reason
     assert result.summary() == "failed: storage move in progress; retried at next start"
     assert (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
-    assert C._pending_wipe(home) == frozenset({"facts"})
+    assert C._read_pending(home) == (frozenset({"facts"}), [])
     monkeypatch.setattr(C, "_run_id", "a-later-start")
     C.migrate(home)                                # the next start finishes it first
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()

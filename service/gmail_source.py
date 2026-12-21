@@ -3930,8 +3930,8 @@ def _erase_archived_copies(account: str) -> str:
     (.migrated-legacy): Limited Use means they go too. Only its rows: an older copy that is
     the only copy of a store keeps every other account's. Blocks (up to 30 s)."""
     try:
-        from service.storage.consolidate import account_cleaners, erase_archives
-        return erase_archives(wipe=frozenset(), clean=account_cleaners(account)).summary()
+        from service.storage.consolidate import account_erase, erase_archives
+        return erase_archives(wipe=frozenset(), targeted=[account_erase(account)]).summary()
     except Exception as exc:  # noqa: BLE001
         return f"failed: {type(exc).__name__}"
 

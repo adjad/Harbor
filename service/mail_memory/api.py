@@ -245,9 +245,9 @@ async def forget_facts(body: Nothing) -> dict:
         # Old copies of facts.db, mail_memory.db and the attachment cache that the storage
         # move archived and has not pruned yet hold the same mail-derived words.
         import functools
-        from service.storage.consolidate import erase_archives, forget_mail_facts_erase
-        wipe, clean = forget_mail_facts_erase()
-        archived = await asyncio.to_thread(functools.partial(erase_archives, None, wipe=wipe, clean=clean))
+        from service.storage.consolidate import MAIL_ONLY_SOURCES, erase_archives, mail_facts_erase
+        archived = await asyncio.to_thread(functools.partial(
+            erase_archives, None, wipe=MAIL_ONLY_SOURCES, targeted=[mail_facts_erase()]))
     # The writing-style adapter was trained on sent mail and can reproduce its phrases.
     try:
         from service import personal_style

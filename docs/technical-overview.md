@@ -307,7 +307,10 @@ once, overwriting the files first. An old file whose copy was lost is the only c
 store: it is put back in use with the same erase applied to it (only the forgotten memory or the
 disconnected account's rows go), and only a reset wipes such a file whole, so erased rows never
 come back and nothing else is lost. An erase that cannot finish (a move in
-progress, a damaged new file) is reported as failed and finished at the next launch. If the copy is interrupted, nothing is lost: the old file
+progress, a damaged new file, an older copy it could not clean) is reported as failed and
+recorded in the owner-only `~/.moe/.migrated-legacy-erase-pending`, with the forgotten memory ids
+or the disconnected account's address. The next launch finishes it before it puts back or copies
+anything, and until then the older copy stays in the archive, untouched. If the copy is interrupted, nothing is lost: the old file
 stays in use until its copy is recorded, and the next launch finishes the move. About 1.2 GB of
 data moves in about 5.6 seconds on an M-series Mac (measured by the opt-in test
 `RUN_STORAGE_TIMING=1 pytest tests/test_sqlite_consolidation.py -k large_home`). The app keeps waiting for the backend while it

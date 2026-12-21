@@ -255,11 +255,14 @@ def migrate(home: str | os.PathLike[str]) -> Report:
     if not stat.S_ISDIR(info.st_mode):
         return report
     with _folder_lock(home):
-        pending = _pending_wipe(home)
+        pending = _read_pending(home)
+        erase_unfinished = False
         if pending is not None:
-            # An erase the owner asked for did not finish last time: before any copy runs.
-            finished = _erase_archives_locked(home, pending, {})
+            # An erase the owner asked for did not finish last time: before any restore or
+            # copy runs, so an older copy is never put back with the erased rows in it.
+            finished = _erase_archives_locked(home, *pending)
             if not finished.ok:
+                erase_unfinished = True
                 log.warning("storage consolidation: pending archive erase still not finished (%s)",
                             finished.reason)
         groups: dict[str, list[str]] = {}
@@ -271,7 +274,8 @@ def migrate(home: str | os.PathLike[str]) -> Report:
             if not present:
                 continue                   # a fresh install: the stores create the file
             _migrate_target(home, target, present, report)
-        prune_archive(home, report)
+        if not erase_unfinished:          # else the archive waits, untouched, for that erase
+            prune_archive(home, report)
     return report
 
 
@@ -740,14 +744,12 @@ def _scrub_tree(folder: Path) -> bool:
 
 
 ALL_SOURCES = frozenset(paths.LEGACY_DBS)
-# An erase that could not finish leaves this file (which stores may be erased whole, never
-# any content); the next start of the app-launched backend finishes it before anything else.
+# An erase that could not finish leaves this file (owner-only, beside the stores that hold
+# the same data): which stores may be wiped whole and the targeted erases (fact ids, an
+# account address) still to apply. The next start of the app-launched backend finishes it
+# before any restore or copy.
 ERASE_PENDING_NAME = ".migrated-legacy-erase-pending"
 ERASE_LOCK_WAIT_S = 30.0
-
-# A cleaner applies one erase (a Forget, an account's disconnect) to an older copy of a
-# store's file, through that store's own code: {source: callable(path)}.
-Cleaners = dict
 
 
 @dataclasses.dataclass
@@ -786,30 +788,164 @@ def _folder_lock_within(home: Path, seconds: float):
         os.close(fd)
 
 
-def _pending_wipe(home: Path) -> frozenset[str] | None:
-    """The stores a pending erase may wipe whole; None when no erase is pending.
+# --- targeted erases: one Forget or one account, applied to an older copy -------------
+# A spec is plain data, so an erase that cannot finish now can be recorded and finished by
+# the next start: {"kind": "facts", "ids": [..]}, {"kind": "account", "account": ".."},
+# {"kind": "mail_facts"}.
 
-    A marker that cannot be read is logged and taken in the narrowest way: the archived
-    copies that are recorded (only ever duplicates) are erased, nothing is wiped whole."""
+def forget_facts_erase(fact_ids) -> dict:
+    return {"kind": "facts", "ids": sorted({int(i) for i in fact_ids})}
+
+
+def account_erase(account: str) -> dict:
+    return {"kind": "account", "account": str(account).strip()}
+
+
+def mail_facts_erase() -> dict:
+    return {"kind": "mail_facts"}
+
+
+# Forget-all of mail: mail memory and attachment text hold only mail and go whole.
+MAIL_ONLY_SOURCES = frozenset({"mail_memory", "attachment_text"})
+
+
+def _valid_spec(spec) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    kind = spec.get("kind")
+    if kind == "facts":
+        return isinstance(spec.get("ids"), list) and all(isinstance(i, int) for i in spec["ids"])
+    if kind == "account":
+        return isinstance(spec.get("account"), str) and bool(spec["account"])
+    return kind == "mail_facts"
+
+
+def _spec_sources(spec: dict) -> frozenset[str]:
+    return {"facts": frozenset({"facts"}),
+            "account": frozenset({"mail_memory", "facts", "attachment_text", "assistant"}),
+            "mail_facts": frozenset({"facts"})}[spec["kind"]]
+
+
+def _closing(store) -> None:
+    db = getattr(store, "_db", None)
+    if db is not None:
+        with contextlib.suppress(sqlite3.Error):
+            db.close()
+
+
+def _vacuum(path: Path) -> None:
+    """Rewrite a cleaned older copy so no freed page keeps an erased row's bytes (not every
+    store sets secure_delete), then sync it."""
+    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_S, isolation_level=None)
+    try:
+        conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+    _fsync_file(path)
+
+
+def _attachment_erase(path: Path, body) -> None:
+    from service import attachment_store
+    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_S, isolation_level=None)
+    try:
+        conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            body(conn)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        if attachment_store.FTS5:
+            with contextlib.suppress(sqlite3.Error):
+                attachment_store._ensure_fts(conn)
+    finally:
+        conn.close()
+
+
+def _apply(spec: dict, source: str, path: Path) -> None:
+    """Apply one targeted erase to `source`'s older copy at `path`, through the store's own
+    code, as the live erase does it. Raises on any failure."""
+    from service.mail_memory import profile_facts
+    kind = spec["kind"]
+    if source == "facts":
+        from service.memory.facts import FactStore
+        store = FactStore(path)
+        try:
+            if kind == "facts":
+                for fid in spec["ids"]:
+                    store.delete(fid)             # the family, secure-delete, suppression
+            elif kind == "account":
+                store.forget_source(profile_facts.SOURCE_TYPE,
+                                    prefix=profile_facts.source_id(spec["account"], ""))
+            else:
+                store.forget_source(profile_facts.SOURCE_TYPE,
+                                    forget_reviewed=profile_facts.learned_from_mail)
+        finally:
+            _closing(store)
+    elif source == "mail_memory" and kind == "account":
+        from service.mail_memory.store import Store
+        store = Store(path)
+        try:
+            store.clear_candidates(account=spec["account"])
+            store.erase_account(spec["account"])
+        finally:
+            _closing(store)
+    elif source == "attachment_text" and kind == "account":
+        from service import attachment_store
+        _attachment_erase(path, attachment_store._account_body(attachment_store._account(spec["account"])))
+    elif source == "assistant" and kind == "account":
+        # As gmail_source.erase_account_data: the account's Google Calendar rows (commitments,
+        # schedule versions, events about them) and the notices held for it.
+        from service import google_calendar_source as calendar
+        from service.assistant.store import AssistantStore
+        account = spec["account"]
+        store = AssistantStore(path)
+        try:
+            calendar._erase_rows(store, calendar._prefix(account),
+                                 lambda db: calendar._account_row_ids(db, account))
+            store.erase_held_for_account(account)
+        finally:
+            _closing(store)
+    else:
+        return
+    _vacuum(path)                                  # deleted rows' bytes leave the file too
+
+
+def _read_pending(home: Path) -> tuple[frozenset[str], list[dict]] | None:
+    """(stores to wipe whole, targeted erases) of a pending erase; None when none is pending.
+
+    A marker that cannot be read is logged as an error and taken in the narrowest safe way:
+    nothing is wiped and every unrecorded older copy stays in the archive, untouched (an
+    erase it cannot name is not finished on a guess, and nothing is put back that may hold
+    erased rows); only the recorded duplicates go."""
     try:
         with open(home / ERASE_PENDING_NAME, encoding="utf-8") as fh:
             doc = json.load(fh)
-        names = doc.get("wipe", []) if isinstance(doc, dict) else doc
-        return frozenset(n for n in names if n in ALL_SOURCES)
+        if not isinstance(doc, dict):
+            raise ValueError("not an object")
+        wipe = frozenset(n for n in doc.get("wipe", []) if n in ALL_SOURCES)
+        # An entry it cannot read stays as "unknown": its copies are kept, never guessed at.
+        targeted = [t if _valid_spec(t) else {"kind": "unknown"} for t in doc.get("targeted", [])]
+        return wipe, targeted
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         log.error("storage consolidation: the pending archive erase could not be read (%s); "
-                  "erasing only the recorded copies", type(exc).__name__)
-        return frozenset()
+                  "the older copies stay in the archive untouched", type(exc).__name__)
+        return frozenset(), [{"kind": "unknown"}]
 
 
-def _set_pending(home: Path, wipe: frozenset[str]) -> None:
-    wipe = frozenset(wipe) | (_pending_wipe(home) or frozenset())
+def _set_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None:
+    earlier = _read_pending(home)
+    if earlier is not None:
+        wipe = frozenset(wipe) | earlier[0]
+        targeted = earlier[1] + [t for t in targeted if t not in earlier[1]]
     temp = home / f"{ERASE_PENDING_NAME}.{os.getpid()}.tmp"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
-        os.write(fd, json.dumps({"wipe": sorted(wipe)}).encode())
+        os.write(fd, json.dumps({"wipe": sorted(wipe), "targeted": targeted}).encode())
         _full_sync(fd)
     finally:
         os.close(fd)
@@ -825,7 +961,7 @@ def _clear_pending(home: Path) -> None:
 
 def erase_archives(home: str | os.PathLike[str] | None = None, *,
                    wipe: frozenset[str] | set[str] = ALL_SOURCES,
-                   clean: Cleaners | None = None) -> EraseResult:
+                   targeted: list[dict] | None = None) -> EraseResult:
     """Securely erase the archived legacy files under `home` (default: the Harbor home).
 
     For an erase the owner asked for (Forget, mail erase, account disconnect, reset): the
@@ -836,46 +972,53 @@ def erase_archives(home: str | os.PathLike[str] | None = None, *,
 
     - in `wipe` (stores the erase covers whole: a reset; mail memory and attachment text
       for a forget-all of mail) it is overwritten and removed with the rest;
-    - in `clean` (a targeted erase: one Forget, one account) it is put back in use and the
-      same erase is applied to it through the store's own code, so the other rows stay
-      and the erased ones cannot come back through a later move;
+    - when a `targeted` erase (forget_facts_erase, account_erase, mail_facts_erase) covers
+      its store, that erase is applied to it IN the archive through the store's own code,
+      and only then is it put back in use: other rows stay, erased ones never come back.
+      If the erase fails it stays in the archive, untouched, and its folder is kept;
     - otherwise it is put back in use as it is (prune_archive does the same).
 
     Before anything is removed, every consolidated file must pass quick_check: a damaged
     one keeps the archive. Never raises; the result says whether the erase finished. One
-    that did not is recorded in ERASE_PENDING_NAME (the `wipe` set only) and finished by
-    the next start."""
+    that did not is recorded in ERASE_PENDING_NAME (wipe set and targeted erases) and
+    finished by the next start before any restore or copy."""
     home = Path(home) if home is not None else paths.moe_dir()
-    wipe, clean = frozenset(wipe), dict(clean or {})
+    wipe = frozenset(wipe)
+    targeted = [t for t in (targeted or []) if _valid_spec(t)]
     root = _archive_root(home)
     try:
         if not stat.S_ISDIR(os.lstat(root).st_mode):
-            _clear_pending(home)
+            _clear_pending(home)                   # no archive: nothing left to erase
             return EraseResult(ok=True)
     except FileNotFoundError:
         _clear_pending(home)
         return EraseResult(ok=True)
     except OSError as exc:
-        return _erase_failed(home, wipe, type(exc).__name__)
+        return _erase_failed(home, wipe, targeted, type(exc).__name__)
     try:
         with _folder_lock_within(home, ERASE_LOCK_WAIT_S):
-            pending = _pending_wipe(home) or frozenset()
-            result = _erase_archives_locked(home, wipe | pending, clean)
+            pending = _read_pending(home) or (frozenset(), [])
+            result = _erase_archives_locked(home, wipe | pending[0],
+                                            pending[1] + [t for t in targeted if t not in pending[1]])
+            if not result.ok:
+                targeted = pending[1] + [t for t in targeted if t not in pending[1]]
     except TimeoutError:
-        return _erase_failed(home, wipe, "storage move in progress")
+        return _erase_failed(home, wipe, targeted, "storage move in progress")
     except Exception as exc:  # noqa: BLE001 — an erase reports, never stops on this
-        return _erase_failed(home, wipe, type(exc).__name__)
+        return _erase_failed(home, wipe, targeted, type(exc).__name__)
     if not result.ok:
-        return _erase_failed(home, wipe, result.reason, result)
+        return _erase_failed(home, wipe, targeted, result.reason, result)
     return result
 
 
-def _erase_failed(home: Path, wipe: frozenset[str], reason: str,
+def _erase_failed(home: Path, wipe: frozenset[str], targeted: list[dict], reason: str,
                   result: EraseResult | None = None) -> EraseResult:
     log.warning("storage consolidation: archive erase not finished (%s); retried at next start",
                 reason)
-    with contextlib.suppress(OSError):
-        _set_pending(home, wipe)
+    try:
+        _set_pending(home, wipe, targeted)
+    except OSError as exc:
+        reason = f"{reason}; and it could not be recorded for the next start ({type(exc).__name__})"
     result = result or EraseResult(ok=False)
     result.ok, result.reason = False, reason
     return result
@@ -895,7 +1038,7 @@ def _quick_check_ok(path: Path) -> bool:
     return bool(row) and row[0] == "ok"
 
 
-def _erase_archives_locked(home: Path, wipe: frozenset[str], clean: Cleaners) -> EraseResult:
+def _erase_archives_locked(home: Path, wipe: frozenset[str], targeted: list[dict]) -> EraseResult:
     """erase_archives with the folder lock held (also run by migrate for a pending erase)."""
     result = EraseResult(ok=True)
     root = _archive_root(home)
@@ -906,14 +1049,18 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], clean: Cleaners) ->
         if not _quick_check_ok(home / name):
             result.ok, result.reason = False, f"{name} did not pass quick_check; archive kept"
             return result
+    unknown = any(not _valid_spec(t) for t in targeted)
+    targeted = [t for t in targeted if _valid_spec(t)]
     records = {name: _recorded_sources(home / name) for name in paths.CONSOLIDATED_DB_NAMES}
     for entry in list(os.scandir(root)):
         if not entry.is_dir(follow_symlinks=False):
             continue
         run = Path(entry.path)
+        keep_folder = False
         if not entry.name.startswith(CHANGED_PREFIX):
             for source, (relative, target_name) in paths.LEGACY_DBS.items():
-                if not _is_regular(run / relative) or source in records.get(target_name, {}):
+                archived = run / relative
+                if not _is_regular(archived) or source in records.get(target_name, {}):
                     continue
                 if source in wipe:
                     result.removed.append(relative)
@@ -922,19 +1069,25 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], clean: Cleaners) ->
                     continue                       # overwritten with its folder below
                 if os.path.lexists(home / relative):
                     continue                       # a live file is there: this one is older
-                _restore(run, home, relative)
-                if source not in clean:
-                    result.restored.append(relative)
+                if unknown:
+                    keep_folder = True             # an erase it cannot name: never put back
                     continue
+                specs = [t for t in targeted if source in _spec_sources(t)]
                 try:
-                    clean[source](home / relative)
-                    _vacuum(home / relative)       # deleted rows' bytes leave the file too
-                    result.cleaned.append(relative)
-                except Exception as exc:  # noqa: BLE001 — reported; the file stays in use
-                    result.restored.append(relative)
+                    for spec in specs:
+                        _apply(spec, source, archived)   # in the archive, before any restore
+                except Exception as exc:  # noqa: BLE001 — reported; the copy stays archived
+                    keep_folder = True
                     result.ok = False
                     result.reason = (f"could not apply the erase to the older copy of {relative} "
-                                     f"({type(exc).__name__})")
+                                     f"({type(exc).__name__}); kept in the archive")
+                    continue
+                _restore(run, home, relative)
+                (result.cleaned if specs else result.restored).append(relative)
+        if keep_folder:
+            if unknown:
+                result.ok, result.reason = False, "a pending erase could not be read; archive kept"
+            continue
         if _scrub_tree(run):
             result.erased.append(entry.name)
         else:
@@ -946,118 +1099,6 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], clean: Cleaners) ->
     if result.ok:
         _clear_pending(home)
     return result
-
-
-# --- cleaners: one erase applied to an older copy, through the stores' own code --------
-
-def _vacuum(path: Path) -> None:
-    """Rewrite a cleaned older copy so no freed page keeps an erased row's bytes (not every
-    store sets secure_delete), then sync it."""
-    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_S, isolation_level=None)
-    try:
-        conn.execute("PRAGMA secure_delete=ON")
-        conn.execute("VACUUM")
-    finally:
-        conn.close()
-    _fsync_file(path)
-
-
-def _closing(store) -> None:
-    db = getattr(store, "_db", None)
-    if db is not None:
-        with contextlib.suppress(sqlite3.Error):
-            db.close()
-
-
-def forget_facts_cleaners(fact_ids) -> Cleaners:
-    """A Forget of these fact ids (ids survive the move: rows keep their rowids)."""
-    ids = [int(i) for i in fact_ids]
-
-    def facts(path: Path) -> None:
-        from service.memory.facts import FactStore
-        store = FactStore(path)
-        try:
-            for fid in ids:
-                store.delete(fid)                  # secure-delete of the index, suppression
-        finally:
-            _closing(store)
-    return {"facts": facts}
-
-
-def _attachment_erase(path: Path, body) -> None:
-    from service import attachment_store
-    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_S, isolation_level=None)
-    try:
-        conn.execute("PRAGMA secure_delete=ON")
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            body(conn)
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-        if attachment_store.FTS5:
-            with contextlib.suppress(sqlite3.Error):
-                attachment_store._ensure_fts(conn)
-        conn.execute("VACUUM")
-    finally:
-        conn.close()
-
-
-def account_cleaners(account: str) -> Cleaners:
-    """One Google/Mail account's disconnect, as the live erase does it: what mail memory
-    learned from it (candidates, evidence, facts that rested only on it), its messages in
-    mail memory, its attachment text, and the notices held for it in the assistant store."""
-    from service.mail_memory import profile_facts
-
-    def mail_memory(path: Path) -> None:
-        from service.mail_memory.store import Store
-        store = Store(path)
-        try:
-            store.clear_candidates(account=account)
-            store.erase_account(account)
-        finally:
-            _closing(store)
-
-    def facts(path: Path) -> None:
-        from service.memory.facts import FactStore
-        store = FactStore(path)
-        try:
-            store.forget_source(profile_facts.SOURCE_TYPE,
-                                prefix=profile_facts.source_id(account, ""))
-        finally:
-            _closing(store)
-
-    def attachment_text(path: Path) -> None:
-        from service import attachment_store
-        _attachment_erase(path, attachment_store._account_body(attachment_store._account(account)))
-
-    def assistant(path: Path) -> None:
-        from service.assistant.store import AssistantStore
-        store = AssistantStore(path)
-        try:
-            store.erase_held_for_account(account)
-        finally:
-            _closing(store)
-
-    return {"mail_memory": mail_memory, "facts": facts, "attachment_text": attachment_text,
-            "assistant": assistant}
-
-
-def forget_mail_facts_erase() -> tuple[frozenset[str], Cleaners]:
-    """"Forget everything from mail": mail memory and attachment text are mail only and go
-    whole; facts keeps what the owner said elsewhere, so only mail's facts go from it."""
-    from service.mail_memory import profile_facts
-
-    def facts(path: Path) -> None:
-        from service.memory.facts import FactStore
-        store = FactStore(path)
-        try:
-            store.forget_source(profile_facts.SOURCE_TYPE,
-                                forget_reviewed=profile_facts.learned_from_mail)
-        finally:
-            _closing(store)
-    return frozenset({"mail_memory", "attachment_text"}), {"facts": facts}
 
 
 def _is_dir(path: Path) -> bool:

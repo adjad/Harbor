@@ -142,8 +142,8 @@ def delete_fact(fid: int, expect_updated_at: float | None = None):
     # (This route is a plain `def`, so FastAPI runs it on its thread pool: the erase's wait
     # for a storage move, up to 30 s, never holds the event loop.) Only this fact's family
     # goes from an older copy: every other memory in it stays.
-    from service.storage.consolidate import erase_archives, forget_facts_cleaners
-    archived = erase_archives(wipe=frozenset(), clean=forget_facts_cleaners([fid]))
+    from service.storage.consolidate import erase_archives, forget_facts_erase
+    archived = erase_archives(wipe=frozenset(), targeted=[forget_facts_erase([fid])])
     # The reply keeps its shape when all went well; a failure is said, never hidden.
     return {'ok': result} if archived.ok else {'ok': result, 'archived_copies': archived.summary()}
 
