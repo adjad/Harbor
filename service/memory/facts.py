@@ -432,14 +432,17 @@ class FactStore:
         (`updated_at`, when given): "changed" when it was edited, saved again or replaced
         since; False when it is already gone."""
         with self._write():
-            if updated_at is not None:
-                row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
-                if not row or row['status'] == 'forgotten':
-                    return False
-                # Replaced since (superseded, or back under review): forgetting it now would
-                # take its whole correction family, the newer words included.
-                if row['status'] != 'active' or abs(float(row['updated_at']) - float(updated_at)) > 1e-3:
-                    return 'changed'
+            row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
+            if not row or row['status'] == 'forgotten':
+                return False
+            # With a version (the Memory window's Forget of an active memory): a memory
+            # replaced since (superseded, or back under review) is kept, since forgetting
+            # it now would take its whole correction family, the newer words included; so
+            # is one edited or saved again. A version that isn't a number never matches.
+            # Without one (Forget on a correction or a proposal in the lists) it goes.
+            if updated_at is not None and (row['status'] != 'active'
+                                           or not abs(float(row['updated_at']) - float(updated_at)) <= 1e-3):
+                return 'changed'
             return self.delete(fid)
 
     def delete_only_match(self, query):
@@ -477,7 +480,7 @@ class FactStore:
 
     def edit(self, fid, text, category=None):
         """The user's own rewrite of an active memory, in place: the id stays, so the
-        Memory window and the Markdown mirror keep pointing at it. The fact becomes
+        Memory window (and anything else holding the id) keeps pointing at it. The fact becomes
         the user's (pinned, reviewed), so no background extractor replaces it; its
         origin stays, so a fact learned from mail stays local. The old wording is blocked
         for extractors (its fact key and whole-sentence key, not fragments: the new
@@ -505,10 +508,9 @@ class FactStore:
                 if other:
                     raise ValueError('That memory is already saved')
                 self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('fact', row['fact_key']))
-                # The old wording only: a correction, not a forget. Its sources stay open,
-                # so a person or other fact from the same email or chat turn is still learned.
-                if _norm(row['text']):
-                    self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('quote', _key(row['text'])))
+                # The old wording only (its fact key): a correction, not a forget. No quote
+                # key, which would block every sentence of its email or chat turn too; its
+                # sources stay open, so a person or other fact from them is still learned.
                 # Typing the old words again later is the user's own save, as with add().
                 self._db.execute("DELETE FROM memory_suppression WHERE kind='fact' AND value=?", (key,))
             if self._fts:

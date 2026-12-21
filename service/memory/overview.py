@@ -33,11 +33,12 @@ _SOURCE_KINDS = {
     'calendar': 'calendar', 'event': 'calendar',
 }
 
-_MONTHS = ('jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july '
+# "may" only before a day number (below): "I may move" is no date.
+_MONTHS = ('jan feb mar apr jun jul aug sep sept oct nov dec january february march april june july '
            'august september october november december').split()
 _DAYS = 'monday tuesday wednesday thursday friday saturday sunday tomorrow tonight weekly monthly'.split()
-_COMMITMENT_WORDS = ('deadline due birthday anniversary appointment meeting exam midterm final renew renewal '
-                     'expires expiry reservation booked flight interview rent bill').split()
+_COMMITMENT_WORDS = ('deadline due birthday anniversary appointment meeting exam midterm renew renewal '
+                     'expires expiry reservation booked flight interview rent').split()
 _DATE_PATTERN = re.compile(r'\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b',
                            re.IGNORECASE)
 _SLOTS_PEOPLE = {'name', 'residence'}
@@ -90,7 +91,7 @@ def confidence(row: dict) -> float:
 def _dated(text: str) -> bool:
     words = set(re.findall(r'[a-z]+', text.casefold()))
     return bool(words & set(_MONTHS) or words & set(_DAYS) or words & set(_COMMITMENT_WORDS)
-                or _DATE_PATTERN.search(text))
+                or _DATE_PATTERN.search(text) or re.search(r'\bmay \d{1,2}\b', text.casefold()))
 
 
 def group_of(row: dict, mail_only: bool) -> str:
