@@ -239,7 +239,7 @@ def test_8gb_mac_is_offered_gemma_e2b():
     rec = catalog.recommend(8, [])
     assert rec["get"] == E2B and rec["fits"] is True and rec["use"] is None and rec["warning"] is None
     e2b = catalog.by_id(E2B)
-    assert e2b.repo == "Jundot/gemma-4-E2B-it-oQ4e-mtp" and e2b.pinned_files and not e2b.tested
+    assert e2b.repo == "Jundot/gemma-4-E2B-it-oQ4e-mtp" and e2b.pinned_files and e2b.tested
     assert catalog.fit(e2b, 8) == "recommended"
     # Gemma Harbor (5.88 GiB with overhead), Ling and Mellum all fail on 8 GB: only E2B fits.
     for model in catalog.PRIMARY_MODELS:

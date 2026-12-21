@@ -5824,6 +5824,18 @@ def _screen_control_decision() -> Decision:
     return Decision(Tier.ALLOW, "app control: each risky step asks on its own card")
 
 
+def _macos_shell_guard_missing() -> bool:
+    """True on a real macOS host where run_shell's kernel sandbox (sandbox-exec) cannot be
+    applied; never on Linux, nor in Linux CI acting out the Mac (reference_platform.pin()).
+    The test suite acts out a Mac whose sandbox works and answers False here (conftest.py),
+    because macOS refuses a sandbox inside another one and Simulation QA runs every test
+    inside one; tests marked real_shell_guard_probe ask the real question."""
+    if sys.platform != "darwin" or _on_linux():
+        return False
+    from service.safety import shell_sandbox
+    return not shell_sandbox.usable()
+
+
 def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     """Return the policy decision for a tool action.
 
@@ -5966,12 +5978,8 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     # tests via reference_platform.pin()), if sandbox-exec is unavailable, never
     # silently auto-allow run_shell (via full_access, standing grants, or implicit
     # read-only) — force confirmation.
-    sandbox_missing = False
-    if (category == "shell" and sys.platform == "darwin"
-            and not _on_linux() and _SIMULATED_MODE.get() is None):
-        from service.safety import shell_sandbox
-        if not shell_sandbox.usable():
-            sandbox_missing = True
+    sandbox_missing = (category == "shell" and _SIMULATED_MODE.get() is None
+                       and _macos_shell_guard_missing())
 
     # A standing grant the user gave for this exact tool (and scope). Checked
     # after the floor and before the mode logic, so it can answer a repeat of a
@@ -6133,7 +6141,8 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
 
     if sandbox_missing:
         if read_only():
-            return Decision(Tier.DENY, "view-only: only read-only commands are allowed")
+            return Decision(Tier.DENY, "view-only, and the macOS shell sandbox (sandbox-exec) "
+                            "is unavailable: no shell command runs")
         return Decision(Tier.CONFIRM,
                         "macOS shell sandbox (sandbox-exec) is unavailable — confirming shell command")
 
