@@ -513,6 +513,48 @@ def test_crash_leftovers_are_swept(world):
     facts, _, folder, _ = world
     seed(facts)
     turn_on(facts, folder)
-    (folder / '.People.md.harbor-abcdef012345.tmp').write_text('- My sister is Ana. <!-- harbor:id=1 -->\n')
+    (folder / '.People.md.harbor-abcdef012345.tmp').write_bytes((folder / 'People.md').read_bytes())
     M.sync(facts)
     assert not any(p.name.endswith('.tmp') for p in folder.iterdir())
+
+
+def test_the_sweep_only_deletes_this_stores_leftovers(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder)
+    foreign = folder / '.Index.md.harbor-abcdef012345.gone'
+    foreign.write_text('my own notes\n')
+    planted = folder / '.People.md.harbor-abcdef012346.tmp'
+    planted.write_text('<!-- Harbor memory mirror. store=' + '0' * 32 + ' gen=' + '1' * 16 + '. -->\n')
+    ours = folder / '.Projects.md.harbor-abcdef012347.gone'
+    ours.write_bytes((folder / 'Projects.md').read_bytes())
+    (folder / 'Index.md').unlink()
+    M.sync(facts)
+    assert planted.exists() and not ours.exists() and not foreign.exists()
+
+
+def test_turning_off_puts_back_a_file_that_is_not_ours(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder)
+    (folder / 'Index.md').write_text('my own index\n')
+    M.configure(facts, enabled=False, remove_files=True)
+    assert text(folder, 'Index.md') == 'my own index\n'
+    assert not (folder / 'People.md').exists()
+    assert not [p for p in folder.iterdir() if '.harbor-' in p.name]
+
+
+def test_a_clock_set_back_does_not_shut_forgets_for_good(world, monkeypatch):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    monkeypatch.setattr(M, 'REMOVAL_WAIT_S', 60.0)
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(M.time, 'time', lambda: clock[0])
+    turn_on(facts, folder, two_way=True)
+    index = '\n'.join(l for l in text(folder, 'Index.md').splitlines() if MARK not in l) + '\n'
+    (folder / 'Index.md').write_text(index)
+    M.sync(facts)
+    clock[0] -= 86_400                                 # a day back
+    assert M.sync(facts)['forgot'] == 0
+    clock[0] += 61
+    assert M.sync(facts)['forgot'] == 1 and facts.get(ids['other'])['status'] == 'forgotten'

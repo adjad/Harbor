@@ -289,7 +289,7 @@ def _remove_files(store, folder: str) -> list[str]:
         return removed
     try:
         with _FolderLock(dfd):
-            _sweep_temp(dfd)
+            _sweep_temp(dfd, token)
             for name in NAMES:
                 # Move the entry aside first, then check what was moved: a file swapped in
                 # between a check and the delete is put back, never deleted.
@@ -305,13 +305,13 @@ def _remove_files(store, folder: str) -> list[str]:
                 except (MirrorRefused, OSError):
                     ours = False
                 if ours:
-                    os.unlink(aside, dir_fd=dfd)
-                    removed.append(name)
-                else:
                     try:
-                        os.rename(aside, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                        os.unlink(aside, dir_fd=dfd)
+                        removed.append(name)
                     except OSError:
-                        pass
+                        pass                               # left aside; the next sweep tries again
+                else:
+                    _put_back(dfd, aside, name)
     except MirrorRefused:
         pass
     finally:
@@ -319,21 +319,48 @@ def _remove_files(store, folder: str) -> list[str]:
     return removed
 
 
-def _sweep_temp(dfd: int) -> None:
-    """Temporary files a crash left between create and replace hold memories too."""
+def _put_back(dfd: int, aside: str, name: str) -> None:
+    """Return a moved-aside entry that isn't ours, never over something now at its name."""
+    try:
+        os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        return                                         # something is there again: leave ours aside
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    try:
+        os.rename(aside, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except OSError:
+        pass
+
+
+def _sweep_temp(dfd: int, token: str) -> None:
+    """Temporary files a crash left between create and replace hold memories too. Only a
+    regular file carrying this store's token is deleted; anything else moved aside is put
+    back where it was, or left alone."""
     try:
         names = os.listdir(dfd)
     except OSError:
         return
     for entry in names:
-        if entry.startswith('.') and '.harbor-' in entry and entry.endswith(('.tmp', '.gone')) \
-                and entry.split('.harbor-')[0][1:] in NAMES:
+        if not (entry.startswith('.') and '.harbor-' in entry and entry.endswith(('.tmp', '.gone'))):
+            continue
+        name = entry.split('.harbor-')[0][1:]
+        if name not in NAMES:
+            continue
+        try:
+            data = _read(dfd, entry)
+            header = _header(data or b'')
+            ours = data is not None and bool(header) and header[0] == token
+        except (MirrorRefused, OSError):
+            ours = False
+        if ours:
             try:
-                st = os.stat(entry, dir_fd=dfd, follow_symlinks=False)
-                if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
-                    os.unlink(entry, dir_fd=dfd)
+                os.unlink(entry, dir_fd=dfd)
             except OSError:
                 pass
+        elif entry.endswith('.gone'):
+            _put_back(dfd, entry, name)
 
 
 # ---------- format ----------
@@ -486,8 +513,10 @@ def _settle_pending(store, state: dict, seen: dict[int, str], key: bytes, result
     if not pending:
         return
     now = time.time()
-    forgets = [t for t in state.get('forgets') or [] if now - t < FORGET_WINDOW_S]
+    forgets = [min(t, now) for t in state.get('forgets') or [] if now - min(t, now) < FORGET_WINDOW_S]
     for sid, (name, digest, since) in list(pending.items()):
+        if since > now:                                # the clock went back: restart the wait from now
+            since = pending[sid][2] = now
         fid = int(sid)
         if seen.get(fid):
             del pending[sid]                           # it came back
@@ -596,7 +625,7 @@ def sync(store, *, force: bool = False) -> dict:
                     _drop_forgotten(store, dfd, token, result)
                     result.update(ok=False, error=_paused())
                 else:
-                    _sweep_temp(dfd)
+                    _sweep_temp(dfd, token)
                     state = store.setting(STATE, {}) or {}
                     if s['two_way'] and state:
                         _import(store, dfd, state, token, key, result)
