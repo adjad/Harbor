@@ -73,40 +73,11 @@ final class HarborAppTests: XCTestCase {
         }
     }
 
-    // MARK: - OverlayPanel Dynamic Host Bounds
+    // MARK: - OverlayPanel Bounds
 
     @MainActor
-    func testOverlayPanelComputeHostHeightCollapsedAndExpandedClampedToVisibleFrame() {
-        // Collapsed pill height matches hardware notch / bar height (~32-36 pt), never 8192 pt.
-        let collapsedNotch = OverlayPanel.computeHostHeight(
-            collapsed: true, barHeight: 34, maxPanelHeight: 950, visibleFrameHeight: 944
-        )
-        XCTAssertEqual(collapsedNotch, 34)
-        XCTAssertLessThan(collapsedNotch, 44)
-
-        // Expanded height clamps strictly to visibleFrameHeight (<= visibleFrame.height, never 8192).
-        let expandedClamped = OverlayPanel.computeHostHeight(
-            collapsed: false, barHeight: 34, maxPanelHeight: 1200, visibleFrameHeight: 900
-        )
-        XCTAssertEqual(expandedClamped, 900)
-        XCTAssertLessThanOrEqual(expandedClamped, 900)
-
-        let expandedFits = OverlayPanel.computeHostHeight(
-            collapsed: false, barHeight: 34, maxPanelHeight: 780, visibleFrameHeight: 900
-        )
-        XCTAssertEqual(expandedFits, 780)
-
-        // Fallback when barHeight is zero uses reference notch height (32 pt), clamped to visible frame.
-        let fallbackCollapsed = OverlayPanel.computeHostHeight(
-            collapsed: true, barHeight: 0, maxPanelHeight: 800, visibleFrameHeight: 900
-        )
-        XCTAssertEqual(fallbackCollapsed, SurfaceLayout.referenceNotch.height)
-
-        // Small screen safety: even collapsed clamps to visibleFrameHeight >= 1.
-        let tinyScreen = OverlayPanel.computeHostHeight(
-            collapsed: true, barHeight: 36, maxPanelHeight: 20, visibleFrameHeight: 20
-        )
-        XCTAssertEqual(tinyScreen, 20)
+    func testOverlayPanelFixedHostHeightPreservesSmoothOpen() {
+        XCTAssertEqual(OverlayPanel.hostHeight, 8192)
     }
 
     @MainActor
