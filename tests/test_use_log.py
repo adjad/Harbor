@@ -1917,6 +1917,9 @@ _THREADS_THE_GUARD_LEAVES = {
     "engine-measure-watch": "ends a Linux engine test early; joined by the test; writes no file",
     "keyring-status": "asks the Linux keyring for its state; writes no file",
     "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
+    "harbor-markdown-mirror": ("the Markdown mirror's sync loop: starts only once the user turns the mirror "
+                               "on (off by default); tests replace ensure_running, so none runs under the "
+                               "test home"),
 }
 # A part of the Linux build adds its own to tests/linux/<part>/threads.txt, and a file that
 # starts a Timer to timers.txt beside it, never here (scripts/linux_part_lists.py).
