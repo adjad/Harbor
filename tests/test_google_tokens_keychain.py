@@ -243,7 +243,7 @@ def test_the_single_account_form_is_moved_too(keychain):
 
 def _disconnect(account=""):
     from unittest.mock import patch
-    with patch.object(G, "erase_account_data", lambda email, attachment_text=True: {"mail": "erased"}), \
+    with patch.object(G, "erase_account_data", lambda email, attachment_text=True, archived_copies=True: {"mail": "erased"}), \
          patch.object(G, "_erase_attachment_text", lambda email: "erased"), \
          patch("service.tools.email_tools.configure_external_accounts", lambda accounts: None), \
          patch.object(G.httpx, "AsyncClient", side_effect=OSError("offline in tests")):
