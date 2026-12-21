@@ -14,7 +14,7 @@ from pathlib import Path
 
 from service.config import MOE_DIR
 from service.paths import MEMORY_DB, private_sqlite_file
-from service.storage.consolidate import resolve as _resolve_db
+from service.storage.consolidate import BUSY_TIMEOUT_S as _BUSY_TIMEOUT_S, resolve as _resolve_db
 
 log = logging.getLogger(__name__)
 
@@ -168,7 +168,8 @@ class FactStore:
         self.path = _resolve_db("facts", path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         private_sqlite_file(self.path)
-        self._db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
+        # harbor_memory.db is shared with mail memory: wait out its writes (BUSY_TIMEOUT_S).
+        self._db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=_BUSY_TIMEOUT_S)
         self._db.row_factory = sqlite3.Row
         # A forgotten memory's words are overwritten in the file, not only
         # unlinked from the row. Per connection; this store does the deletes.
@@ -259,7 +260,7 @@ class FactStore:
                 log.warning('fact store: old text not cleared yet: %s', exc)
                 return
             finally:
-                self._db.execute('PRAGMA busy_timeout=10000')   # the timeout given to connect
+                self._db.execute(f'PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}')   # connect's
         self.set_setting(OLD_TEXT_CLEARED, True)
 
     @contextmanager

@@ -82,7 +82,7 @@ def test_first_start_clears_chats_an_earlier_build_deleted(tmp_path, monkeypatch
         assert sessions._db.execute('PRAGMA secure_delete').fetchone()[0] == 1
         assert sessions._db.execute(
             "SELECT v FROM memory_turn_fts_config WHERE k='secure-delete'").fetchone()[0] == 1
-        assert sessions._db.execute('PRAGMA busy_timeout').fetchone()[0] == 5000
+        assert sessions._db.execute('PRAGMA busy_timeout').fetchone()[0] == 30000
     finally:
         sessions._db.close()
         facts._db.close()
@@ -155,7 +155,7 @@ def test_a_locked_file_is_left_alone_and_retried_next_start(tmp_path, monkeypatc
         other.close()
     try:
         assert not sessions.old_text_cleared()
-        assert sessions._db.execute('PRAGMA busy_timeout').fetchone()[0] == 5000
+        assert sessions._db.execute('PRAGMA busy_timeout').fetchone()[0] == 30000
         assert not sessions._db.in_transaction
         assert sessions.turn_count(live) == 41
         sessions.add_turn(live, 'user', 'Still works.')

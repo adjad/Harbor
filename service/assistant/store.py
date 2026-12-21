@@ -29,7 +29,7 @@ from service.publication_authority import (Authority, LIVE_CLOCK, Witness, revoc
     PublicationLease, PublicationUnavailable, owned_write, assert_mutation_allowed)
 from service.assistant.recovery import recovery_guidance
 from service.paths import CORE_DB, MOE_DIR, private_sqlite_file  # noqa: F401
-from service.storage.consolidate import has_table as _has_table, resolve as _resolve_db
+from service.storage.consolidate import BUSY_TIMEOUT_S as _BUSY_TIMEOUT_S, has_table as _has_table, resolve as _resolve_db
 
 # Most undated reminders one native snapshot may carry. The app sends at most this many
 # plus the TRUE total, so the backend can tell a complete list from a truncated one.
@@ -462,7 +462,8 @@ class AssistantStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         new_file = not _has_table(path, "commitments")
         private_sqlite_file(path)
-        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        # harbor_core.db is shared with chats, research and the ledger: wait out their writes.
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=_BUSY_TIMEOUT_S)
         self._db.row_factory = sqlite3.Row
         # Removed words are overwritten in the file, not only unlinked from the row.
         self._db.execute("PRAGMA secure_delete=ON")
@@ -720,7 +721,7 @@ class AssistantStore:
             _log.warning("assistant store: old text not cleared yet: %s", exc)
             return
         finally:
-            self._db.execute("PRAGMA busy_timeout=5000")   # sqlite3.connect's own default
+            self._db.execute(f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}")   # as connected
         with self._db:
             self._db.execute("INSERT OR IGNORE INTO assistant_completion VALUES (?,?,?)",
                              (OLD_TEXT_CLEARED_KEY, "1", time.time()))

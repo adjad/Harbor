@@ -255,6 +255,13 @@ def migrate(home: str | os.PathLike[str]) -> Report:
     if not stat.S_ISDIR(info.st_mode):
         return report
     with _folder_lock(home):
+        pending = _pending_scope(home)
+        if pending:
+            # An erase the owner asked for did not finish last time: before any copy runs.
+            finished = _erase_archives_locked(home, pending)
+            if not finished.ok:
+                log.warning("storage consolidation: pending archive erase still not finished (%s)",
+                            finished.reason)
         groups: dict[str, list[str]] = {}
         for source, (_legacy, target_name) in paths.LEGACY_DBS.items():
             groups.setdefault(target_name, []).append(source)
@@ -695,12 +702,14 @@ def _erase_old_changed(root: Path) -> list[str]:
 def _overwrite(path: Path) -> None:
     """Write zeros over a regular file's bytes and sync them, never following a link.
 
+    A file with another hard link is left as it is (its unlink below removes only this
+    name): its bytes belong to that other name too, which may be anything.
     Best effort against reading the old bytes back from the disk: an SSD or a file-system
     snapshot can still hold an earlier copy, which only FileVault's encryption covers."""
-    fd = os.open(path, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
             return
         block = b"\0" * (1 << 20)
         left = info.st_size
@@ -709,6 +718,17 @@ def _overwrite(path: Path) -> None:
         _full_sync(fd)
     finally:
         os.close(fd)
+
+
+def _scrub_file(path: Path) -> None:
+    """Overwrite one regular file (and its SQLite sidecars), then unlink them."""
+    for suffix in ("", *_SIDECARS):
+        item = path.with_name(path.name + suffix)
+        if _is_regular(item):
+            with contextlib.suppress(OSError):
+                _overwrite(item)
+            item.unlink()
+    _fsync_dir(path.parent)
 
 
 def _scrub_tree(folder: Path) -> bool:
@@ -730,44 +750,199 @@ def _scrub_tree(folder: Path) -> bool:
         return False
 
 
-def erase_archives(home: str | os.PathLike[str] | None = None) -> list[str]:
+# Which legacy files an erase covers. A Gmail account's rows (mail memory, facts learned from
+# it, attachment text, mail-derived reminders, Day workspace and attention rows) can be in any
+# store but chats and research; a Forget touches facts; a reset everything.
+ALL_SOURCES = frozenset(paths.LEGACY_DBS)
+MAIL_SCOPE = frozenset({"mail_memory", "facts", "attachment_text", "assistant",
+                        "daily_workspace", "attention_ledger"})
+FACTS_SCOPE = frozenset({"facts"})
+# An erase that could not finish leaves this file (the scope, never any content); the next
+# start of the app-launched backend finishes it before anything else.
+ERASE_PENDING_NAME = ".migrated-legacy-erase-pending"
+ERASE_LOCK_WAIT_S = 30.0
+
+
+@dataclasses.dataclass
+class EraseResult:
+    ok: bool                                   # nothing archived is left in the scope
+    erased: list[str] = dataclasses.field(default_factory=list)       # archive folders
+    removed: list[str] = dataclasses.field(default_factory=list)      # unrecorded files, in scope
+    restored: list[str] = dataclasses.field(default_factory=list)     # unrecorded, out of scope
+    reason: str = ""                           # why not ok (no contents)
+
+    def summary(self) -> str:
+        return "erased" if self.ok else f"failed: {self.reason or 'unknown'}; retried at next start"
+
+
+@contextlib.contextmanager
+def _folder_lock_within(home: Path, seconds: float):
+    """_folder_lock, but give up (TimeoutError) after `seconds` instead of waiting for ever."""
+    fd = os.open(home / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("storage move in progress") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _pending_scope(home: Path) -> frozenset[str]:
+    try:
+        with open(home / ERASE_PENDING_NAME, encoding="utf-8") as fh:
+            names = json.load(fh)
+        return frozenset(n for n in names if n in ALL_SOURCES)
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, ValueError, TypeError):
+        return ALL_SOURCES                     # unreadable: erase all of it, to be safe
+
+
+def _set_pending(home: Path, scope: frozenset[str]) -> None:
+    scope = frozenset(scope) | _pending_scope(home)
+    temp = home / f"{ERASE_PENDING_NAME}.{os.getpid()}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, json.dumps(sorted(scope)).encode())
+        _full_sync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temp, home / ERASE_PENDING_NAME)
+    _fsync_dir(home)
+
+
+def _clear_pending(home: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(home / ERASE_PENDING_NAME)
+        _fsync_dir(home)
+
+
+def erase_archives(home: str | os.PathLike[str] | None = None,
+                   scope: frozenset[str] | set[str] = ALL_SOURCES) -> EraseResult:
     """Securely erase every archived legacy file under `home` (default: the Harbor home).
 
     For an erase the owner asked for (mail erase, account disconnect, Forget, reset): the
     archive may hold Gmail-derived rows and forgotten words the live files no longer have.
-    Every folder goes, changed-<run> ones too, with one exception kept for safety: a
-    folder whose legacy file has no record in its consolidated file (the copy did not
-    survive) is put back in use, as prune_archive does, rather than destroyed. Never
-    raises; returns the folder names erased. Waits for a running migration to finish."""
+    Every archive folder goes, changed-<run> ones too. A legacy file in a folder whose copy
+    has no record in its consolidated file (the copy did not survive) is the only copy of
+    its store: inside `scope` (the stores this erase is about) it is erased with the rest,
+    so erased rows can never come back through a later move; outside `scope` it is put
+    back in use (as prune_archive does).
+
+    Before anything is removed, every consolidated file must pass quick_check: a damaged
+    one keeps the archive. Never raises; the result says whether the erase finished. One
+    that did not (a storage move holding the folder past ERASE_LOCK_WAIT_S, a damaged
+    file, a file that could not be removed) is recorded in ERASE_PENDING_NAME and finished
+    by the next start."""
     home = Path(home) if home is not None else paths.moe_dir()
+    scope = frozenset(scope)
     root = _archive_root(home)
     try:
         if not stat.S_ISDIR(os.lstat(root).st_mode):
-            return []
-    except OSError:
-        return []
-    erased: list[str] = []
+            _clear_pending(home)
+            return EraseResult(ok=True)
+    except FileNotFoundError:
+        _clear_pending(home)
+        return EraseResult(ok=True)
+    except OSError as exc:
+        return _erase_failed(home, scope, type(exc).__name__)
     try:
-        with _folder_lock(home):
-            records = {name: _recorded_sources(home / name) for name in paths.CONSOLIDATED_DB_NAMES}
-            for entry in list(os.scandir(root)):
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-                run = Path(entry.path)
-                if not entry.name.startswith(CHANGED_PREFIX):
-                    for source, (relative, target_name) in paths.LEGACY_DBS.items():
-                        if (_is_regular(run / relative)
-                                and source not in records.get(target_name, {})
-                                and not os.path.lexists(home / relative)):
-                            _restore(run, home, relative)
-                if _scrub_tree(run):
-                    erased.append(entry.name)
-            with contextlib.suppress(OSError):
-                if not os.listdir(root):
-                    os.rmdir(root)
+        with _folder_lock_within(home, ERASE_LOCK_WAIT_S):
+            result = _erase_archives_locked(home, scope | _pending_scope(home))
+    except TimeoutError:
+        return _erase_failed(home, scope, "storage move in progress")
     except Exception as exc:  # noqa: BLE001 — an erase reports, never stops on this
-        log.warning("storage consolidation: archive erase failed (%s)", type(exc).__name__)
-    return erased
+        return _erase_failed(home, scope, type(exc).__name__)
+    if not result.ok:
+        return _erase_failed(home, scope, result.reason, result)
+    return result
+
+
+def _erase_failed(home: Path, scope: frozenset[str], reason: str,
+                  result: EraseResult | None = None) -> EraseResult:
+    log.warning("storage consolidation: archive erase not finished (%s); retried at next start",
+                reason)
+    with contextlib.suppress(OSError):
+        _set_pending(home, scope)
+    result = result or EraseResult(ok=False)
+    result.ok, result.reason = False, reason
+    return result
+
+
+def _quick_check_ok(path: Path) -> bool:
+    if not _is_regular(path):
+        return True
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        try:
+            row = conn.execute("PRAGMA quick_check").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+    return bool(row) and row[0] == "ok"
+
+
+def _erase_archives_locked(home: Path, scope: frozenset[str]) -> EraseResult:
+    """erase_archives with the folder lock held (also run by migrate for a pending erase)."""
+    result = EraseResult(ok=True)
+    root = _archive_root(home)
+    if not _is_dir(root):
+        _clear_pending(home)
+        return result
+    for name in paths.CONSOLIDATED_DB_NAMES:
+        if not _quick_check_ok(home / name):
+            result.ok, result.reason = False, f"{name} did not pass quick_check; archive kept"
+            return result
+    records = {name: _recorded_sources(home / name) for name in paths.CONSOLIDATED_DB_NAMES}
+    for entry in list(os.scandir(root)):
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        run = Path(entry.path)
+        if not entry.name.startswith(CHANGED_PREFIX):
+            for source, (relative, target_name) in paths.LEGACY_DBS.items():
+                if not _is_regular(run / relative) or source in records.get(target_name, {}):
+                    continue
+                if source in scope or os.path.lexists(home / relative):
+                    continue                     # erased with its folder below
+                _restore(run, home, relative)
+                result.restored.append(relative)
+            for source in scope:
+                relative = paths.LEGACY_DBS[source][0]
+                if _is_regular(run / relative) and source not in records.get(
+                        paths.LEGACY_DBS[source][1], {}):
+                    result.removed.append(relative)
+                    log.warning("storage consolidation: erased the only copy of %s with the "
+                                "erase it was part of", relative)
+        if _scrub_tree(run):
+            result.erased.append(entry.name)
+        else:
+            result.ok, result.reason = False, "an archive folder could not be removed"
+    with contextlib.suppress(OSError):
+        if not os.listdir(root):
+            os.rmdir(root)
+            _fsync_dir(home)
+    if result.ok:
+        _clear_pending(home)
+    return result
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _restore(run: Path, home: Path, relative: str) -> None:

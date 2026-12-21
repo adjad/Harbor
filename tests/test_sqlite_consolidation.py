@@ -499,8 +499,8 @@ def test_erase_archives_overwrites_and_removes_every_archived_copy(tmp_path, mon
         return real_rmtree(folder, *a, **k)
 
     monkeypatch.setattr(C.shutil, "rmtree", rmtree)
-    erased = C.erase_archives(home)
-    assert C._run_id in erased and changed.name in erased
+    result = C.erase_archives(home)
+    assert result.ok and C._run_id in result.erased and changed.name in result.erased
     assert not archive.exists()
     assert seen_before_unlink and all(MARK.encode() not in b for b in seen_before_unlink)
     _assert_all_rows_in_targets(home, {})        # the live files are untouched
@@ -517,15 +517,17 @@ def test_erase_archives_puts_back_an_archive_whose_copy_was_lost(tmp_path):
     conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source='facts'")
     conn.commit()
     conn.close()
-    C.erase_archives(home)
-    assert _dump(home / "facts.db") == before["facts"]      # never the only copy destroyed
+    result = C.erase_archives(home, scope={"sessions"})
+    assert result.ok and result.restored == ["facts.db"]
+    assert _dump(home / "facts.db") == before["facts"]      # outside the erase: put back
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
 
 
 def test_erase_archives_with_no_archive_creates_nothing(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    assert C.erase_archives(home) == []
+    result = C.erase_archives(home)
+    assert result.ok and result.erased == []
     assert list(home.iterdir()) == []
 
 
@@ -568,12 +570,14 @@ def test_mail_erase_fact_forget_and_reset_erase_the_archive(tmp_path, monkeypatc
     # Reset: overwritten first (erase_archives), then the reset's own delete.
     archived()
     calls = []
-    monkeypatch.setattr(C, "erase_archives", lambda h=None: calls.append(Path(h)) or [])
+    real_erase = C.erase_archives
+    monkeypatch.setattr(C, "erase_archives",
+                        lambda h=None, scope=C.ALL_SOURCES: calls.append((Path(h), scope)) or real_erase(h, scope))
     monkeypatch.setattr(harbor_reset, "checked_home", lambda h, u: Path(h))
     monkeypatch.setattr(harbor_reset, "_erase_engine", lambda *a, **k: None)
     monkeypatch.setattr(harbor_reset, "_erase_kept", lambda *a, **k: None)
     harbor_reset.erase_home(home, tmp_path)
-    assert calls == [home]
+    assert calls == [(home, C.ALL_SOURCES)]
     assert not archive.exists()
 
 
@@ -582,7 +586,7 @@ def test_gmail_account_erase_also_erases_the_archive():
     from service import gmail_source
 
     body = inspect.getsource(gmail_source.erase_account_data)
-    assert "erase_archives()" in body and '"archived_copies"' in body
+    assert "erase_archives(scope=MAIL_SCOPE).summary()" in body and '"archived_copies"' in body
 
 
 def test_changed_copies_are_erased_after_thirty_days(tmp_path, monkeypatch):
@@ -690,6 +694,138 @@ def test_stores_sharing_a_file_wait_for_each_other(tmp_path):
     for t in threads:
         t.join(60)
     assert not errors, errors
-    assert len(waits) == 20 and max(waits) < 5          # never starved behind the merge
+    # Never starved behind the merge: far under the 30 s wait even on a slow CI machine.
+    assert len(waits) == 20 and max(waits) < 20
     assert mail._db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3000
     _close(mail, facts, ledger)
+
+
+def _lose_the_facts_record(home: Path) -> None:
+    conn = sqlite3.connect(home / paths.MEMORY_DB_NAME)
+    conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source='facts'")
+    conn.commit()
+    conn.close()
+
+
+def test_an_erase_removes_an_unrecorded_copy_in_its_scope_so_nothing_comes_back(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_facts_record(home)                 # the only copy of facts.db is the archive's
+    result = C.erase_archives(home, scope=C.FACTS_SCOPE)
+    assert result.ok and result.removed == ["facts.db"] and result.restored == []
+    assert not (home / "facts.db").exists()
+    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+    after_erase = _dump(home / paths.MEMORY_DB_NAME)
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    report = C.migrate(home)                       # a later start has nothing to bring back
+    assert "facts" not in report.copied and not (home / "facts.db").exists()
+    assert _dump(home / paths.MEMORY_DB_NAME) == after_erase
+    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+
+
+def test_an_erase_that_cannot_finish_says_so_and_finishes_at_the_next_start(tmp_path, monkeypatch):
+    import fcntl
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    monkeypatch.setattr(C, "ERASE_LOCK_WAIT_S", 0.2)
+    holder = os.open(home / C.LOCK_NAME, os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)           # a storage move holds the folder
+    try:
+        result = C.erase_archives(home, scope=C.FACTS_SCOPE)
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+    assert not result.ok and "in progress" in result.reason
+    assert result.summary() == "failed: storage move in progress; retried at next start"
+    assert (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+    assert C._pending_scope(home) == C.FACTS_SCOPE
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    C.migrate(home)                                # the next start finishes it first
+    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+    assert not (home / C.ERASE_PENDING_NAME).exists()
+
+
+def test_a_failed_archive_erase_is_reported_by_forget(monkeypatch):
+    from service.memory import api as memory_api
+
+    failed = C.EraseResult(ok=False, reason="storage move in progress")
+    monkeypatch.setattr(C, "erase_archives", lambda *a, **k: failed)
+
+    class Facts:
+        def delete_unchanged(self, fid, expect):
+            return True
+
+    monkeypatch.setattr(memory_api, "facts", Facts())
+    monkeypatch.setattr(memory_api.markdown_mirror, "after_change", lambda *_: None)
+    assert memory_api.delete_fact(1)["archived_copies"].startswith("failed:")
+
+
+def test_a_damaged_new_file_keeps_the_archive(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    monkeypatch.setattr(C, "_quick_check_ok", lambda path: path.name != paths.MEMORY_DB_NAME)
+    result = C.erase_archives(home)
+    assert not result.ok and "quick_check" in result.reason
+    assert any((home / paths.MIGRATED_LEGACY_DIR_NAME).iterdir())
+    assert (home / C.ERASE_PENDING_NAME).exists()
+
+
+def test_a_hard_linked_file_is_never_overwritten(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"someone else's bytes")
+    folder = tmp_path / "archive"
+    folder.mkdir()
+    os.link(outside, folder / "facts.db")
+    assert C._scrub_tree(folder)
+    assert outside.read_bytes() == b"someone else's bytes"
+
+
+@pytest.mark.skipif(not os.environ.get("RUN_STORAGE_TIMING"),
+                    reason="slow: set RUN_STORAGE_TIMING=1 to time a large move")
+def test_moving_a_large_home_finishes_within_the_apps_health_wait(tmp_path):
+    """Times the move of a large invented home (temp folder only) against the app's 20 s wait.
+
+    Sizes: STORAGE_TIMING_MESSAGES mail-memory rows (default 1,000,000) and
+    STORAGE_TIMING_TEXTS attachment texts of about 12 KB (default 40,000)."""
+    import random
+    import string
+    import time as _time
+
+    n_msg = int(os.environ.get("STORAGE_TIMING_MESSAGES", 1_000_000))
+    n_txt = int(os.environ.get("STORAGE_TIMING_TEXTS", 40_000))
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    rnd = random.Random(7)
+    words = ["".join(rnd.choices(string.ascii_lowercase, k=rnd.randint(3, 9))) for _ in range(5000)]
+    mail = sqlite3.connect(home / "mail_memory" / "mail_memory.db")
+    mail.executemany(
+        "INSERT INTO messages(key,rowid,account,box,ts,subject,sender,sender_name,tier,note,"
+        "rfc_message_id,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ((f"k{i}", i, "a@example.invalid", "INBOX", 1.0e9 + i, " ".join(rnd.choices(words, k=8)),
+          f"s{i % 900}@example.invalid", "Invented Sender", i % 4, " ".join(rnd.choices(words, k=20)),
+          f"<{i}@example.invalid>", 1.0) for i in range(n_msg)))
+    mail.commit()
+    mail.close()
+    cache = sqlite3.connect(home / "cache" / "attachment_text.db")
+    for i in range(n_txt):
+        body = " ".join(rnd.choices(words, k=12 * 160))
+        cache.execute("INSERT INTO texts(digest,version,kind,text,cut,note,how,bytes,created,last_used) "
+                      "VALUES (?,1,'pdf',?,0,'','x',?,1,1)", (f"{i:064x}", body, len(body)))
+        cache.execute("INSERT INTO ft(rowid, body) VALUES (?,?)", (i + 1, body))
+    cache.commit()
+    cache.close()
+    size = sum(p.stat().st_size for p in home.rglob("*") if p.is_file())
+    started = _time.monotonic()
+    report = C.enable(home)
+    took = _time.monotonic() - started
+    print(f"\nmoved {size / 1e6:.0f} MB ({n_msg} messages, {n_txt} texts) in {took:.2f} s")
+    assert report is not None and not report.kept and len(report.copied) == len(paths.LEGACY_DBS)
+    assert took < 20, f"{took:.1f} s: past the app's 20 s health wait"

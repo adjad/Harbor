@@ -134,12 +134,15 @@ def delete_fact(fid: int, expect_updated_at: float | None = None):
     result = facts.delete_unchanged(fid, expect_updated_at)
     if result == 'changed':
         raise HTTPException(409, 'That memory changed since you chose Forget, so it was kept')
-    if result:
-        markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
-        # ...and any old copy of facts.db the storage move archived and not yet pruned.
-        from service.storage.consolidate import erase_archives
-        erase_archives()
-    return {'ok': result}
+    if not result:
+        return {'ok': result}
+    markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
+    # ...and any old copy of facts.db the storage move archived and has not pruned yet
+    # (an erase that cannot finish now is finished at the next start).
+    from service.storage.consolidate import FACTS_SCOPE, erase_archives
+    archived = erase_archives(scope=FACTS_SCOPE)
+    # The reply keeps its shape when all went well; a failure is said, never hidden.
+    return {'ok': result} if archived.ok else {'ok': result, 'archived_copies': archived.summary()}
 
 
 @router.post('/facts/{fid}/pin')

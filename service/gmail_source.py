@@ -4001,9 +4001,8 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
     try:
         # Old copies of the SQLite files the storage move archived (.migrated-legacy) can
         # hold this account's mail-derived rows: Limited Use means they go too.
-        from service.storage.consolidate import erase_archives
-        erase_archives()
-        result["archived_copies"] = "erased"
+        from service.storage.consolidate import MAIL_SCOPE, erase_archives
+        result["archived_copies"] = erase_archives(scope=MAIL_SCOPE).summary()
     except Exception as exc:  # noqa: BLE001
         result["archived_copies"] = f"failed: {type(exc).__name__}"
     try:
