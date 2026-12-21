@@ -60,6 +60,7 @@ counts, never row contents.
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import dataclasses
 import errno
@@ -82,7 +83,11 @@ log = logging.getLogger(__name__)
 RECORD_TABLE = "_harbor_consolidation"
 # Archive folders holding a legacy file that changed after its copy: never pruned.
 CHANGED_PREFIX = "changed-"
+# How long a changed-<run> folder is kept before it is securely erased at a start.
+CHANGED_KEEP_SECONDS = 30 * 24 * 3600
 LOCK_NAME = ".consolidate.lock"
+# How long a store sharing a consolidated file waits for another store's write lock.
+BUSY_TIMEOUT_S = 30.0
 _SIDECARS = ("-wal", "-shm", "-journal")
 # FTS shadow-table suffixes, for a SQLite too old for PRAGMA table_list's 'shadow' type.
 _SHADOW_SUFFIXES = ("_data", "_idx", "_content", "_docsize", "_config",       # fts5
@@ -170,10 +175,11 @@ def locate(source: str, home: str | os.PathLike[str] | None = None) -> Path:
     try:
         recorded = _recorded_sources(target)
     except sqlite3.Error:
-        # Could not read the record (locked past the wait). A legacy file beside a
-        # consolidated file this busy is almost always one already copied: keep to the
-        # consolidated file rather than splitting this run's writes across two files.
-        return target if _is_regular(target) else legacy
+        # Could not read the record (locked past the wait). The legacy file is still in
+        # place, so it is the one that holds this store's rows for certain: opening the
+        # consolidated file would create empty tables there, strand the legacy rows
+        # behind them and make the later copy refuse (SourceConflict) for good.
+        return legacy
     return target if source in recorded else legacy
 
 
@@ -602,10 +608,13 @@ def prune_archive(home: str | os.PathLike[str], report: Report | None = None) ->
             return []
     except OSError:
         return []
+    pruned = _erase_old_changed(root)
     stale = [entry for entry in os.scandir(root)
              if entry.name != _run_id and not entry.name.startswith(CHANGED_PREFIX)]
     if not stale:
-        return []
+        if report is not None:
+            report.pruned.extend(pruned)
+        return pruned
     records: dict[str, dict[str, dict]] = {}
     for name in paths.CONSOLIDATED_DB_NAMES:
         target = home / name
@@ -623,8 +632,7 @@ def prune_archive(home: str | os.PathLike[str], report: Report | None = None) ->
             result = None
         if not result or result[0] != "ok":
             log.warning("storage consolidation: %s did not pass quick_check; archive kept", name)
-            return []
-    pruned = []
+            return pruned
     for entry in stale:
         if not entry.is_dir(follow_symlinks=False):
             continue
@@ -646,15 +654,120 @@ def prune_archive(home: str | os.PathLike[str], report: Report | None = None) ->
                             relative)
         if keep:
             continue
-        try:
-            shutil.rmtree(entry.path)
+        if _scrub_tree(run):
             pruned.append(entry.name)
-        except OSError as exc:
-            log.warning("storage consolidation: could not remove an old archive (%s)",
-                        type(exc).__name__)
     if report is not None:
         report.pruned.extend(pruned)
     return pruned
+
+
+def _run_started(name: str) -> float | None:
+    """When the run named `name` (a _run_id, maybe with CHANGED_PREFIX) started, or None."""
+    stamp = name.removeprefix(CHANGED_PREFIX).split("-", 1)[0]
+    try:
+        return float(calendar.timegm(time.strptime(stamp, "%Y%m%dT%H%M%S")))   # _run_id is UTC
+    except (ValueError, OverflowError):
+        return None
+
+
+def _erase_old_changed(root: Path) -> list[str]:
+    """Securely erase changed-<run> folders older than CHANGED_KEEP_SECONDS (by the run's
+    own time; a name that carries no time counts from the folder's modification time).
+
+    They hold rows an older Harbor wrote after the copy, kept so nothing vanished at once;
+    they must not keep mail-derived or forgotten words for ever."""
+    erased = []
+    now = time.time()
+    for entry in os.scandir(root):
+        if not entry.name.startswith(CHANGED_PREFIX) or not entry.is_dir(follow_symlinks=False):
+            continue
+        started = _run_started(entry.name)
+        if started is None:
+            try:
+                started = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+        if now - started >= CHANGED_KEEP_SECONDS and _scrub_tree(Path(entry.path)):
+            erased.append(entry.name)
+    return erased
+
+
+def _overwrite(path: Path) -> None:
+    """Write zeros over a regular file's bytes and sync them, never following a link.
+
+    Best effort against reading the old bytes back from the disk: an SSD or a file-system
+    snapshot can still hold an earlier copy, which only FileVault's encryption covers."""
+    fd = os.open(path, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return
+        block = b"\0" * (1 << 20)
+        left = info.st_size
+        while left > 0:
+            left -= os.write(fd, block[:min(left, len(block))])
+        _full_sync(fd)
+    finally:
+        os.close(fd)
+
+
+def _scrub_tree(folder: Path) -> bool:
+    """Overwrite every regular file under `folder`, then remove the folder. Links are
+    removed, never followed. True when the folder is gone."""
+    try:
+        for dirpath, _dirs, files in os.walk(folder, followlinks=False):
+            for name in files:
+                item = Path(dirpath) / name
+                with contextlib.suppress(OSError):
+                    if stat.S_ISREG(os.lstat(item).st_mode):
+                        _overwrite(item)
+        shutil.rmtree(folder)
+        _fsync_dir(folder.parent)
+        return True
+    except OSError as exc:
+        log.warning("storage consolidation: could not erase an old archive (%s)",
+                    type(exc).__name__)
+        return False
+
+
+def erase_archives(home: str | os.PathLike[str] | None = None) -> list[str]:
+    """Securely erase every archived legacy file under `home` (default: the Harbor home).
+
+    For an erase the owner asked for (mail erase, account disconnect, Forget, reset): the
+    archive may hold Gmail-derived rows and forgotten words the live files no longer have.
+    Every folder goes, changed-<run> ones too, with one exception kept for safety: a
+    folder whose legacy file has no record in its consolidated file (the copy did not
+    survive) is put back in use, as prune_archive does, rather than destroyed. Never
+    raises; returns the folder names erased. Waits for a running migration to finish."""
+    home = Path(home) if home is not None else paths.moe_dir()
+    root = _archive_root(home)
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return []
+    except OSError:
+        return []
+    erased: list[str] = []
+    try:
+        with _folder_lock(home):
+            records = {name: _recorded_sources(home / name) for name in paths.CONSOLIDATED_DB_NAMES}
+            for entry in list(os.scandir(root)):
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                run = Path(entry.path)
+                if not entry.name.startswith(CHANGED_PREFIX):
+                    for source, (relative, target_name) in paths.LEGACY_DBS.items():
+                        if (_is_regular(run / relative)
+                                and source not in records.get(target_name, {})
+                                and not os.path.lexists(home / relative)):
+                            _restore(run, home, relative)
+                if _scrub_tree(run):
+                    erased.append(entry.name)
+            with contextlib.suppress(OSError):
+                if not os.listdir(root):
+                    os.rmdir(root)
+    except Exception as exc:  # noqa: BLE001 — an erase reports, never stops on this
+        log.warning("storage consolidation: archive erase failed (%s)", type(exc).__name__)
+    return erased
 
 
 def _restore(run: Path, home: Path, relative: str) -> None:

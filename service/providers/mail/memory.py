@@ -176,13 +176,18 @@ def erase(address: str) -> str:
     from service.mail_memory.store import store
     from service.storage.consolidate import locate
     from service.memory.facts import store as facts
+    from service.storage.consolidate import erase_archives
     forget(address)
     _erased.add(address)
-    if not locate("mail_memory").exists():
-        return "erased 0"
-    memory = store()
-    profile_facts.forget_accounts(memory, facts, {address})
-    return f"erased {memory.erase_account(address)}"
+    try:
+        if not locate("mail_memory").exists():
+            return "erased 0"
+        memory = store()
+        profile_facts.forget_accounts(memory, facts, {address})
+        return f"erased {memory.erase_account(address)}"
+    finally:
+        # Old copies the storage move archived may still hold this account's rows.
+        erase_archives()
 
 
 def erase_returned(memory) -> None:

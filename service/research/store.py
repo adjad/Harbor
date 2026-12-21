@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from service.paths import CORE_DB, MOE_DIR, private_moe_dir, private_sqlite_file
-from service.storage.consolidate import locate as _locate_db, resolve as _resolve_db
+from service.storage.consolidate import BUSY_TIMEOUT_S, locate as _locate_db, resolve as _resolve_db
 
 DB_PATH = CORE_DB              # was ~/.moe/research.db (service/storage/consolidate.py)
 
@@ -166,7 +166,7 @@ class ResearchStore:
         for attempt in range(_OPEN_ATTEMPTS):
             db = None
             try:
-                db = sqlite3.connect(str(path), check_same_thread=False)
+                db = sqlite3.connect(str(path), check_same_thread=False, timeout=BUSY_TIMEOUT_S)
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA cache_size=-1000")
                 self._db = db

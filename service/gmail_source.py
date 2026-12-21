@@ -3999,6 +3999,14 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
     if attachment_text:     # `disconnect` passes False and erases it off the event loop
         result["attachment_text"] = _erase_attachment_text(account)
     try:
+        # Old copies of the SQLite files the storage move archived (.migrated-legacy) can
+        # hold this account's mail-derived rows: Limited Use means they go too.
+        from service.storage.consolidate import erase_archives
+        erase_archives()
+        result["archived_copies"] = "erased"
+    except Exception as exc:  # noqa: BLE001
+        result["archived_copies"] = f"failed: {type(exc).__name__}"
+    try:
         from service.google_calendar_source import _store
         _store().erase_held_for_account(account)
         result["waiting_notices"] = "erased"

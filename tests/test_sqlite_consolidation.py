@@ -469,3 +469,227 @@ def test_a_record_lost_after_the_move_puts_the_file_back(tmp_path, monkeypatch):
     assert not report.pruned                                # the archive is not removed
     assert (home / "facts.db").is_file()                    # the file is back in place
     assert _dump(home / "facts.db") == before["facts"]
+
+
+# --- review fixes: the archive and erases, locate's fallback, backups, shared locks ---
+
+def _bytes_under(folder: Path) -> bytes:
+    out = b""
+    for item in sorted(folder.rglob("*")):
+        if item.is_file() and not item.is_symlink():
+            out += item.read_bytes()
+    return out
+
+
+def test_erase_archives_overwrites_and_removes_every_archived_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    archive = home / paths.MIGRATED_LEGACY_DIR_NAME
+    changed = archive / f"{C.CHANGED_PREFIX}{C._run_id}"
+    paths.private_mkdirs(changed)
+    (changed / "facts.db").write_bytes(f"older rows naming {MARK}".encode() * 50)
+    assert MARK.encode() in _bytes_under(archive)
+    seen_before_unlink = []
+    real_rmtree = C.shutil.rmtree
+
+    def rmtree(folder, *a, **k):                 # what is still readable when it is unlinked
+        seen_before_unlink.append(_bytes_under(Path(folder)))
+        return real_rmtree(folder, *a, **k)
+
+    monkeypatch.setattr(C.shutil, "rmtree", rmtree)
+    erased = C.erase_archives(home)
+    assert C._run_id in erased and changed.name in erased
+    assert not archive.exists()
+    assert seen_before_unlink and all(MARK.encode() not in b for b in seen_before_unlink)
+    _assert_all_rows_in_targets(home, {})        # the live files are untouched
+    assert C.locate("facts", home) == home / paths.MEMORY_DB_NAME
+
+
+def test_erase_archives_puts_back_an_archive_whose_copy_was_lost(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    before = _legacy_dumps(home)
+    C.migrate(home)
+    conn = sqlite3.connect(home / paths.MEMORY_DB_NAME)
+    conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source='facts'")
+    conn.commit()
+    conn.close()
+    C.erase_archives(home)
+    assert _dump(home / "facts.db") == before["facts"]      # never the only copy destroyed
+    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+
+
+def test_erase_archives_with_no_archive_creates_nothing(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    assert C.erase_archives(home) == []
+    assert list(home.iterdir()) == []
+
+
+def test_mail_erase_fact_forget_and_reset_erase_the_archive(tmp_path, monkeypatch):
+    from service.memory import api as memory_api
+    from service.providers.mail import memory as mail_memory
+    from service import harbor_reset
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HARBOR_HOME", str(home))
+    archive = home / paths.MIGRATED_LEGACY_DIR_NAME
+
+    def archived():
+        folder = archive / "20260101T000000-1-abcdef" / "mail_memory"
+        paths.private_mkdirs(folder)
+        (folder / "mail_memory.db").write_bytes(MARK.encode() * 10)
+        return folder
+
+    # Mail erase on an account disconnect (no live mail memory here: "erased 0").
+    archived()
+    monkeypatch.setattr(C, "locate", lambda *a, **k: home / "absent.db")
+    assert mail_memory.erase("someone@example.invalid") == "erased 0"
+    assert not archive.exists()
+    monkeypatch.undo()
+    monkeypatch.setenv("HARBOR_HOME", str(home))
+
+    # Forget one memory.
+    archived()
+
+    class Facts:
+        def delete_unchanged(self, fid, expect):
+            return True
+
+    monkeypatch.setattr(memory_api, "facts", Facts())
+    monkeypatch.setattr(memory_api.markdown_mirror, "after_change", lambda *_: None)
+    assert memory_api.delete_fact(1) == {"ok": True}
+    assert not archive.exists()
+
+    # Reset: overwritten first (erase_archives), then the reset's own delete.
+    archived()
+    calls = []
+    monkeypatch.setattr(C, "erase_archives", lambda h=None: calls.append(Path(h)) or [])
+    monkeypatch.setattr(harbor_reset, "checked_home", lambda h, u: Path(h))
+    monkeypatch.setattr(harbor_reset, "_erase_engine", lambda *a, **k: None)
+    monkeypatch.setattr(harbor_reset, "_erase_kept", lambda *a, **k: None)
+    harbor_reset.erase_home(home, tmp_path)
+    assert calls == [home]
+    assert not archive.exists()
+
+
+def test_gmail_account_erase_also_erases_the_archive():
+    import inspect
+    from service import gmail_source
+
+    body = inspect.getsource(gmail_source.erase_account_data)
+    assert "erase_archives()" in body and '"archived_copies"' in body
+
+
+def test_changed_copies_are_erased_after_thirty_days(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    archive = home / paths.MIGRATED_LEGACY_DIR_NAME
+    old = archive / f"{C.CHANGED_PREFIX}20250101T000000-1-abcdef"
+    recent = archive / f"{C.CHANGED_PREFIX}{C._run_id}"
+    for folder in (old, recent):
+        paths.private_mkdirs(folder)
+        (folder / "facts.db").write_bytes(b"x" * 100)
+    report = C.Report()
+    C.prune_archive(home, report)
+    assert old.name in report.pruned and not old.exists()
+    assert recent.is_dir()
+
+
+def test_locate_keeps_to_the_legacy_file_when_the_record_cannot_be_read(tmp_path, monkeypatch):
+    from service.memory.facts import FactStore
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    before = _legacy_dumps(home)
+    target = home / paths.MEMORY_DB_NAME
+    sqlite3.connect(target).close()                   # a consolidated file exists...
+
+    def busy(_target):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(C, "_recorded_sources", busy)   # ...but its record cannot be read
+    assert C.locate("facts", home) == home / "facts.db"
+    store = FactStore(target)
+    assert store.path == home / "facts.db"             # the legacy file, not empty new tables
+    store.add("Invented: kept in the legacy file")
+    _close(store)
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == []
+    conn.close()
+    monkeypatch.undo()
+    report = C.migrate(home)                           # the move still happens later
+    assert "facts" in report.copied and "facts" not in report.kept
+    assert len(_dump(target)["facts"]) == len(before["facts"]["facts"]) + 1
+
+
+def test_recovery_backups_of_the_new_files_are_protected():
+    import re
+    from service.skills import sandbox
+    from service.safety import policy
+
+    moe = paths.MOE_DIR
+    roots = {str(p) for p in policy._credential_roots()}
+    for name in (*paths.CONSOLIDATED_DB_NAMES, "assistant.db"):
+        backup = f"{name}.recovery-backup"
+        for sidecar in ("", "-wal", "-shm", "-journal"):
+            assert f"~/.moe/{backup}{sidecar}" in sandbox._NEVER_READ
+            assert f"{backup}{sidecar}" in sandbox._NEVER_READ_HARBOR
+            assert any(re.search(p, f"cat ~/.moe/{backup}{sidecar}") for p in policy._SHELL_SECRET)
+            assert any(re.search(p, f"cp {backup}{sidecar} /tmp/x") for p in policy._SHELL_SECRET)
+            assert str(moe / (backup + sidecar)) in roots
+        assert backup in policy._MOE_PROTECTED_NAMES
+
+
+def test_stores_sharing_a_file_wait_for_each_other(tmp_path):
+    import threading
+    import time as _time
+    from service.attention.ledger import Ledger
+    from service.mail_memory.store import Store as MailStore
+    from service.memory.facts import FactStore
+
+    home = tmp_path / "home"
+    home.mkdir()
+    memory_db = home / paths.MEMORY_DB_NAME
+    mail = MailStore(memory_db)
+    facts = FactStore(memory_db)
+    ledger = Ledger(home / paths.CORE_DB_NAME)
+    assert mail._db.execute("PRAGMA busy_timeout").fetchone()[0] >= 30000
+    assert ledger._db.execute("PRAGMA busy_timeout").fetchone()[0] >= 30000
+
+    rows = [{"rowid": i, "account": "", "box": "INBOX", "ts": 1.0e9 + i, "subject": f"invented {i}",
+             "sender": "a@example.invalid", "sender_name": "A", "bulk": False, "category": -1,
+             "rfc_message_id": f"<{i}@example.invalid>", "conversation_id": 0, "sent_ts": 0}
+            for i in range(3000)]
+    errors: list[BaseException] = []
+    waits: list[float] = []
+
+    def merge():
+        try:
+            mail.upsert_index(rows, lambda _row: 1)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def remember():
+        try:
+            for n in range(20):
+                started = _time.monotonic()
+                facts.add(f"Invented fact number {n}")
+                waits.append(_time.monotonic() - started)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=merge), threading.Thread(target=remember)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors
+    assert len(waits) == 20 and max(waits) < 5          # never starved behind the merge
+    assert mail._db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3000
+    _close(mail, facts, ledger)

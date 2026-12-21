@@ -27,14 +27,16 @@ STALE_CLAIM_S = 300
 
 class Ledger:
     def __init__(self, path: Path):
-        from service.storage.consolidate import resolve
+        from service.storage.consolidate import BUSY_TIMEOUT_S, resolve
         path = resolve("attention_ledger", path)
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
         from service.paths import private_sqlite_file
         private_sqlite_file(path)          # shared harbor_core.db: never made by this store alone
         fresh = not path.exists()
-        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        # harbor_core.db is shared with chats, reminders and research: wait out their writes.
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None,
+                                   timeout=BUSY_TIMEOUT_S)
         if fresh:
             os.chmod(path, 0o600)
         self._lock = threading.Lock()

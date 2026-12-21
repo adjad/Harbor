@@ -136,6 +136,9 @@ def delete_fact(fid: int, expect_updated_at: float | None = None):
         raise HTTPException(409, 'That memory changed since you chose Forget, so it was kept')
     if result:
         markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
+        # ...and any old copy of facts.db the storage move archived and not yet pruned.
+        from service.storage.consolidate import erase_archives
+        erase_archives()
     return {'ok': result}
 
 

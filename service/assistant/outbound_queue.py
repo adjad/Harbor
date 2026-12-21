@@ -35,7 +35,7 @@ from pathlib import Path
 
 from service import hostplatform
 from service.paths import CORE_DB, MOE_DIR, private_sqlite_file  # noqa: F401
-from service.storage.consolidate import resolve as _resolve_db
+from service.storage.consolidate import BUSY_TIMEOUT_S, resolve as _resolve_db
 
 DB_PATH = CORE_DB              # was ~/.moe/assistant.db (service/storage/consolidate.py)
 
@@ -73,7 +73,7 @@ class OutboundQueue:
         path = _resolve_db("assistant", path)    # its tables lived in assistant.db
         path.parent.mkdir(parents=True, exist_ok=True)
         private_sqlite_file(path)
-        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=BUSY_TIMEOUT_S)
         self._db.row_factory = sqlite3.Row
         # This shares its file with the assistant store, and the setting is per connection.
         self._db.execute("PRAGMA secure_delete=ON")

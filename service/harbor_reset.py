@@ -593,6 +593,12 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     device = root.lstat().st_dev
     out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": [], "emptied": [],
                                  "unreachable": []}
+    try:
+        # Overwrite the storage move's archived SQLite copies before they are unlinked below.
+        from service.storage.consolidate import erase_archives
+        erase_archives(root)
+    except Exception:  # noqa: BLE001 — the plain delete below still removes them
+        pass
     names = [entry.name for entry in os.scandir(root) if entry.name not in _keep()]
     _erase_names(root, names, device, trash_id, "", out)
     _empty_housekeeping(root, device, out)
