@@ -16,6 +16,13 @@ swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0"
     "$project_root/tests/OnboardingChecks.swift" \
     -o "$scratch/onboarding-checks"
 "$scratch/onboarding-checks"
+# The first minute's rules (item 5A), against the service's own reply.
+swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+    -module-cache-path "$scratch/module-cache" \
+    "$project_root/app/Sources/HarborApp/OnboardingBrief.swift" \
+    "$project_root/tests/OnboardingBriefChecks.swift" \
+    -o "$scratch/onboarding-brief-checks"
+"$scratch/onboarding-brief-checks" "$project_root/tests/fixtures/onboarding_brief_today.json"
 swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$scratch/module-cache" \
     "${sources[@]}" \

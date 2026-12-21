@@ -92,6 +92,27 @@ enum NotchQAOnboarding {
             add("onboarding-window-\(name)", AnyView(view.frame(height: windowHeight)),
                 size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
         }
+        // The first minute (item 5A): step 1 with the pill and Skip, Your apps with the Brief
+        // already up while the model downloads, and the Skip sheet's two pages.
+        var briefGranted = fresh
+        briefGranted[.calendar] = .allowed
+        briefGranted[.reminders] = .allowed
+        briefGranted[.fullDiskAccess] = .allowed
+        for (name, step, height) in [("first-minute-1-model", OnboardingStep.brain, windowHeight),
+                                     ("first-minute-2-brief", .permissions, windowHeight),
+                                     ("first-minute-2-brief-full", .permissions, CGFloat(1240))] {
+            var view = FirstRunSetupView(setup: downloading, knowYou: knowYou(), google: google([]), initialStep: step,
+                                         openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
+            view.qaPermissionStates = step == .brain ? fresh : briefGranted
+            if step == .permissions { view.qaBrief = firstMinuteBrief }
+            add("onboarding-\(name)", AnyView(view.frame(height: height)),
+                size: CGSize(width: FirstRunSetup.width, height: height), scheme: .dark, offscreen: offscreen)
+        }
+        for choice in OnboardingSkipDownload.Choice.allCases {
+            let sheet = OnboardingSkipDownloadSheet(choice: choice, refreshes: false, openDetailedSetup: {}, done: {})
+            add("onboarding-first-minute-skip-\(choice.rawValue)", AnyView(sheet), size: CGSize(width: 600, height: 640),
+                scheme: .dark, offscreen: offscreen)
+        }
         for (name, step, setup, account, height) in scenes {
             let view = FirstRunSetupView(setup: setup, knowYou: knowYou(), google: account, initialStep: step,
                                          openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
@@ -204,6 +225,19 @@ enum NotchQAOnboarding {
             app.terminate(nil)
         }
         app.run()
+    }
+
+    /// Invented: a first day with two meetings, a reminder, a note's to-do and a mail.
+    private static var firstMinuteBrief: OnboardingBriefDigest {
+        var digest = OnboardingBriefDigest()
+        digest.events = [.init(id: "e1", lead: "10:00 AM", title: "STAT 101 study group", sortKey: 1),
+                         .init(id: "e2", lead: "2:30 PM", title: "Coffee with Priya", sortKey: 2)]
+        digest.reminders = [.init(id: "r1", lead: "Overdue", title: "Return library books", sortKey: 0),
+                            .init(id: "r2", lead: "5:00 PM", title: "Pay the phone bill", sortKey: 1)]
+        digest.todos = [.init(id: "n1", lead: nil, title: "Email Sam the lab notes", sortKey: 0)]
+        digest.mail = [.init(id: "m1", lead: "Dana Quill", title: "Can you send the budget by Friday?", sortKey: 0)]
+        digest.reading = [.calendar: .ready, .reminders: .ready, .notes: .ready, .mail: .ready]
+        return digest
     }
 
     /// The You step's saved choice: a persona and the tabs it suggests, or nothing.

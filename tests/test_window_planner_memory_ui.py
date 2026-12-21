@@ -112,7 +112,8 @@ def test_first_run_ok_ink_and_step_bar_fit():
     bar = _between(setup, "private var stepBar: some View {", "private var compactProgress")
     # 2026-12-17: the numbers moved to one "Step N of 7" badge; each step keeps its
     # number for VoiceOver.
-    assert "let progress = step != .brain ? compactProgress : nil" in bar
+    # Item 5A: the download is a pill in the corner on every step, step 1 included.
+    assert "let progress = compactProgress" in bar and "OnboardingDownloadPill(pill: pill)" in bar
     assert 'Text("Step \\(step.rawValue + 1) of \\(Step.allCases.count)")' in bar
     assert '.accessibilityLabel("Step \\(s.rawValue + 1) of \\(Step.allCases.count), \\(s.title)")' in bar
-    assert "if let progress {" in bar
+    assert "if let progress {" in bar and "downloadPill(stalled: progressWatch.stalled(at: tick.date))" in bar

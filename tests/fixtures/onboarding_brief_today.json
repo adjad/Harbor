@@ -1,0 +1,360 @@
+{
+ "all_day": [],
+ "blocks": [
+  {
+   "all_day": false,
+   "calendar_writable": null,
+   "cancel_blocked": "Harbor hasn't synced this event's invitees yet; cancel it in Calendar.",
+   "end": 1790013600.0,
+   "id": "e402e7412d6b40d5943ed35cb8584b3d",
+   "invitee_count": null,
+   "kind": "calendar",
+   "move_blocked": "Harbor hasn't synced this event's invitees yet; move it in Calendar.",
+   "organizer_is_user": null,
+   "source_id": "e1",
+   "start": 1790010000.0,
+   "task_id": null,
+   "title": "Made-up study group",
+   "warnings": []
+  }
+ ],
+ "day": "2026-09-21",
+ "deadlines": [
+  {
+   "due_ts": 1790020800.0,
+   "id": "fcfee9755b4444efba1448b8073e68e1",
+   "source": "reminders",
+   "title": "Return the made-up library books"
+  }
+ ],
+ "generated_at": 1790002800.0,
+ "marker": "1.33a3876139f371dfb28bbcbeaa3399ab.1790006400",
+ "preferences": {
+  "end_minute": 1020,
+  "not_before": null,
+  "start_minute": 540
+ },
+ "provisional": false,
+ "revision": 0,
+ "sources": {
+  "calendar": {
+   "blocked": null,
+   "last_sync": 1790002799.0,
+   "ready": true,
+   "reason": "Up to date",
+   "state": "ready"
+  },
+  "reminders": {
+   "blocked": null,
+   "last_sync": 1790002799.001,
+   "ready": true,
+   "reason": "Up to date",
+   "state": "ready"
+  }
+ },
+ "tasks": [],
+ "timezone": "America/Los_Angeles",
+ "trace_id": "fda30d3efef9419888109bf867b7ef6b",
+ "unscheduled": [],
+ "warnings": [],
+ "workspace": {
+  "attention": [
+   {
+    "due_ts": 1790010000.0,
+    "id": "calendar:4dcccca15d85e806f25a4628",
+    "needs_review": false,
+    "priority": 2,
+    "quote": "",
+    "reason": "Scheduled commitment; allow time to prepare.",
+    "reference": "calendar:e1",
+    "source": "calendar",
+    "suggested_minutes": 25,
+    "title": "Made-up study group"
+   },
+   {
+    "due_ts": 1790020800.0,
+    "fixed_due": true,
+    "id": "reminders:d49e248334e44e886d0d3701",
+    "needs_review": false,
+    "priority": 2,
+    "quote": "",
+    "reason": "Due in this day.",
+    "reference": "reminders:r1",
+    "source": "reminders",
+    "suggested_minutes": 25,
+    "summary_title": "Return the made-up library books at 1:00 PM",
+    "title": "Return the made-up library books"
+   },
+   {
+    "due_ts": null,
+    "id": "email:df1258abb26eba72b225dad7",
+    "needs_review": true,
+    "person": true,
+    "priority": 2,
+    "quote": "Could you send the signed form by Friday?",
+    "reason": "Review this source for requests or changes; ownership, reply status and deadlines are unverified.",
+    "received_ts": 1789999200.0,
+    "reference": "email:acct-home:<Budgetn1789999200@friends.example>",
+    "sender": "Ivy Rowe",
+    "source": "email",
+    "suggested_minutes": 15,
+    "title": "Budget numbers for the club"
+   },
+   {
+    "due_ts": null,
+    "id": "notes:7114181fc2b6aed635d46dbe",
+    "needs_review": true,
+    "priority": 2,
+    "quote": "Email Sam the lab notes",
+    "reason": "Task candidate in note \u201cClub\u201d; confirm relevance and timing. No deadline inferred.",
+    "reference": "notes-local:3f9d2fc7b3f25b4d0f2c13a8d0c9cbbfee0e665cbedb7725b82f5477a8cf183f:0",
+    "source": "notes",
+    "suggested_minutes": 15,
+    "title": "Email Sam the lab notes"
+   }
+  ],
+  "attention_omitted": 0,
+  "behavior_context": {
+   "associations": [],
+   "evidence_checked_at": null,
+   "generated_at": null,
+   "ready": false,
+   "source_coverage": {}
+  },
+  "behavior_detail": "No current availability evidence; no behavioral time reserved.",
+  "day": "2026-09-21",
+  "explanation": "Your sources establish commitments and work first. Review suggestions and estimated durations are adjustable; behavioral holds reserve only otherwise-unlisted time.",
+  "generated_at": 1790002800.0,
+  "mail_overview": {
+   "source": "summary",
+   "text": "1 new, mostly things to handle"
+  },
+  "mail_summary": {
+   "source": "summary",
+   "text": "Ivy Rowe wrote about \u201cBudget numbers for the club\u201d."
+  },
+  "needs_you": {
+   "items": [
+    {
+     "all_day": false,
+     "can_complete": true,
+     "due_ts": 1790020800.0,
+     "fingerprint": "ad9cbedb69284af2b1d8099f",
+     "id": "reminders:d49e248334e44e886d0d3701",
+     "kind": "due",
+     "text": "Return the made-up library books"
+    },
+    {
+     "all_day": false,
+     "due_ts": null,
+     "fingerprint": "677a7edc96f90cd502beee33",
+     "id": "email:df1258abb26eba72b225dad7",
+     "kind": "mail",
+     "text": "\u201cBudget numbers for the club\u201d from Ivy Rowe"
+    }
+   ],
+   "more": 0
+  },
+  "proactive": {
+   "accounts": [
+    "me"
+   ],
+   "as_of": null,
+   "building": false,
+   "building_for": [],
+   "cards": [],
+   "debug": {
+    "waiting": []
+   },
+   "late": [],
+   "lede": "One event today \u2014 Made-up study group at 10:30. One thing on your to-do list.",
+   "mail_read_by": [],
+   "mail_unread_by": [],
+   "mail_unread_reasons": {},
+   "owner": {
+    "id": "me",
+    "label": "Robin Vale"
+   },
+   "progress": {
+    "done": 0,
+    "total": 0
+   },
+   "reason": "Harbor hasn't read your mail and texts yet. Tap Analyze now.",
+   "state": "unavailable",
+   "stats": {
+    "as_of": null,
+    "drafted": 0,
+    "filtered": 0,
+    "found": 1,
+    "read": 0,
+    "read_breakdown": {
+     "mail": 0,
+     "notes": 0,
+     "texts": 0
+    }
+   },
+   "summary": "One event today \u2014 Made-up study group at 10:30. One thing on your to-do list.",
+   "threads": [],
+   "todos": [
+    {
+     "account": "me",
+     "added_to_day": false,
+     "ask": "todo:4dcccca15d85e806@29833500",
+     "card_id": null,
+     "done": false,
+     "due_label": "Today 10:30 PM",
+     "due_ts": 1790010000.0,
+     "fingerprint": "4553dc8aeda168dc5e6e5e4b",
+     "id": "todo:4dcccca15d85e806",
+     "kind": "event",
+     "quote": "",
+     "source": "calendar",
+     "timed": true,
+     "title": "Made-up study group",
+     "who": ""
+    },
+    {
+     "account": "me",
+     "added_to_day": false,
+     "ask": "",
+     "can_complete": true,
+     "card_id": null,
+     "done": false,
+     "due_label": "Tomorrow",
+     "due_ts": 1790020800.0,
+     "fingerprint": "ad9cbedb69284af2b1d8099f",
+     "id": "todo:d49e248334e44e88",
+     "kind": "reminder",
+     "quote": "Return the made-up library books",
+     "source": "reminders",
+     "title": "Return the made-up library books",
+     "who": ""
+    }
+   ],
+   "unread": [
+    "messages"
+   ],
+   "updating": false
+  },
+  "proposed_plan": {
+   "all_day": [],
+   "blocks": [
+    {
+     "end": 1790007600.0,
+     "evidence_id": "email:df1258abb26eba72b225dad7",
+     "id": "task:daily:reviews:group:0188e281d854978ff8592a6e",
+     "kind": "suggestion",
+     "members": [
+      {
+       "evidence_id": "email:df1258abb26eba72b225dad7",
+       "sender": "Ivy Rowe",
+       "title": "Budget numbers for the club"
+      },
+      {
+       "evidence_id": "notes:7114181fc2b6aed635d46dbe",
+       "sender": null,
+       "title": "Email Sam the lab notes"
+      }
+     ],
+     "start": 1790006400.0,
+     "task_id": null,
+     "title": "Review 2 items \u00b7 Ivy Rowe",
+     "warnings": [
+      "Suggested time \u00b7 duration is an estimate"
+     ]
+    },
+    {
+     "all_day": false,
+     "calendar_writable": null,
+     "cancel_blocked": "Harbor hasn't synced this event's invitees yet; cancel it in Calendar.",
+     "end": 1790013600.0,
+     "id": "e402e7412d6b40d5943ed35cb8584b3d",
+     "invitee_count": null,
+     "kind": "calendar",
+     "move_blocked": "Harbor hasn't synced this event's invitees yet; move it in Calendar.",
+     "organizer_is_user": null,
+     "source_id": "e1",
+     "start": 1790010000.0,
+     "task_id": null,
+     "title": "Made-up study group",
+     "warnings": []
+    }
+   ],
+   "day": "2026-09-21",
+   "deadlines": [
+    {
+     "due_ts": 1790020800.0,
+     "id": "fcfee9755b4444efba1448b8073e68e1",
+     "source": "reminders",
+     "title": "Return the made-up library books"
+    }
+   ],
+   "generated_at": 1790002800.0,
+   "preferences": {
+    "end_minute": 1020,
+    "not_before": null,
+    "start_minute": 540
+   },
+   "provisional": false,
+   "sources": {
+    "calendar": {
+     "last_sync": 1790002799.0,
+     "ready": true,
+     "reason": "Up to date"
+    },
+    "reminders": {
+     "last_sync": 1790002799.001,
+     "ready": true,
+     "reason": "Up to date"
+    }
+   },
+   "tasks": [],
+   "timezone": "America/Los_Angeles",
+   "unscheduled": [],
+   "warnings": []
+  },
+  "removed_suggestion_blocks": 0,
+  "removed_suggestions": [],
+  "source_coverage": [
+   {
+    "detail": "Up to date; cached occurrences, native completeness unverified.",
+    "inspected": 1,
+    "omitted": 0,
+    "ready": true,
+    "source": "calendar"
+   },
+   {
+    "detail": "Current cached incomplete reminders; due, overdue and undated items included. Native deletion/completeness unverified; 1 dated cached, undated listing complete.",
+    "inspected": 1,
+    "omitted": 0,
+    "ready": true,
+    "source": "reminders"
+   },
+   {
+    "detail": "Eligible bounded recent-mail snapshot; mailbox history and sent/reply coverage are unverified.",
+    "inspected": 1,
+    "omitted": 0,
+    "ready": true,
+    "source": "email"
+   },
+   {
+    "detail": "Messages unavailable or still syncing.",
+    "inspected": 0,
+    "omitted": 0,
+    "ready": false,
+    "source": "messages",
+    "state": "syncing"
+   },
+   {
+    "detail": "Recent bounded plaintext notes; 0 malformed and 0 uninspected records; only explicit unchecked tasks surfaced; native links and exhaustive checkbox coverage unavailable.",
+    "inspected": 1,
+    "omitted": 0,
+    "ready": true,
+    "source": "notes"
+   }
+  ],
+  "suggested_count": 1,
+  "tentative_count": 0,
+  "timezone": "America/Los_Angeles"
+ }
+}
