@@ -160,7 +160,7 @@ struct NotchSettingsModels: View {
         NotchSettingsChrome.groupTitle("Connections & tuning")
         NotchSettingsChrome.card {
             connectionRow("Local app",
-                          help: "Connect Ollama, LM Studio, llama.cpp or another OpenAI-compatible app running on this Mac.",
+                          help: "Override specific roles with Ollama, LM Studio, llama.cpp or another OpenAI-compatible app instead of the engine above.",
                           status: settings.localProviderDisplayStatus,
                           unknown: settings.localProviderStateUnknown) { page = .local }
             NotchSettingsChrome.hairline
@@ -255,6 +255,9 @@ struct NotchSettingsModels: View {
             }
             if settings.localProviderActive {
                 return "Default is local using your connected local app on this Mac."
+            }
+            if EngineSettingsView.activeEngineIsExternal == true {
+                return "Everything runs privately on this Mac using your own installed oMLX app."
             }
             return "Everything runs privately on this Mac using Harbor's built-in engine."
         case .hybrid:

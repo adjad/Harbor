@@ -623,4 +623,25 @@ final class HarborAppTests: XCTestCase {
         XCTAssertEqual(executor.approveCalls.count, 1)
         XCTAssertEqual(executor.approveCalls.first?.3, "once")
     }
+
+    func testEngineSettingsActiveSummaryAndPendingSwitchWording() {
+        let bundled = EngineSettingsView.activeSummary(isBundled: true, running: true, version: "0.8.7")
+        XCTAssertEqual(bundled.badge, "Built-in engine · active")
+        XCTAssertTrue(bundled.detail.contains("8791"))
+        XCTAssertTrue(bundled.detail.contains("oMLX 0.8.7"))
+
+        let external = EngineSettingsView.activeSummary(isBundled: false, running: true, version: "0.8.7")
+        XCTAssertEqual(external.badge, "Your own oMLX · active")
+        XCTAssertTrue(external.detail.contains("8000"))
+        XCTAssertTrue(external.detail.contains("built-in engine is off"))
+
+        let stopped = EngineSettingsView.activeSummary(isBundled: false, running: false)
+        XCTAssertEqual(stopped.badge, "Your own oMLX · not running")
+
+        XCTAssertNil(EngineSettingsView.pendingSwitchLine(activeBundled: true, configuredBundled: true))
+        let pending = EngineSettingsView.pendingSwitchLine(activeBundled: true, configuredBundled: false)
+        XCTAssertNotNil(pending)
+        XCTAssertTrue(pending?.contains("Built-in engine") == true)
+        XCTAssertTrue(pending?.contains("My installed oMLX") == true)
+    }
 }
