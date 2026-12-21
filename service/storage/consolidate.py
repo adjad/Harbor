@@ -972,7 +972,10 @@ def has_table(path: str | os.PathLike[str], table: str) -> bool:
     try:
         if not path.exists() or path.stat().st_size == 0:
             return False
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        # A plain path (not a ?mode=ro URI: the offline pilot, scripts/run_workflow20_model_pilot.py,
+        # refuses every URI connection a turn makes), made read-only on the connection.
+        conn = sqlite3.connect(str(path), timeout=5)
+        conn.execute("PRAGMA query_only=ON")
     except (OSError, sqlite3.Error):
         return True                    # unreadable: not "made by this build"
     try:
