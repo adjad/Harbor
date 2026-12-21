@@ -1,64 +1,93 @@
 import AppKit
 import SwiftUI
 
-/// Settings › General › About Harbor: the version and build this copy is, and the
-/// ways to get help, report a problem, and read the privacy policy, the terms and
-/// the third-party notices. Every row opens a page in the browser or a file on this
-/// Mac; nothing is sent from Harbor when one is pressed.
+/// Settings › General › About Harbor footer: compact version, auto-update toggle,
+/// manual Check now, and inline support/legal links. Replaces the old 7-row card.
+/// Every link opens a page in the browser or a file on this Mac; nothing is sent automatically.
 struct NotchSettingsAbout: View {
+    @ObservedObject private var updates = UpdateController.shared
+
     var body: some View {
-        NotchSettingsChrome.card {
-            versionRow
-            NotchSettingsChrome.hairline
-            linkRow("Get help", detail: "Questions, known problems and how to reach the people who make Harbor.",
-                    pill: "Open", hint: "Opens Harbor's support page in your browser") {
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    versionAndUpdates
+                    Spacer(minLength: 8)
+                    links
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    versionAndUpdates
+                    links
+                }
+            }
+            if let note = updates.lastStatusNote {
+                Text(note)
+                    .font(.harbor(.caption))
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
+    }
+
+    private var versionAndUpdates: some View {
+        HStack(spacing: 6) {
+            Text("Harbor \(Self.versionLine())")
+                .font(.harbor(.footnote, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .help("The version and build of this copy of Harbor.")
+            Text("·").font(.harbor(.footnote)).foregroundStyle(Theme.textMuted).accessibilityHidden(true)
+            Button { updates.automaticallyChecksForUpdates.toggle() } label: {
+                Text("Auto-update: \(updates.automaticallyChecksForUpdates ? "On" : "Off")")
+                    .font(.harbor(.footnote))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .buttonStyle(.plain)
+            .help("Checks for signed Harbor updates automatically without sending system profiling telemetry.")
+            Text("·").font(.harbor(.footnote)).foregroundStyle(Theme.textMuted).accessibilityHidden(true)
+            Button { updates.checkForUpdates() } label: {
+                Text("Check now")
+                    .font(.harbor(.footnote, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Check for Updates")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var links: some View {
+        HStack(spacing: 8) {
+            footerLink("Help", hint: "Opens Harbor's support page in your browser") {
                 Self.open(HarborLinks.support)
             }
-            NotchSettingsChrome.hairline
-            linkRow("Report a problem",
-                    detail: "Opens a new issue on GitHub in your browser. Nothing is sent from Harbor: "
-                        + "you choose what to write and attach.",
-                    pill: "Open", hint: "Opens a new GitHub issue in your browser") {
+            footerLink("File GitHub issue", hint: "Opens a new GitHub issue in your browser") {
                 Self.open(HarborLinks.reportIssue)
             }
-            NotchSettingsChrome.hairline
-            linkRow("Privacy policy", detail: "What Harbor keeps, what can leave this Mac, and how to delete it.",
-                    pill: "Open", hint: "Opens Harbor's privacy policy in your browser") {
+            footerLink("Privacy", hint: "Opens Harbor's privacy policy in your browser") {
                 Self.open(HarborLinks.privacyPolicy)
             }
-            NotchSettingsChrome.hairline
-            linkRow("Terms", detail: "The terms for using Harbor.",
-                    pill: "Open", hint: "Opens Harbor's terms of use in your browser") {
+            footerLink("Terms", hint: "Opens Harbor's terms of use in your browser") {
                 Self.open(HarborLinks.terms)
             }
-            NotchSettingsChrome.hairline
-            linkRow("Acknowledgements", detail: "The open-source software in Harbor and its licences.",
-                    pill: "Open", hint: "Opens the third-party notices") {
+            footerLink("Licenses", hint: "Opens the third-party notices") {
                 Self.openAcknowledgements()
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    // MARK: Rows
-
-    private var versionRow: some View {
-        NotchSettingsRow("Version", help: "The version and build of this copy of Harbor.") {
-            Text(Self.versionLine())
-        } control: {
-            EmptyView()
+    private func footerLink(_ title: String, hint: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.harbor(.footnote))
+                .foregroundStyle(Theme.textMuted)
         }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func linkRow(_ title: String, detail: String, pill: String, hint: String,
-                         action: @escaping () -> Void) -> some View {
-        NotchSettingsRow(title, help: detail, detailLines: nil) {
-            Text(detail)
-        } control: {
-            NotchSettingsChrome.pill(pill, action: action)
-                .accessibilityLabel(title)
-                .accessibilityHint(hint)
-        }
+        .buttonStyle(.plain)
+        .help(hint)
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
     }
 
     // MARK: Version and notices

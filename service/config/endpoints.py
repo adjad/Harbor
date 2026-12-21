@@ -290,3 +290,19 @@ def cloud_super_model_target(role: str) -> Target:
     if not model or not 512 <= window <= 262144:
         raise EndpointConfigurationError("Cloud Super Model metadata is invalid")
     return Target(role, endpoint("cloud"), model, context_window=window)
+
+
+def cloud_retry_target(role: str) -> Target:
+    """Resolve the configured cloud target for an explicit, user-consented cloud retry."""
+    from service.inference.remote_policy import require_local_models_disabled
+    require_local_models_disabled("Alternate inference target")
+    from service.config import cloud_provider_settings
+
+    settings = cloud_provider_settings()
+    if not settings.get("enabled"):
+        raise EndpointConfigurationError("No cloud provider is configured")
+    model = str(settings.get("model_id") or "").strip()
+    window = int(settings.get("context_window") or 0)
+    if not model or not 512 <= window <= 262144:
+        raise EndpointConfigurationError("Cloud model metadata is invalid")
+    return Target(role, endpoint("cloud"), model, context_window=window)

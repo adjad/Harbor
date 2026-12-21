@@ -261,7 +261,19 @@ def test_the_profile_names_each_folder_as_written_and_as_it_resolves(world, monk
     assert net == ([f'(deny network-outbound (remote ip "localhost:{port}"))' for port in expected]
                    + [f'(deny network-outbound (remote ip "*:{port}"))' for port in shell_sandbox.engine_ports()])
     assert lines[-len(net):] == net
-    assert all(line.startswith(("(deny file-write* ", "(deny file-mount ")) for line in lines[2:-len(net)])
+    assert all(line.startswith(("(deny file-write* ", "(deny file-mount ", "(deny file-read* "))
+               for line in lines[2:-len(net)])
+    # Kernel-level read denies cover secrets and Harbor internal DBs/caches.
+    for secret_path in (
+        world / ".ssh", world / ".aws", world / ".gnupg", world / ".netrc",
+        world / ".config" / "gh", world / ".kube", world / "Library" / "Keychains",
+        _HARBOR / "sessions.db", _HARBOR / "facts.db", _HARBOR / "assistant.db",
+        _HARBOR / "gmail.json", _HARBOR / "mcp.json", _HARBOR / "grants.json",
+        _HARBOR / "phone_gateway", _HARBOR / "mail_memory", _HARBOR / "cache",
+        _HARBOR / "attention", _HARBOR / "daily-workspace", _HARBOR / "use-log",
+        _HARBOR / "audit.jsonl",
+    ):
+        assert f'(deny file-read* (subpath "{secret_path}"))' in lines, secret_path
 
 
 def test_the_service_port_follows_an_isolated_backend(monkeypatch):
@@ -411,3 +423,54 @@ def test_a_missing_or_stuck_sandbox_exec_is_a_no_not_a_crash(monkeypatch):
 ])
 def test_the_note_is_added_only_when_the_guard_may_be_the_reason(contained, code, stderr, noted):
     assert bool(shell_sandbox.explain(contained, code, stderr)) is noted
+
+
+@real
+def test_kernel_read_denies_block_harbor_dbs_caches_and_ssh_keys(world):
+    (_HARBOR / "sessions.db").write_text("TOP_SECRET_SESSION")
+    (_HARBOR / "facts.db").write_text("TOP_SECRET_FACT")
+    (_HARBOR / "audit.jsonl").write_text('{"secret":"audit"}\n')
+    (_HARBOR / "cache").mkdir(exist_ok=True)
+    (_HARBOR / "cache" / "contacts.txt").write_text('{"+15550100":"Secret Contact"}')
+    (world / ".ssh").mkdir(exist_ok=True)
+    (world / ".ssh" / "id_rsa").write_text("PRIVATE_KEY_MATERIAL")
+    for target, sentinel in (
+        (_HARBOR / "sessions.db", "TOP_SECRET_SESSION"),
+        (_HARBOR / "facts.db", "TOP_SECRET_FACT"),
+        (_HARBOR / "audit.jsonl", "audit"),
+        (_HARBOR / "cache" / "contacts.txt", "Secret Contact"),
+        (world / ".ssh" / "id_rsa", "PRIVATE_KEY_MATERIAL"),
+    ):
+        argv, contained = shell_sandbox.contain(["/bin/cat", str(target)])
+        assert contained is True
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        assert done.returncode != 0, (target, done.stdout, done.stderr)
+        assert "Operation not permitted" in done.stderr, (target, done.stderr)
+        assert sentinel not in done.stdout, (target, done.stdout)
+
+
+def test_strict_mode_fails_closed_and_unavailable_sandbox_forces_confirm(world, monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(shell_sandbox, "_usable", False)
+    monkeypatch.setattr(shell_sandbox, "_warned", False)
+    monkeypatch.setattr(shell_sandbox, "_ask", lambda: False)
+    caplog.set_level(logging.WARNING, logger=shell_sandbox.__name__)
+    assert shell_sandbox.usable() is False
+    assert "sandbox-exec is unavailable" in caplog.text
+    # Even under full_access and a standing grant, policy forces CONFIRM on macOS when sandbox is unavailable.
+    monkeypatch.setattr(grants, "check", lambda *a, **k: "allow")
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
+    decision = policy.decide("shell", {"cmd": "echo hi"}, tool="run_shell")
+    assert decision.tier is policy.Tier.CONFIRM
+    # On Linux (including Linux CI running Mac-reference tests), missing macOS sandbox-exec must not gate run_shell.
+    monkeypatch.setattr(policy.sys, "platform", "linux")
+    linux_ref_decision = policy.decide("shell", {"cmd": "echo hi"}, tool="run_shell")
+    assert linux_ref_decision.tier is policy.Tier.ALLOW
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
+    # Opt-in strict mode raises GuardUnavailable instead of running unguarded.
+    monkeypatch.setenv("HARBOR_SHELL_SANDBOX_STRICT", "1")
+    with pytest.raises(shell_sandbox.GuardUnavailable):
+        shell_sandbox.contain(["/bin/sh", "-c", "true"])
+    monkeypatch.delenv("HARBOR_SHELL_SANDBOX_STRICT", raising=False)
+    with pytest.raises(shell_sandbox.GuardUnavailable):
+        shell_sandbox.contain(["/bin/sh", "-c", "true"], strict=True)

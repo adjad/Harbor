@@ -32,6 +32,7 @@ struct NotchSettingsGeneral: View {
 
     /// Passed on to the Voice card.
     private let preset: NotchSettingsPreset
+    @State private var page: NotchGeneralPage
 
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
@@ -39,35 +40,60 @@ struct NotchSettingsGeneral: View {
         self.refreshes = refreshes
         self.preset = preset
         _tabsBlockedNote = State(initialValue: preset.tabsBlockedNote)
+        _page = State(initialValue: preset.generalPage)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.card {
-                launchAtLoginRow
-                NotchSettingsChrome.hairline
-                textSizeRow
-                NotchSettingsChrome.hairline
-                askShortcutRow
-            }
-            NotchSettingsChrome.groupTitle("Voice")
-            NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
-            NotchSettingsChrome.groupTitle("Tabs")
-            NotchSettingsChrome.card {
-                tabsRow
-                if wildcards.contains(.ideate) {
+            switch page {
+            case .overview:
+                NotchSettingsChrome.card {
+                    launchAtLoginRow
                     NotchSettingsChrome.hairline
-                    ideateKindRow
+                    textSizeRow
+                    NotchSettingsChrome.hairline
+                    askShortcutRow
                 }
+                NotchSettingsChrome.groupTitle("Voice")
+                NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
+                NotchSettingsChrome.groupTitle("Tabs & replies")
+                NotchSettingsChrome.card {
+                    tabsRow
+                    if wildcards.contains(.ideate) {
+                        NotchSettingsChrome.hairline
+                        ideateKindRow
+                    }
+                    NotchSettingsChrome.hairline
+                    repliesLinkRow
+                }
+                NotchSettingsAbout()
+            case .replies:
+                NotchSettingsChrome.backButton("General") { page = .overview }
+                NotchSettingsReplies(model: model, settings: settings, refreshes: refreshes)
             }
-            NotchSettingsChrome.groupTitle("About Harbor")
-            NotchSettingsAbout()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onReceive(NotificationCenter.default.publisher(for: .harborWildcardTabsChanged)) { _ in
             wildcards = WildcardTabs.chosen()
             tabsBlockedNote = nil
             ideateKind = QuaysidePersonaStore.ideateKind()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsNavigate)) { note in
+            guard let route = note.object as? QuickSettingsRoute, route.section == .general else { return }
+            page = route.generalPage
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
+            page = .overview
+        }
+    }
+
+    private var repliesLinkRow: some View {
+        NotchSettingsRow("Reply & drafting options",
+                         help: "Human-sounding replies, marking mail Harbor drafts, and Reply details (Debug Mode).") {
+            Text("Tone, AI mail line & debug details")
+        } control: {
+            NotchSettingsChrome.pill("Manage") { page = .replies }
+                .accessibilityLabel("Manage Reply & drafting options")
         }
     }
 

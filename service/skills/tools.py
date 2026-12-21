@@ -186,6 +186,7 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
     # (register_skill_tools sets the skill's error); here it can only be empty.
     read_scopes, _ = scopes.parse_scopes(spec.get("read_scopes"))
     write_scopes, _ = scopes.parse_scopes(spec.get("write_scopes"))
+    network = spec.get("network") is True
 
     async def run(**args) -> str:
         # Re-check trust at run time: a script changed after load must not run.
@@ -246,7 +247,8 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
         elif not sandbox.available() and (why := sandbox.refusal()):
             return f"(this skill's tool was not run: {why})"
         elif sandbox.available():
-            profile = sandbox.build_profile(skill_dir, read_scopes, write_scopes, apple_events)
+            profile = sandbox.build_profile(skill_dir, read_scopes, write_scopes, apple_events,
+                                            network=network)
             fd, profile_path = tempfile.mkstemp(suffix=".sb", prefix="harbor-skill-")
             with os.fdopen(fd, "w") as f:
                 f.write(profile)

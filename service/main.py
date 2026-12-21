@@ -91,6 +91,7 @@ from service.safety.redaction import (HANDOFF_NOTICE as KEY_HANDOFF_NOTICE, is_k
                                       scrub as redact_credentials)
 from service.inference.readiness import TurnInferenceClient
 from service.config.endpoints import (
+    cloud_retry_target,
     cloud_super_model_target,
     EndpointConfigurationError,
     local_role_target,
@@ -101,6 +102,7 @@ from service.config.endpoints import (
 from service.inference.super_model import (
     cloud_default_standalone,
     cloud_super_model_eligible,
+    is_private_reason,
     laya_router_status,
     prepare_cloud_standalone,
     start_laya_warmup,
@@ -135,8 +137,10 @@ from service import skills
 from service.browser.link import turn as browser_turn
 from service.mcp import manager as mcp_manager
 from service.search import engine as search_engine, embedder as search_embedder
-from service.research import ResearchManager
 from service.research import cache as research_cache
+# Lazy-loaded on first research use so cold boot doesn't pull research.orchestrator
+# or open research.db until needed. Kept as a module attribute so tests can patch it.
+ResearchManager = None
 
 _LOCAL_PROVIDER_PROBE_TIMEOUT_SECONDS = 35
 _local_provider_operation_lock = threading.Lock()
@@ -335,13 +339,31 @@ class _ResearchUnavailable:
 
 def _open_research():
     try:
-        return ResearchManager()
+        cls = ResearchManager
+        if cls is None:
+            from service.research.orchestrator import ResearchManager as cls
+        return cls()
     except Exception as exc:  # noqa: BLE001 — research must never keep the service down
         print(f"[research] storage unavailable ({type(exc).__name__}: {exc})", flush=True)
         return _ResearchUnavailable()
 
 
-research_manager = _open_research()
+class _LazyResearchManager:
+    """Defers importing ResearchManager and opening research.db until first use."""
+
+    def __init__(self) -> None:
+        self._target = None
+
+    def _resolve(self):
+        if self._target is None:
+            self._target = _open_research()
+        return self._target
+
+    def __getattr__(self, name: str):
+        return getattr(self._resolve(), name)
+
+
+research_manager = _LazyResearchManager()
 
 ROLE_SYSTEM = {
     "coding": "You are an expert software engineer. Write correct, idiomatic, "
@@ -611,7 +633,11 @@ async def lifespan(app: FastAPI):
     # a fresh install has nothing to purge, and a failure here must not block
     # startup.
     try:
-        research_manager.store.purge_stale_bodies()
+        from service.paths import MOE_DIR
+        if (not isinstance(research_manager, _LazyResearchManager)
+                or research_manager._target is not None
+                or (MOE_DIR / "research.db").exists()):
+            research_manager.store.purge_stale_bodies()
         research_cache.purge_older_than()
     except Exception:  # noqa: BLE001
         pass
@@ -985,6 +1011,7 @@ if _study_blocks.ENABLED:
 from service.study.find_api import router as study_find_router; app.include_router(study_find_router)  # noqa: E702,E402
 app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
+app.include_router(__import__("service.phone_gateway.pairing_api", fromlist=["router"]).router)
 
 
 # Ideate (service/ideate): a creative chat on Harbor's General model, the one Ask's /chat uses.
@@ -1076,6 +1103,7 @@ async def _omlx_cli_wait(*args: str, seconds: float) -> bool:
 
 
 async def _await_omlx(seconds: float) -> bool:
+    delay = 0.25
     try:
         async with asyncio.timeout(seconds):
             while True:
@@ -1090,7 +1118,8 @@ async def _await_omlx(seconds: float) -> bool:
                         raise
                     await asyncio.sleep(0.1)
                 except Exception:
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(delay)
+                    delay = min(0.5, delay * 2.0)
     except TimeoutError:
         return False
 
@@ -1397,6 +1426,28 @@ def _direct_generation_budget(target: Target) -> tuple[int, bool]:
     return 8000, not target.endpoint.managed
 
 
+def _should_probe_local_models(active_client: Any) -> bool:
+    """Avoid probing an unrelated user server on 127.0.0.1:8000 when Harbor
+    is in an unconfigured external-omlx fallback state (no external local
+    provider selected and /Applications/oMLX.app not installed).
+
+    Explicitly configured external local providers, remote-only profiles,
+    bundled mode (port 8791), Linux, and test doubles keep probing normally.
+    """
+    if remote_only_profile() is not None:
+        return True
+    if not isinstance(active_client, OMLXClient):
+        return True
+    if not getattr(active_client, "managed", True):
+        return True
+    from service.engine import mode as engine_mode
+    if not engine_mode.is_unconfigured_external_fallback():
+        return True
+    # Only block probes aimed at the default external oMLX port 8000.
+    base = str(getattr(active_client, "base_url", "") or "").rstrip("/")
+    return not (base.endswith(":8000") or base.endswith(":8000/v1"))
+
+
 @app.get("/models")
 async def models() -> dict[str, Any]:
     import httpx
@@ -1405,10 +1456,13 @@ async def models() -> dict[str, Any]:
     # it into a 500 (the app then showed fallback models as if they were the saved ones).
     # The installed list is empty then, `available` says why, and nothing is saved.
     available = True
-    try:
-        installed = await client.models()
-    except (ModelLoadError, httpx.TransportError):
+    if not _should_probe_local_models(client):
         installed, available = [], False
+    else:
+        try:
+            installed = await client.models()
+        except (ModelLoadError, httpx.TransportError):
+            installed, available = [], False
     # A cloud provider's list (hundreds of ids) is not this Mac's roster: never saved.
     if installed and remote_only_profile() is None:  # nor a transient empty read
         try:
@@ -1702,6 +1756,43 @@ async def disconnect_cloud_inference() -> dict[str, Any]:
         _supersede_local_provider_probe_unlocked()
         disable_cloud_provider()
     return await get_cloud_inference()
+
+
+@app.post("/inference/cloud/preview_mask")
+async def preview_cloud_mask(body: dict[str, Any]) -> dict[str, Any]:
+    """Locally preview PII masking and privacy status before a user-consented cloud retry.
+
+    Runs entirely on this Mac with zero outbound network traffic.
+    """
+    from service.router.router import RouteDecision
+    from service.safety import cloud_mask
+
+    prompt = str(body.get("prompt") or "")
+    prior_reason = str(body.get("laya_reason") or "").strip()
+    prior_flagged = bool(body.get("laya_flagged_private", False))
+    settings = cloud_provider_settings()
+    masked_prompt, masked_count = cloud_mask.preview_mask(prompt)
+    reason = prior_reason
+    flagged_private = prior_flagged or is_private_reason(prior_reason)
+    if not reason and prompt.strip() and remote_only_profile() is None:
+        preview_decision = RouteDecision(
+            role="general", model="", needs_tools=False,
+            source="preview", reason="preview", route_source="preview",
+        )
+        eligible, evaluated_reason = await cloud_super_model_eligible(prompt, preview_decision)
+        reason = evaluated_reason
+        if not eligible and is_private_reason(evaluated_reason):
+            flagged_private = True
+    return {
+        "cloud_configured": bool(settings.get("enabled")),
+        "provider_label": settings.get("provider_label", "OpenAI-compatible"),
+        "model_id": settings.get("model_id", ""),
+        "masked_prompt": masked_prompt,
+        "masked_entities_count": masked_count,
+        "flagged_private": flagged_private,
+        "laya_reason": reason,
+        "router_status": laya_router_status(),
+    }
 
 
 # "Gemini handles everything" (Settings > Advanced): all of Harbor on the saved Gemini
@@ -2168,22 +2259,26 @@ def _without_failed_downloads(installed: list[str]) -> list[str]:
 async def setup_status() -> dict[str, Any]:
     installed: list[str] = []
     running, source = False, "saved"
-    try:
-        async with asyncio.timeout(3):
-            installed = await client.models()
-        running, source = True, "live"
-    except Exception:  # noqa: BLE001 — not running/unreachable is an answer, not an error
+    if _should_probe_local_models(client):
+        try:
+            async with asyncio.timeout(3):
+                installed = await client.models()
+            running, source = True, "live"
+        except Exception:  # noqa: BLE001 — not running/unreachable is an answer, not an error
+            saved = models_config().get("installed_models") or []
+            installed = [m for m in saved if isinstance(m, str)]
+            # The built-in engine can't be asked yet, but a model folder already in Harbor's
+            # engine folder is installed all the same: never offer to download it again.
+            try:
+                on_disk = await asyncio.wait_for(asyncio.to_thread(_models_on_disk), _DISK_SCAN_SECONDS)
+            except TimeoutError:
+                on_disk = []
+            on_disk = [m for m in on_disk if m not in installed]
+            if on_disk:
+                installed, source = installed + on_disk, "disk"
+    else:
         saved = models_config().get("installed_models") or []
         installed = [m for m in saved if isinstance(m, str)]
-        # The built-in engine can't be asked yet, but a model folder already in Harbor's
-        # engine folder is installed all the same: never offer to download it again.
-        try:
-            on_disk = await asyncio.wait_for(asyncio.to_thread(_models_on_disk), _DISK_SCAN_SECONDS)
-        except TimeoutError:
-            on_disk = []
-        on_disk = [m for m in on_disk if m not in installed]
-        if on_disk:
-            installed, source = installed + on_disk, "disk"
     installed = await asyncio.to_thread(_without_failed_downloads, installed)
     from service.config import tool_capable_models
     status = setup_guide.build_status(
@@ -2511,6 +2606,13 @@ async def models_memory() -> dict[str, Any]:
             size += extra
         resident.append({"id": row["id"], "bytes": size if measured else None})
     return {"available": True, "models": resident}
+
+
+@app.get("/diagnostics/memory")
+async def diagnostics_memory() -> dict[str, Any]:
+    """Read-only non-model backend memory summary (footprint, RSS, caches, last trim)."""
+    from service import memory_trim
+    return memory_trim.process_memory_snapshot()
 
 
 @app.post("/unload_agent")
@@ -3298,6 +3400,14 @@ async def agent(body: dict[str, Any], request: Request = None):
         stored_prompt = f"{prompt}\n{marker}" if prompt.strip() else marker
     on_this_mac = _asked_on_this_mac(body, request)
     test_mode = bool(body.get("test_mode"))
+    force_cloud = bool(body.get("force_cloud"))
+    cloud_consent_confirmed = bool(body.get("cloud_consent_confirmed"))
+    user_consented_cloud_retry = force_cloud and cloud_consent_confirmed
+    if user_consented_cloud_retry and remote_only_profile() is None:
+        try:
+            cloud_retry_target("general")
+        except EndpointConfigurationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     # Whether the client's Debug Mode is on — gates raw_model_io events (the
     # full request + response for every model call this turn). Defaults True
     # so an older client that never sends this field keeps the old
@@ -3385,6 +3495,14 @@ async def agent(body: dict[str, Any], request: Request = None):
     # words and never pass through it.
     answer_emoji = EmojiStream()
 
+    provenance_state: dict[str, Any] = {
+        "route": "local",
+        "laya_reason": "",
+        "laya_flagged_private": False,
+        "masked_entities_count": 0,
+        "provider_label": "Local",
+    }
+
     async def emit(ev: dict):
         # No blank lines above or below the answer, however it is produced
         # (streamed deltas, a final text event, or any path in between).
@@ -3411,6 +3529,20 @@ async def agent(body: dict[str, Any], request: Request = None):
             tail = answer_emoji.feed(answer_headings.flush()) + answer_emoji.flush()
             if tail:
                 await emit({"type": "delta", "text": tail, "_settled": True})
+            if provenance_state["route"] == "cloud":
+                from service.safety import cloud_mask
+                final_masked = max(provenance_state["masked_entities_count"],
+                                   cloud_mask.turn_masked_count())
+                if final_masked > provenance_state["masked_entities_count"]:
+                    provenance_state["masked_entities_count"] = final_masked
+                    await emit({
+                        "type": "provenance",
+                        "route": "cloud",
+                        "laya_reason": provenance_state["laya_reason"],
+                        "laya_flagged_private": provenance_state["laya_flagged_private"],
+                        "masked_entities_count": final_masked,
+                        "provider_label": provenance_state["provider_label"],
+                    })
         if trace is not None:
             diagnostic_event = ({**ev, "name": tool_names_by_id.get(str(ev.get("id", "")), "")}
                                 if ev.get("type") == "tool_result" else ev)
@@ -3688,7 +3820,12 @@ async def agent(body: dict[str, Any], request: Request = None):
             # `client` is bound at startup (lifespan); without one (an
             # in-process caller that never started the engine) no turn can be
             # model-led, so the rules path keeps answering.
-            model_only = _model_only_turn(lambda: globals().get("client"))
+            if user_consented_cloud_retry:
+                from service.model_only import disable_for_turn
+                disable_for_turn()
+                model_only = False
+            else:
+                model_only = _model_only_turn(lambda: globals().get("client"))
             from service.tasks.engine import prepare_batch_correction_guard
             batch_guard = (prepare_batch_correction_guard(store, sid, prompt)
                            if sess and not literal_envelope and not model_only else None)
@@ -4210,7 +4347,26 @@ async def agent(body: dict[str, Any], request: Request = None):
                 if decision.force_first_tool == "send_chat":
                     decision.force_first_tool = None
             super_model_cloud = False
-            if remote_only_profile() is None and not model_led_turn and cloud_super_model_enabled():
+            super_reason = ""
+            laya_flagged_private = False
+            if user_consented_cloud_retry and remote_only_profile() is None:
+                # Explicit, user-consented escalation from a local reply: run as
+                # tool-free, PII-masked cloud generation with only the current prompt.
+                decision.needs_tools = False
+                decision.tool_subset = []
+                decision.direct_calls = []
+                decision.required_tool_groups = ()
+                decision.tool_argument_bindings = {}
+                decision.force_first_tool = None
+                decision.expect_tool_first = False
+                decision.multi_round = False
+                super_model_cloud = True
+                super_reason = "user consented to cloud retry"
+                target = cloud_retry_target(decision.role)
+                decision.model = target.model
+                decision.route_source = "cloud_retry"
+                decision.reason = f"{decision.reason}; Cloud Retry: {super_reason}"
+            elif remote_only_profile() is None and not model_led_turn and cloud_super_model_enabled():
                 if active_skill:
                     super_reason = "an active local skill must remain on this Mac"
                 else:
@@ -4234,6 +4390,8 @@ async def agent(body: dict[str, Any], request: Request = None):
                         super_reason = "public tool selection requires the local model"
                 if super_model_cloud:
                     prepare_cloud_standalone(decision)
+                else:
+                    laya_flagged_private = is_private_reason(super_reason)
                 target = (cloud_super_model_target(decision.role) if super_model_cloud
                           else local_role_target(decision.role))
                 decision.model = target.model
@@ -4244,6 +4402,16 @@ async def agent(body: dict[str, Any], request: Request = None):
                 target = model_led_target if model_led_turn else role_target(decision.role)
                 if decision.role in models_config().get("inference", {}).get("bindings", {}):
                     decision.model = target.model
+                if (target.endpoint.name == "cloud" and not target.endpoint.managed
+                        and not super_model_cloud and not model_led_turn
+                        and picture_reading is None
+                        and remote_only_profile() is None
+                        and decision.needs_tools and "tools" not in target.capabilities):
+                    # An unqualified cloud endpoint cannot safely invoke tools; keep
+                    # tool-using turns on the qualified local model rather than failing.
+                    target = local_role_target(decision.role)
+                    decision.model = target.model
+                    decision.reason = f"{decision.reason}; tool execution kept local"
             if not test_mode and not skill_turn:
                 # A route that forces a skill-content tool (for example "list my installed
                 # skills" forcing harbor_skills) is a skill turn too, even though the prompt
@@ -4298,7 +4466,36 @@ async def agent(body: dict[str, Any], request: Request = None):
                     fallback_start=ensure_omlx if remote_only_profile() is None and fallback_role == "fast" and not decision.needs_tools else None)
 
 
-            await emit({"type": "routed", **decision.as_dict()})
+            from service.inference.providers import provider_label as _provider_label
+            from service.safety import cloud_mask as _cloud_mask
+            is_cloud_route = _cloud_mask.is_cloud(
+                managed=target.endpoint.managed,
+                endpoint_name=target.endpoint.name,
+                base_url=target.endpoint.base_url,
+            )
+            route_kind = "cloud" if is_cloud_route else "local"
+            prov_label = (
+                _provider_label(target.endpoint.provider, target.endpoint.base_url)
+                if is_cloud_route
+                else ("Local app" if target.endpoint.name == "local_provider" else "Local")
+            )
+            initial_masked = _cloud_mask.preview_mask(prompt)[1] if is_cloud_route else 0
+            provenance_state.update({
+                "route": route_kind,
+                "laya_reason": super_reason,
+                "laya_flagged_private": laya_flagged_private,
+                "masked_entities_count": initial_masked,
+                "provider_label": prov_label,
+            })
+            await emit({
+                "type": "routed",
+                **decision.as_dict(),
+                "route": route_kind,
+                "laya_reason": super_reason,
+                "laya_flagged_private": laya_flagged_private,
+                "masked_entities_count": initial_masked,
+                "provider_label": prov_label,
+            })
             if decision.role in _STICKY_ROLES and not test_mode:
                 store.set_pinned(sid, decision.role, decision.model)
 
@@ -5569,13 +5766,15 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
         from service.tools.email_tools import native_email_accounts
         if native_id not in {row["id"] for row in native_email_accounts()}:
             return {"ok": False, "error": "That Mail account is no longer available; refresh Settings and select it again"}
+    scope_tier = str(body.get("scope_tier") or "").strip().lower()
     try:
         receipt = await gmail_source.begin_authorization(
             client_id, secret, mail_account_id=native_id, include_receipt=True,
-            client_source=source, login_hint=reconnect)
+            client_source=source, login_hint=reconnect, scope_tier=scope_tier)
     except gmail_source.GmailError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **receipt, "client_source": source,
+            "scope_tier": scope_tier or "full",
             "consent_notice": gmail_source.UNVERIFIED_NOTICE if source == "builtin" else ""}
 
 
@@ -5928,7 +6127,10 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
 
 
 # The server, not the app, ends each /assistant/events stream (see Hub.events).
-ASSISTANT_EVENTS_ROTATE_S = 25.0
+# Hub.events yields 15s heartbeats while open; rotating every 120s keeps idle
+# loopback reconnect traffic below 0.01 req/s while still ending immediately on
+# quit via _until_quit.
+ASSISTANT_EVENTS_ROTATE_S = 120.0
 
 
 @app.get("/assistant/events")

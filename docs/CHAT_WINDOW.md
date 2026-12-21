@@ -14,13 +14,17 @@ asked for. Both talk to the same service and the same saved chats.
   shows Harbor is working, a count shows what is due today or overdue, and an
   orange "!" means setup was set aside. Clicking a Harbor notification (other than
   a nudge's buttons) opens Day.
-- **Tabs** (⌘1 to ⌘5): **Ask**, the conversation; **Brief**, one sentence about
-  the day, a short version of today's Daily Summary, and four rows (CAL, MAIL,
-  TEXTS, SOON) that open their details in place, read only; **Day**, the rest of today on
-  one hour-by-hour timeline (calendar, your tasks, suggestions, learned busy
-  times, plans caught in texts, reminders due) under a two-line blurb; **Meet**,
-  meeting notes written on this Mac (`MeetingNotes.swift`, `service/meetings.py`); **Study**,
-  school work read from your open Canvas pages and study material made from it (docs/STUDY_TAB.md).
+- **Tabs** (⌘1 to ⌘5): **Ask**, **Brief**, and **Day** are always in the strip, followed
+  by up to two optional tabs chosen from **Meet**, **Study**, and **Ideate** (`WildcardTabs`,
+  defaulting to Meet and Study until you choose). **Ask** is the conversation; **Brief** is
+  one sentence about the day, a short version of today's Daily Summary, and four rows (CAL,
+  MAIL, TEXTS, SOON) that open their details in place, read only; **Day** is the rest of
+  today on one hour-by-hour timeline (calendar, your tasks, suggestions, learned busy times,
+  plans caught in texts, reminders due) under a two-line blurb; **Meet** writes meeting
+  notes on this Mac (`MeetingNotes.swift`, `service/meetings.py`); **Study** reads school
+  work from your open Canvas pages and Google Drive files to make study material
+  (`docs/STUDY_TAB.md`); **Ideate** is a creative brainstorming, refining, sketching, and
+  drafting chat on Harbor's General model (`NotchIdeateView.swift`, `service/ideate/README.md`).
   Research is a mode of Ask (`NotchTab.research`, not in the strip): `/research`,
   a job opened from the window or New research turn the prompt into an editable
   research plan, then show the run and its report. Choosing a tab leaves it.
@@ -41,22 +45,32 @@ asked for. Both talk to the same service and the same saved chats.
   input, a message draft, a Day task, an open setup card or an open report.
 - **Settings** (the gear, `/settings`, ⌘,, the menu bar's Settings…, and the
   Harbor window's sidebar row and footer gear, which all open the notch), one
-  section at a time under a switcher that stays put: General (open at login, tabs,
-  Text size, Setup, Memory), Brief (the Daily summary's two times, each opening an
-  inline hour list, how often the Brief updates, working and quiet hours, Harbor's
-  plan on your calendar), Voice (Read answers aloud, the voice, Speaking rate),
-  Models (the engine, a model for each kind of work, Gemini handles everything,
-  and the Local app, Cloud and Setup guide pages), Power (Save power, Save memory,
-  Auto-unload idle models, Model memory), Google (accounts, Connect, Reconnect,
-  Disconnect & erase, your own OAuth client), Privacy (Full access, acting for you,
-  Always allow rules, what Harbor reads and learns, Mac permissions) and Advanced
-  (Reply details, which is Debug Mode, Human-sounding replies, the chat debug log,
-  Report a problem, Reset Harbor). It and the permission page stop at 60% of the
-  screen's height, then scroll. Model memory shows what the engine measured from
-  `GET /models/memory`, and no number or bar when it measured nothing. Questions
-  (turning on Gemini handles everything, Disconnect & erase, Forget) are asked in
-  the row itself; choices are chips; unconfirmed states show Check (and Turn off
-  where it narrows access), never a guessed off.
+  section at a time under a six-section switcher that stays put (`QuickSettingsSection`
+  in `QuickSettingsText.swift`; older `voice`, `power`, and `google` deep links map to
+  `general`, `models`, and `privacy`):
+  - **General**: Open at login, Text size, Read answers aloud, Voice, Speaking rate, Extra
+    tabs (Meet / Study / Ideate), and About Harbor (version, help, privacy policy).
+  - **Brief**: Daily summary times (each opening an inline hour list), how often the Brief
+    updates, working and quiet hours, and Harbor's plan on your calendar.
+  - **Models**: the engine, a model for each kind of work, Save power, Save memory,
+    Local app, Cloud keys, Setup guide, and Advanced engine settings (model folders, GPU
+    power limits).
+  - **Apps**: Slack and Discord (plus WhatsApp in builds that turn it on) — connect, pick
+    the chats Harbor reads, and disconnect & erase.
+  - **Privacy**: Full access, acting for you, your Google accounts (Connect, Reconnect,
+    Disconnect & erase, custom OAuth client), Mac permissions, and the privacy policy.
+  - **Advanced**: six collapsible groups (`NotchAdvancedGroup`) that start closed — *Models
+    and memory* (sampling, Auto-unload idle models, Model memory), *Privacy and data*
+    (standing rules, what Harbor reads and learns, encrypted vault), *Replies* (Reply
+    details / Debug Mode, Human-sounding replies, Mark mail drafted by Harbor), *Background
+    activity* (mail history), *Setup and Memory* (Setup again, Memory and Research), and
+    *Troubleshooting* (chat debug log, Report a problem, Reset Harbor).
+
+  Settings and the permission page stop at 60% of the screen's height, then scroll. Model
+  memory shows what the engine measured from `GET /models/memory`, and no number or bar when
+  it measured nothing. Questions (turning on Gemini handles everything, Disconnect & erase,
+  Forget) are asked in the row itself; choices are chips; unconfirmed states show Check (and
+  Turn off where it narrows access), never a guessed off.
 - **First-run setup**: on a Mac that can't answer yet, the first launch opens Ask
   on a setup card (engine, model, Use & test). The card downloads the model for
   Harbor's own engine in place (Download, progress with size and speed, Cancel,
@@ -119,8 +133,9 @@ window.
 | --- | --- |
 | Routes into the app (`HarborRoute`, `HarborRouter`); every control opens one | `app/Sources/HarborApp/HarborRoute.swift` |
 | Where each route lands (`AppDelegate.open(_:)`) | `app/Sources/HarborApp/AppDelegate.swift` |
-| Notch panel, tabs, Ask | `OverlayView.swift`, `OverlayModel.swift`, `NotchTab.swift` |
+| Notch panel, tabs, Ask | `OverlayView.swift`, `OverlayModel.swift`, `NotchTab.swift`, `WildcardTabs.swift` |
 | Brief and Day tabs | `NotchBriefView.swift`, `NotchDayView.swift`, logic in `NotchDay.swift` and `BriefSummary.swift` (share `TodayModel` with the planner window) |
+| Ideate tab | `NotchIdeateView.swift`, `IdeateModel.swift`, `IdeateKind.swift`, `service/ideate/` |
 | Settings | `QuickSettingsView.swift` (the host and switcher; shares the app's one `SettingsLoader` in `SettingsLoader.swift`), one file per section in `NotchSettings/`, lines in `QuickSettingsText.swift` |
 | Setup card | `NotchSetupView.swift` (shares the app's one `SetupGuideModel` with `SetupGuideView`) |
 | Inline reports | `ReportDraftView.swift`, `DiagnosticReport.swift` (`ReportDraft`) |

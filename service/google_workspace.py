@@ -336,7 +336,13 @@ async def _warm(uvx: str) -> None:
         _prepare.update(state="failed", detail=f"Couldn't fetch workspace-mcp: {exc}"[:240])
         return
     try:
-        await manager.reload()
+        # Only launch workspace-mcp right after warming when a Google account is
+        # already enabled (so its tool catalog is discovered & cached, then
+        # stopped automatically on idle). Otherwise stay lazy with zero RAM.
+        if enabled_accounts():
+            await manager.reload(eager_servers={SERVER})
+        else:
+            await manager.reload()
     except Exception as exc:  # noqa: BLE001
         _prepare.update(state="failed", detail=f"Couldn't start workspace-mcp: {exc}"[:240])
         return
@@ -383,7 +389,7 @@ async def enable(client_id: str, client_secret: str, email: str, tier: str = "co
     previous = _entry().get("env") or {}
     same_client = previous.get("GOOGLE_OAUTH_CLIENT_ID") == client_id
     secret = client_secret.strip() or (previous.get("GOOGLE_OAUTH_CLIENT_SECRET", "") if same_client else "")
-    if not secret:
+    if not secret and client_source != "builtin":
         return {"ok": False, "error": "Enter the client secret that belongs to this OAuth client ID. Saved settings were kept."}
     env = {"GOOGLE_OAUTH_CLIENT_ID": client_id, "GOOGLE_OAUTH_CLIENT_SECRET": secret,
            "WORKSPACE_MCP_CREDENTIALS_DIR": str(CREDENTIALS_DIR), **uv_env()}
@@ -436,7 +442,7 @@ def status() -> dict:
             "has_secret": bool(env.get("GOOGLE_OAUTH_CLIENT_SECRET")),
             "uvx": bool(find_uvx()),
             "prepare": dict(_prepare),
-            "running": bool(live and live["running"]),
+            "running": bool(live and (live["running"] or live.get("sleeping"))),
             "error": (live or {}).get("error", ""),
             "tools": len((live or {}).get("tools", []))}
 
@@ -483,7 +489,9 @@ async def signin(email: str) -> dict:
     if _linux():
         return {"ok": False, "error": UNAVAILABLE}
     server = manager.servers.get(SERVER)
-    if not server or not server.running:
+    if (server is None or not server.running) and _entry():
+        server = await manager.ensure_started(SERVER)
+    if not server or (not server.running and not await server.ensure_running()):
         return {"ok": False, "error": "The Google Workspace server isn't running yet."}
     spec = next((t for t in server.tools if t.get("name") == "start_google_auth"), None)
     if not spec:

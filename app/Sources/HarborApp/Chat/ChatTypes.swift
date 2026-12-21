@@ -100,6 +100,13 @@ struct ChatToolRow: Identifiable, Equatable {
     var isTestPlan = false
     private(set) var corpusSourceEvidence: ChatCorpusSourceEvidence?
 
+    /// True when the finished tool reported an error, policy block, or denial.
+    var looksFailed: Bool {
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("(error") || trimmed.hasPrefix("BLOCKED")
+            || trimmed == "The user denied this action."
+    }
+
     init(id: String, name: String, decision: String, result: String = "", finished: Bool = false,
          isTestPlan: Bool = false) {
         self.id = id
@@ -249,6 +256,11 @@ struct ChatMeta: Equatable {
     var role = ""
     var routeReason = ""
     var routeSource = ""
+    var route = ""                 // "local" | "cloud"
+    var layaReason = ""
+    var layaFlaggedPrivate = false
+    var maskedEntitiesCount = 0
+    var providerLabel = ""
     var needsTools = false
     var tokensPerSecond = 0
     var startedAt: Date?
@@ -269,6 +281,19 @@ struct ChatMeta: Equatable {
             if out.hasSuffix(suffix) { out = String(out.dropLast(suffix.count)) }
         }
         return out
+    }
+
+    /// Subtle per-turn provenance label: e.g. "Local · Gemma" or "Cloud · claude-sonnet (3 items masked)".
+    var provenanceLabel: String {
+        guard !model.isEmpty else { return "" }
+        let name = shortModel
+        if route == "cloud" {
+            let masked = maskedEntitiesCount > 0
+                ? " (\(maskedEntitiesCount) item\(maskedEntitiesCount == 1 ? "" : "s") masked)"
+                : ""
+            return "Cloud · \(name)\(masked)"
+        }
+        return "Local · \(name)"
     }
 
     /// The route in one friendly word, for the line under an answer.
@@ -343,6 +368,22 @@ struct ChatMessage: Identifiable, Equatable {
         role == .assistant && stoppedByUser && phase == .done && text.isEmpty && tools.isEmpty
             && approval == nil && draft == nil && corpusEvaluation == nil
     }
+
+    /// Plain-English live status line shown while a reply is working, or nil
+    /// when no status should appear (idle, awaiting approval/draft, initial
+    /// Thinking row, or after a failed/denied tool).
+    var liveStatusText: String? {
+        guard isLive else { return nil }
+        if approval?.state == .pending || draft != nil { return nil }
+        if text.isEmpty && tools.isEmpty && approval == nil && draft == nil { return nil }
+        if !status.isEmpty { return status }
+        if phase == .working, text.isEmpty, approval == nil, draft == nil,
+           !tools.isEmpty,
+           tools.allSatisfy({ $0.finished && $0.decision != "deny" && !$0.interrupted && !$0.looksFailed }) {
+            return "Drafting your answer…"
+        }
+        return nil
+    }
 }
 
 // MARK: - The reducer
@@ -367,6 +408,8 @@ enum ChatTurnReducer {
                 msg.tools[index].clearCorpusSource()
             }
         }
+        // Any non-status event (including tool_result, confirm, heartbeat,
+        // delta, text, error, done) supersedes and clears the live status line.
         if ev.type != "status" { msg.status = "" }
         var meta = msg.meta ?? ChatMeta()
         defer { msg.meta = meta }
@@ -379,14 +422,34 @@ enum ChatTurnReducer {
         case "session":
             return .session(ev.str("id"))
         case "status":
-            msg.status = ev.str("text")
+            if msg.approval?.state != .pending && msg.draft == nil {
+                msg.status = ev.str("text")
+            }
         case "routed":
             meta.model = ev.str("model")
             meta.role = ev.str("role")
             meta.routeReason = ev.str("reason")
             meta.routeSource = ev.str("route_source")
+            meta.route = ev.str("route")
+            meta.layaReason = ev.str("laya_reason")
+            meta.layaFlaggedPrivate = ev.bool("laya_flagged_private")
+            meta.maskedEntitiesCount = ev.payload["masked_entities_count"] as? Int ?? 0
+            meta.providerLabel = ev.str("provider_label")
             meta.needsTools = ev.bool("needs_tools")
             msg.phase = meta.needsTools ? .working : .streaming
+        case "provenance":
+            let r = ev.str("route")
+            if !r.isEmpty { meta.route = r }
+            let lr = ev.str("laya_reason")
+            if !lr.isEmpty { meta.layaReason = lr }
+            if let flagged = ev.payload["laya_flagged_private"] as? Bool {
+                meta.layaFlaggedPrivate = flagged
+            }
+            if let count = ev.payload["masked_entities_count"] as? Int {
+                meta.maskedEntitiesCount = count
+            }
+            let pl = ev.str("provider_label")
+            if !pl.isEmpty { meta.providerLabel = pl }
         case "tool_call":
             let row = ChatToolRow(id: ev.str("id").isEmpty ? UUID().uuidString : ev.str("id"),
                                   name: ev.str("name"), decision: ev.str("decision"),

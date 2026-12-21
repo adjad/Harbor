@@ -114,6 +114,7 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA cache_size=-1000")
         with self._lock:
             for statement in _SCHEMA:
                 self._db.execute(statement)

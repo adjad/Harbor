@@ -109,20 +109,51 @@ async def list_platforms() -> dict[str, Any]:
 
 
 @router.post("/platforms/{platform}/connect", dependencies=[Depends(_native_only)])
-async def connect(platform: str) -> dict[str, Any]:
+async def connect(platform: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     adapter = _adapter(platform)
+    mode = None
+    if isinstance(body, dict) and "mode" in body and body["mode"] is not None:
+        mode = str(body["mode"]).strip().lower()
+        if mode not in ("read_only", "read_and_send"):
+            raise HTTPException(400, "mode must be 'read_only' or 'read_and_send'.")
     registry.clear_reconnect_problem(platform)
     for account in credentials.accounts_for(platform):
         credentials.forget(account)
     try:
-        result = await adapter.connect()
+        if mode is not None and hasattr(adapter, "set_mode"):
+            result = await adapter.connect(mode=mode)
+        else:
+            result = await adapter.connect()
     except Exception:  # noqa: BLE001 - never echo an adapter's error text (it may hold a token)
         result = None
     registry.sync_tool_availability()
     if result is not None and result.connected:
         await registry.start_listener(platform)
-    return {"ok": bool(result and result.connected),
-            **(await asyncio.to_thread(platform_state, platform))}
+    ok = bool(result and result.connected and result.state != "error")
+    out = {"ok": ok, **(await asyncio.to_thread(platform_state, platform))}
+    if not ok and result is not None and result.detail:
+        out["error"] = result.detail
+    return out
+
+
+@router.post("/platforms/{platform}/mode", dependencies=[Depends(_native_only)])
+async def set_mode(platform: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Switch a platform's capability tier (e.g. WhatsApp off | read_only | read_and_send)."""
+    adapter = _adapter(platform)
+    setter = getattr(adapter, "set_mode", None)
+    if not callable(setter):
+        raise HTTPException(409, f"{adapter.label} doesn't support switching capability modes.")
+    mode = str((body or {}).get("mode") or "").strip().lower()
+    if mode not in ("off", "read_only", "read_and_send"):
+        raise HTTPException(400, "mode must be 'off', 'read_only', or 'read_and_send'.")
+    result = await setter(mode)
+    registry.sync_tool_availability()
+    if result.state == "error":
+        return {"ok": False, "error": result.detail,
+                **(await asyncio.to_thread(platform_state, platform))}
+    if result.connected:
+        await registry.start_listener(platform)
+    return {"ok": True, **(await asyncio.to_thread(platform_state, platform))}
 
 
 async def _tokens_body(request: Request, adapter) -> dict[str, str]:

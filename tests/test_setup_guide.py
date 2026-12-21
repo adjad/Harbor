@@ -479,6 +479,20 @@ def test_bundled_engine_needs_live_readiness_and_always_offers_retry(monkeypatch
     assert recovered["ready"] and _check(recovered, "engine")["state"] == "ok"
 
 
+def test_headless_built_in_engine_has_no_admin_page(monkeypatch, tmp_path):
+    """The packaged engine ships without oMLX's dashboard, so the guide offers no /admin link."""
+    import service.engine.mode as mode
+    monkeypatch.setattr(guide, "main_engine_profile", lambda: guide.BUNDLED)
+    monkeypatch.setattr(mode, "engine_code_root", lambda: tmp_path)
+    assert _status(installed=[], running=True)["omlx"]["admin_url"] == ""
+    (tmp_path / "omlx_web").mkdir()
+    assert _status(installed=[], running=True)["omlx"]["admin_url"].endswith("/admin")
+    # An external oMLX keeps its own dashboard link regardless of the built-in engine's layout.
+    monkeypatch.setattr(guide, "main_engine_profile", lambda: guide.OMLX)
+    (tmp_path / "omlx_web").rmdir()
+    assert _status(installed=[], running=True)["omlx"]["admin_url"] == "http://127.0.0.1:8000/admin"
+
+
 def test_roles_bound_to_another_endpoint_are_not_reported_missing():
     roles = _roles(Q6)
     roles["reasoning"] = {"model": "gemma:latest", "endpoint": "local_provider"}
@@ -952,6 +966,18 @@ def _chat_pipeline(raw):
 
         def activity_key(self, model):
             return model
+
+        async def _guard_local_chat_circuit(self, model):
+            return None
+
+        def _record_local_connect_error(self):
+            return None
+
+        def _record_local_chat_404(self, model):
+            return None
+
+        def _clear_local_chat_circuits(self, model):
+            return None
 
         async def ensure_only(self, model):
             events.append("load")

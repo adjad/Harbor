@@ -265,7 +265,7 @@ def test_save_power_line_is_honest_when_nothing_can_be_capped():
 def test_gpu_limits_caption_points_to_where_save_power_is():
     # The Save power switch sits in the Models page's Power group; General has none.
     models = _read("NotchSettings/NotchSettingsModels.swift")
-    assert re.search(r'groupTitle\("Power"\)\s*\n\s*NotchSettingsPower\([^\n]*part: \.main\)', models)
+    assert re.search(r'groupTitle\("Power & memory"\)\s*\n\s*NotchSettingsPower\([^\n]*part: \.main\)', models)
     assert "Save power" not in _read("NotchSettings/NotchSettingsGeneral.swift")
     caption = _body(_read("NotchSettings/NotchSettingsModelsAdvanced.swift"),
                     "private func gpuCaption(_ state: AdvancedSettingsState) -> String")
@@ -276,7 +276,7 @@ def test_gpu_limits_caption_points_to_where_save_power_is():
 def test_brief_calendar_read_never_undoes_a_change_made_during_it():
     # The calendar list is read off the main thread. A switch flipped or a calendar
     # picked while it reads must not be overwritten by the older answer.
-    view = _read("NotchSettings/NotchSettingsBrief.swift")
+    view = _read("NotchSettings/NotchSettingsSchedule.swift")
     load = _body(view, "    private func loadCalendars() async")
     read_at = load.index("await Self.readCalendarChoices()")
     guard_at = load.index("guard edits == calendarEdits, !calendarTurning else { return }")

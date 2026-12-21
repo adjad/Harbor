@@ -1,14 +1,15 @@
-# Screenshots
+# Screenshots (archived note)
 
-The images the top-level README shows. The Harbor panels in them use invented data only.
+The top-level README now uses the panel cutouts in [docs/images/readme/](../images/readme/),
+which replaced the earlier desktop-composited screenshots in commits `60a2d69` and `dca0a3e`.
 
-**Background: source not recorded.** Since commit `8ca84f6` the panels sit over a full-screen
-capture of a Mac desktop and browser, with the bookmarks bar and profile button blurred. The
-wallpaper and page behind the panels are third-party content whose source and licence were not
-written down.
+The superseded screenshots previously stored in this folder (`ask.png`, `brief.png`, `day.png`,
+`ideate.png`, `notch-open.png`) were removed because they sat over full-screen desktop and
+browser backgrounds whose source and licence were not recorded (see
+[docs/store/listing.md](../store/listing.md)).
 
-- They are fine as illustrations in this repository's README.
-- **Do not use them as App Store screenshots or in other marketing.** Their sizes are not store
-  sizes either. Make store screenshots afresh, from the submitted build, with invented data and a
-  plain or self-made background ([docs/store/listing.md](../store/listing.md)).
-- When replacing these, use a background the project made or owns, and note its source here.
+- **Do not use README images as App Store screenshots or in other marketing.** Their sizes are
+  not store sizes either. Make store screenshots afresh, from the submitted build, with invented
+  data and a plain or self-made background ([docs/store/listing.md](../store/listing.md)).
+- When adding or replacing README images in [docs/images/readme/](../images/readme/), keep them
+  cropped to Harbor's own panels or use a background the project owns.

@@ -37,7 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // for; Harbor starts in the notch. Its sidebar opens the other parts of the app
     // through HarborRouter, like every other control (see open(_:)); its Settings
     // opens the notch's.
+    private var harborWindowCreated = false
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     private lazy var harborWindow: HarborWindowController = {
+        harborWindowCreated = true
         let window = HarborWindowController(
             backend: LiveChatBackend(client: client, access: settingsLoader),
             launchers: ChatLaunchers(
@@ -305,6 +308,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launch() {
         launched = true
+        // Harbor's URLSession talks to the local loopback service (JSON + SSE);
+        // cap URLCache tightly so HTTP response buffers don't bloat app RAM/disk.
+        URLCache.shared = URLCache(memoryCapacity: 512 * 1024, diskCapacity: 0)
+        installMemoryPressureHandler()
         LaunchTimeline.mark(.finishedLaunching)
         // Opened from Downloads (or macOS's temporary copy of a download): offer to
         // move into Applications first, before anything starts. Only the person's
@@ -442,6 +449,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { await MemoryReviewCount.shared.refresh() }
                 self.settingsLoader.warmUp()
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
+                Task { await PhoneGatewayManager.shared.reconcileIfPaired() }
+                Task { await PhoneICloudRelay.shared.startIfNeeded() }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     await self.todayModel.refresh()
@@ -488,6 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         backend.startReachabilityWatch()
+        PhoneGatewayManager.shared.configure(backend: backend)
         Task { await BrowserBridgeActivation.shared.begin() }
         // The backend starts only after the port has been judged. The judgment is retried for
         // a few seconds when a holder is there, because after a quick quit and relaunch the
@@ -703,6 +713,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if resetPending { finishPendingReset() }
         if ignoredResetMarker { model.showTransientNotice(HarborReset.ignoredMarkerNotice, duration: 15) }
+        #if !HARBOR_NOTCH_QA
+        UpdaterBundlePruner.pruneInBackgroundIfInstalled()
+        UpdateController.shared.configure { [weak self] in
+            self?.prepareForUpdaterRelaunch()
+        }
+        #endif
     }
 
     /// The last step of a reset: once the service's restart pass says "erased" (it
@@ -1289,6 +1305,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    // MARK: - Memory Pressure Trim
+
+    private func installMemoryPressureHandler() {
+        guard memoryPressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let critical = source.data.contains(.critical)
+                self.handleMemoryPressure(critical: critical)
+            }
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    private func handleMemoryPressure(critical: Bool) {
+        URLCache.shared.removeAllCachedResponses()
+        if presentation.desired != .search && presentation.settled != .search {
+            capturedSearchPage = nil
+            if let existing = searchPanel {
+                existing.orderOut(nil)
+                searchModel.onResize = {}
+                searchPanel = nil
+            }
+        }
+        if harborWindowCreated {
+            harborWindow.store.trimIdleConversations(keepSelected: harborWindow.isOpen && !critical)
+            if !harborWindow.isOpen {
+                harborWindow.releaseBackingWindow()
+            }
+        }
+    }
+
     // MARK: - Smart Search (⌘⇧F)
 
     @objc private func toggleSearch() {
@@ -1373,6 +1426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appItem.submenu = app
         let settingsItem = app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
+        let updatesItem = app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updatesItem.target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Harbor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
@@ -1412,6 +1467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // you is /about or Memory › About you.
         menu.addItem(withTitle: "Open Harbor Window", action: #selector(openChat), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         setupMenuItem = menu.addItem(withTitle: "Finish Setup…", action: #selector(openSetupFromMenu), keyEquivalent: "")
         setupMenuItem?.isHidden = true
         // For the first two days after setup, a way back into it (FirstRunSetup.offersChangeSetup);
@@ -1445,6 +1501,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// notification both use, so the alert and the Finder reveal are the same.
     @objc private func exportDebugLogFromMenu() {
         NotificationCenter.default.post(name: .harborExportDebugLog, object: nil)
+    }
+
+    @objc private func checkForUpdates() {
+        UpdateController.shared.checkForUpdates()
     }
     private var changeSetupMenuItem: NSMenuItem?
     private var demoModeMenuItem: NSMenuItem?
@@ -1897,6 +1957,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 searchPanel.orderOut(nil)
                 self.searchModel.reset()
+                // Release the closed search OverlayPanel + SwiftUI view tree so
+                // Smart Search holds zero CoreAnimation surface RAM when idle.
+                if self.searchPanel === searchPanel {
+                    self.searchModel.onResize = {}
+                    self.searchPanel = nil
+                }
                 if self.notchDocked { self.panel?.present() }
                 self.finishPresentation(step)
             }
@@ -2958,10 +3024,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // doesn't wait out uvicorn's graceful bound on that open response.
             if !backend.portConflict { await client.shutdownOMLX() }
             await bridgeStopped
+            PhoneICloudRelay.shared.stop()
+            await PhoneGatewayManager.shared.stopAndWait()
             noteQuitStep("engine and browser bridge")
             await backend.stopAndWait()
             await MainActor.run { self.finishShutdown() }
         }
+    }
+
+    /// Invoked synchronously by Sparkle's `updaterWillRelaunchApplication` delegate
+    /// right before terminating Harbor to install an update. Gracefully lifts any GPU
+    /// power cap (`POST /v1/harbor/gpu-power/lift`), shuts down the bundled oMLX engine,
+    /// stops the phone gateway, and stops the Python backend (`SIGTERM`, 5 s window) so
+    /// no stale child processes or GPU power caps survive the relaunch.
+    private func prepareForUpdaterRelaunch() {
+        guard !shutdownFinished else { return }
+        noteTerminating()
+        shutdownStarted = true
+        todayModel.stopBackgroundRefresh()
+        var done = false
+        Task { @MainActor in
+            await PendingConfigWrites.shared.waitUntilIdle(timeoutMs: 1000)
+            if !backend.portConflict {
+                await client.liftBundledGPUPowerCap()
+                await client.shutdownOMLX()
+            }
+            await BrowserBridgeActivation.shared.shutdown()
+            PhoneICloudRelay.shared.stop()
+            await PhoneGatewayManager.shared.stopAndWait(timeout: 3)
+            await backend.stopAndWait(timeout: 5)
+            done = true
+        }
+        let deadline = Date().addingTimeInterval(9)
+        while !done && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        PhoneICloudRelay.shared.stop()
+        PhoneGatewayManager.shared.stop()
+        backend.stop()
+        #if !HARBOR_NOTCH_QA
+        if vaultPrepared { HarborVaultLaunch.lock() }
+        #endif
+        shutdownFinished = true
     }
 
     /// When this quit began, and each step's time so far (LaunchTimeline.quitLine).
@@ -3013,6 +3117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // service start erases the engine's prompt cache, now that it is stopped.
         await client.shutdownOMLX()
         await BrowserBridgeActivation.shared.shutdown()
+        PhoneICloudRelay.shared.stop()
+        await PhoneGatewayManager.shared.stopAndWait()
         await backend.stopAndWait()
         // The vault this launch opened is locked as at quit (never forced), so a relaunch
         // that never comes leaves it locked. The relaunched Harbor unlocks it in prepare(),
@@ -3045,6 +3151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Signals the backend if the stop steps did not get to it. After a clean
         // stop the backend is already detached, so this does nothing.
+        PhoneICloudRelay.shared.stop()
+        PhoneGatewayManager.shared.stop()
         backend.stop()
         // Locks the encrypted vault now that nothing of Harbor's writes to it (never
         // forced: still in use, it stays open until logout).

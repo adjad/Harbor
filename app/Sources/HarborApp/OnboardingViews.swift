@@ -216,7 +216,7 @@ struct OnboardingGoogleStep: View {
                 // Google's sign-in branding: the button says "Sign in with Google", for a
                 // first account and another one alike.
                 // The same weight as the footer's Skip: connecting is a choice, not the way on.
-                Button(OnboardingGoogleCopy.signInTitle) { model.connect() }
+                Button(model.status.clientSource == "builtin" ? NotchGoogleModel.continueTitle : OnboardingGoogleCopy.signInTitle) { model.connect() }
                     .buttonStyle(FirstRunButtonStyle())
                     .disabled(!model.loaded || model.authorizing)
                     .accessibilityHint(first ? "Opens Google's sign-in page in your browser"

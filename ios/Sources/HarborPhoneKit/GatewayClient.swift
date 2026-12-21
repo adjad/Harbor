@@ -1,13 +1,35 @@
 import CryptoKit
 import Foundation
+import Security
 
 public struct GatewayHello: Decodable, Equatable, Sendable {
-    public struct Device: Decodable, Equatable, Sendable { public var id: String; public var name: String }
-    public struct Backend: Decodable, Equatable, Sendable { public var reachable: Bool }
+    public struct Device: Decodable, Equatable, Sendable {
+        public var id: String
+        public var name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+    public struct Backend: Decodable, Equatable, Sendable {
+        public var reachable: Bool
+
+        public init(reachable: Bool) {
+            self.reachable = reachable
+        }
+    }
     public var gatewayVersion: Int
     public var macName: String
     public var device: Device
     public var backend: Backend
+
+    public init(gatewayVersion: Int, macName: String, device: Device, backend: Backend) {
+        self.gatewayVersion = gatewayVersion
+        self.macName = macName
+        self.device = device
+        self.backend = backend
+    }
 
     enum CodingKeys: String, CodingKey {
         case gatewayVersion = "gateway_version", macName = "mac_name", device, backend
@@ -87,7 +109,7 @@ public enum GatewayError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unreachable:
-            "Can't reach your Mac. Check that Tailscale is connected on both devices and the gateway is running."
+            "Can't reach your Mac. Make sure both devices are on the same Wi-Fi (or Tailscale) and Harbor is running on your Mac."
         case .unverified:
             "Something answered at your Mac's address but couldn't prove it's your Mac, so the app didn't send your pairing token. Update Harbor on your Mac, or pair again from Settings."
         case .unauthorized:
@@ -149,10 +171,108 @@ public enum GatewayProof {
     }
 }
 
+/// Enforces exact SHA-256 leaf DER certificate pinning for encrypted local Wi-Fi connections.
+///
+/// Accepts a server trust challenge ONLY when:
+/// 1. The target host is a verified private LAN IPv4, `.local` Bonjour hostname, or loopback.
+/// 2. The leaf certificate's DER SHA-256 matches `expectedFingerprintHex` in constant time.
+/// Every mismatch or unexpected host cancels the challenge immediately.
+public final class PinnedTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, Sendable {
+    public let expectedFingerprintHex: String
+
+    public init(expectedFingerprintHex: String) {
+        self.expectedFingerprintHex = expectedFingerprintHex.lowercased()
+        super.init()
+    }
+
+    public static func certificateSHA256Hex(derData: Data) -> String {
+        Data(SHA256.hash(data: derData)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func matches(derData: Data, expectedHex: String) -> Bool {
+        guard MacPairing.isValidTLSFingerprint(expectedHex),
+              let expectedBytes = hexBytes(expectedHex),
+              expectedBytes.count == SHA256.byteCount else {
+            return false
+        }
+        let actualBytes = Data(SHA256.hash(data: derData))
+        guard actualBytes.count == expectedBytes.count else { return false }
+        var diff: UInt8 = 0
+        for (lhs, rhs) in zip(actualBytes, expectedBytes) {
+            diff |= lhs ^ rhs
+        }
+        return diff == 0
+    }
+
+    public static func isAllowedPinnedHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return MacPairing.isPrivateLANIPv4(lower)
+            || MacPairing.isLocalBonjourHost(lower)
+            || lower == "127.0.0.1"
+            || lower == "localhost"
+    }
+
+    public func handleServerTrustChallenge(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let serverTrust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let host = challenge.protectionSpace.host.lowercased()
+        guard Self.isAllowedPinnedHost(host),
+              let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let derData = SecCertificateCopyData(leaf) as Data
+        if Self.matches(derData: derData, expectedHex: expectedFingerprintHex) {
+            completionHandler(.useCredential, URLCredential(trust: serverTrust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleServerTrustChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleServerTrustChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    private static func hexBytes(_ text: String) -> Data? {
+        let chars = Array(text.utf8)
+        guard chars.count.isMultiple(of: 2) else { return nil }
+        var out = Data(capacity: chars.count / 2)
+        for i in stride(from: 0, to: chars.count, by: 2) {
+            guard let byte = UInt8(String(decoding: chars[i...i + 1], as: UTF8.self), radix: 16) else { return nil }
+            out.append(byte)
+        }
+        return out
+    }
+}
+
 /// Talks to the Mac's phone gateway (see ios/docs/PHONE_GATEWAY.md).
 public actor GatewayClient {
+    public typealias LanDiscoverer = @Sendable (_ fingerprintPrefix: String, _ port: Int) async -> [URL]
+
     public nonisolated let pairing: MacPairing
     private let session: URLSession
+    private let ownsSession: Bool
+    private let discoverer: LanDiscoverer?
     /// How long a verified base is trusted before the next request re-proves it.
     public static let proofLifetime: TimeInterval = 60
     /// Monotonic, so changing the wall clock can't stretch or shorten the proof window.
@@ -160,13 +280,54 @@ public actor GatewayClient {
     private var preferredBase: URL?
     private var verifiedAt: ContinuousClock.Instant?
 
-    public init(pairing: MacPairing, session: URLSession = .shared, now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+    public init(
+        pairing: MacPairing,
+        session: URLSession? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        discoverer: LanDiscoverer? = nil
+    ) {
         self.pairing = pairing
-        self.session = session
         self.now = now
+        if let session {
+            self.session = session
+            self.ownsSession = false
+            self.discoverer = discoverer
+        } else if let fp = pairing.tlsFingerprint, MacPairing.isValidTLSFingerprint(fp) {
+            let delegate = PinnedTLSDelegate(expectedFingerprintHex: fp)
+            self.session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            self.ownsSession = true
+            self.discoverer = discoverer ?? { prefix, port in
+                await LanDiscovery.discover(fingerprintPrefix: prefix, port: port)
+            }
+        } else {
+            self.session = .shared
+            self.ownsSession = false
+            self.discoverer = discoverer
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
+        }
     }
 
     // MARK: Requests
+
+    public nonisolated var hasDirectEndpoints: Bool {
+        !pairing.baseURLs.isEmpty || (pairing.tlsFingerprint.map(MacPairing.isValidTLSFingerprint) == true)
+    }
+
+    public func activeDirectTransport() -> ActiveMacTransport? {
+        guard let preferredBase else { return nil }
+        return preferredBase.scheme == "https" ? .localWiFi : .tailscale
+    }
+
+    /// Probes or reuses the verified direct endpoint and returns whether it is Local Wi-Fi or Tailscale.
+    public func ensureReachable() async throws -> ActiveMacTransport {
+        let base = try await reachableBase()
+        return base.scheme == "https" ? .localWiFi : .tailscale
+    }
 
     public func hello() async throws -> GatewayHello {
         let (data, _) = try await send(path: "phone/v1/hello", method: "GET", timeout: 8)
@@ -273,9 +434,9 @@ public actor GatewayClient {
         }
     }
 
-    /// The first base URL whose ping proves it holds this pairing, MagicDNS name first.
-    /// Nothing carries the token until then: 100.64/10 is also carrier CGNAT space, so with
-    /// Tailscale off, whoever answers at the Mac's address may be a stranger.
+    /// The first base URL whose ping proves it holds this pairing, pinned-TLS LAN first,
+    /// then Tailscale, then Bonjour `_harbor._tcp.` re-discovery if the Mac's Wi-Fi IP changed.
+    /// Nothing carries the token until the peer passes BOTH pinned TLS (on LAN) AND HMAC proof.
     func reachableBase() async throws -> URL {
         // A negative age can only come from an injected clock; fail closed on it anyway.
         if let preferredBase, let verifiedAt {
@@ -284,24 +445,60 @@ public actor GatewayClient {
         }
         preferredBase = nil
         var answered = false
+        var tried: Set<URL> = []
+
         for base in pairing.baseURLs {
-            let nonce = GatewayProof.newNonce()
-            guard var components = URLComponents(url: base.appendingPathComponent("phone/v1/ping"),
-                                                 resolvingAgainstBaseURL: false) else { continue }
-            components.queryItems = [URLQueryItem(name: "nonce", value: nonce)]
-            guard let url = components.url else { continue }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 4
-            guard let (data, response) = try? await session.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
-            answered = true
-            if GatewayProof.verify(pingResponse: data, token: pairing.token, nonce: nonce) {
+            tried.insert(base)
+            let result = await probe(base)
+            if result.verified {
                 preferredBase = base
                 verifiedAt = now()
                 return base
             }
+            if result.answered { answered = true }
+        }
+
+        if let fp = pairing.tlsFingerprint, MacPairing.isValidTLSFingerprint(fp), let discoverer {
+            let discovered = await discoverer(String(fp.prefix(16)), pairing.port)
+            for candidate in discovered {
+                guard !tried.contains(candidate),
+                      candidate.scheme == "https",
+                      let host = candidate.host?.lowercased(),
+                      PinnedTLSDelegate.isAllowedPinnedHost(host),
+                      candidate.port == pairing.port,
+                      candidate.path.isEmpty,
+                      candidate.query == nil,
+                      candidate.fragment == nil,
+                      candidate.user == nil else { continue }
+                tried.insert(candidate)
+                let result = await probe(candidate)
+                if result.verified {
+                    preferredBase = candidate
+                    verifiedAt = now()
+                    return candidate
+                }
+                if result.answered { answered = true }
+            }
         }
         throw answered ? GatewayError.unverified : GatewayError.unreachable
+    }
+
+    private func probe(_ base: URL) async -> (answered: Bool, verified: Bool) {
+        let nonce = GatewayProof.newNonce()
+        guard var components = URLComponents(url: base.appendingPathComponent("phone/v1/ping"),
+                                             resolvingAgainstBaseURL: false) else {
+            return (false, false)
+        }
+        components.queryItems = [URLQueryItem(name: "nonce", value: nonce)]
+        guard let url = components.url else { return (false, false) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else {
+            return (false, false)
+        }
+        let verified = GatewayProof.verify(pingResponse: data, token: pairing.token, nonce: nonce)
+        return (true, verified)
     }
 
     private func forgetBase() { preferredBase = nil }
@@ -424,6 +621,7 @@ public enum VerifiedFileDownloader {
         progress: @escaping Progress
     ) async throws -> URL {
         try await download(maxBytes: maxBytes, attempts: attempts, configuration: configuration, fromMac: true,
+                           tlsFingerprint: gateway.pairing.tlsFingerprint,
                            backoff: backoff, progress: progress) {
             try await gateway.fileRequest(model: model, file: file)
         }
@@ -440,6 +638,7 @@ public enum VerifiedFileDownloader {
         configuration: URLSessionConfiguration = .default,
         fromMac: Bool = false,
         allowedHosts: [String]? = nil,
+        tlsFingerprint: String? = nil,
         backoff: @escaping @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds(2 * $0)) },
         progress: @escaping Progress,
         request makeRequest: @escaping @Sendable () async throws -> URLRequest
@@ -447,7 +646,7 @@ public enum VerifiedFileDownloader {
         let partial = FileManager.default.temporaryDirectory.appendingPathComponent("\(partialPrefix)\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: partial.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         let transfer = Transfer(file: partial, maxBytes: maxBytes, fromMac: fromMac, allowedHosts: allowedHosts,
-                                progress: progress)
+                                tlsFingerprint: tlsFingerprint, progress: progress)
         let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
@@ -495,6 +694,8 @@ public enum VerifiedFileDownloader {
         private let fromMac: Bool
         /// Hosts a redirect may lead to; nil follows redirects as URLSession does.
         private let allowedHosts: [String]?
+        /// Optional pinned leaf certificate SHA-256 when downloading from the paired Mac over LAN HTTPS.
+        private let pinnedTLS: PinnedTLSDelegate?
         private let progress: Progress
         private let lock = NSLock()
         private var handle: FileHandle?
@@ -511,12 +712,29 @@ public enum VerifiedFileDownloader {
         var beforeStart: (@Sendable () -> Void)?
 
         init(file: URL, maxBytes: Int64, fromMac: Bool = true, allowedHosts: [String]? = nil,
-             progress: @escaping Progress) {
+             tlsFingerprint: String? = nil, progress: @escaping Progress) {
             self.file = file
             self.maxBytes = maxBytes
             self.fromMac = fromMac
             self.allowedHosts = allowedHosts
+            if fromMac, let fp = tlsFingerprint, MacPairing.isValidTLSFingerprint(fp) {
+                self.pinnedTLS = PinnedTLSDelegate(expectedFingerprintHex: fp)
+            } else {
+                self.pinnedTLS = nil
+            }
             self.progress = progress
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if let pinnedTLS {
+                pinnedTLS.handleServerTrustChallenge(challenge, completionHandler: completionHandler)
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
         }
 
         var received: Int64 { lock.withLock { written } }

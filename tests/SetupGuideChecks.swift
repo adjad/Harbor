@@ -1,10 +1,18 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 // This executable never launches an application. Every HTTP request is
 // intercepted below; no socket, native data source or real engine is used.
 enum HarborClient {
     static let baseURL = URL(string: "http://127.0.0.1:54321")!
+}
+
+// Standalone compile stub for SmartHybridViews.OnboardingSmartHybridCard.
+struct OnboardingSmartHybridCard: View {
+    var refreshes: Bool = true
+    var palette: ThemePalette? = nil
+    var body: some View { EmptyView() }
 }
 
 

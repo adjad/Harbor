@@ -151,7 +151,11 @@ struct NotchStudyView: View {
             // A course that left (a clear, a fresh read) is no longer a filter.
             if let courseID, !ids.contains(courseID) { self.courseID = nil }
         }
-        .onNotchPageHidden { study.editing = false }
+        .onNotchPageShown { study.resumeWatching() }
+        .onNotchPageHidden {
+            study.editing = false
+            study.pauseWatching()
+        }
         .notchPageTask {
             now = Date()
             await study.refresh()

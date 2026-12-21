@@ -708,6 +708,7 @@ UNGATED_CHANGES = {
     "POST /assistant/sync/unchanged",
     "POST /chat", "POST /config", "POST /encoders/prewarm", "POST /idle_timeout",
     "DELETE /inference/cloud", "POST /inference/cloud", "POST /inference/cloud/everything",
+    "POST /inference/cloud/preview_mask",
     "DELETE /inference/local-provider", "POST /inference/local-provider",
     "POST /inference/local-provider/probe", "POST /inference/local-provider/qualify",
     "POST /inference/warm", "POST /mcp/reload", "POST /mode", "POST /model/prewarm",
@@ -736,10 +737,13 @@ UNGATED_CHANGES = {
     # service/personal_style_api.py
     "PUT /personal_style", "POST /personal_style/forget", "POST /personal_style/stop",
     "POST /personal_style/train",
+    # service/phone_gateway/pairing_api.py (AppKeyGuard-only; phone-gateway key strictly rejected with 403)
+    "POST /phone/pair/start", "DELETE /phone/devices/{device_id}",
+    "POST /phone/icloud/mark_seen/{device_id}",
     # service/platforms/api.py
     "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
     "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
-    "POST /platforms/{platform}/sync",
+    "POST /platforms/{platform}/mode", "POST /platforms/{platform}/sync",
     # service/power_api.py
     "POST /power",
     # service/proactive/api.py. Analyze adds nothing itself; adding on its own needs Act on,

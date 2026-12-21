@@ -5,6 +5,31 @@
 // Invented names only.
 import Foundation
 
+/// In-memory UserDefaults for isolated checks: never registers a cfprefsd suite
+/// or leaves a .plist file in ~/Library/Preferences/.
+private final class EphemeralDefaults: UserDefaults, @unchecked Sendable {
+    private var storage: [String: Any] = [:]
+    private let lock = NSLock()
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }; return storage[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage[defaultName] = value
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeValue(forKey: defaultName)
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func dictionary(forKey defaultName: String) -> [String: Any]? { object(forKey: defaultName) as? [String: Any] }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false }
+    override func set(_ value: Bool, forKey defaultName: String) { set(NSNumber(value: value), forKey: defaultName) }
+    override func removePersistentDomain(forName domainName: String) {
+        lock.lock(); defer { lock.unlock() }; storage.removeAll()
+    }
+    override func synchronize() -> Bool { true }
+}
+
 @main struct DayCalendarSyncChecks {
     typealias S = DayCalendarSync
     static let now = 1_000_000.0
@@ -324,7 +349,8 @@ import Foundation
         check(S.written(followed, existing: [pulledEvent], installID: me, now: afterEarly, created: [], updated: [],
                         removed: []).isEmpty, "a run after the earlier time keeps no entry for it")
         // The record lives in defaults and is cleared with the sync.
-        let suite = UserDefaults(suiteName: "day-calendar-written-checks-" + UUID().uuidString)!
+        let suite = EphemeralDefaults()
+        defer { suite.removePersistentDomain(forName: "day-calendar-written-checks") }
         check(DayCalendarSyncSettings.written(suite).isEmpty, "nothing recorded yet")
         DayCalendarSyncSettings.setWritten(written, suite)
         check(DayCalendarSyncSettings.written(suite) == written, "the record is kept")
@@ -368,10 +394,11 @@ import Foundation
         check(DayCalendarSyncSettings.offAction(enabled: true, wroteEvents: true) == nil, "on: no off action")
         check(DayCalendarSyncSettings.offAction(enabled: false, wroteEvents: false) == .nothing, "off, nothing written: nothing")
         check(DayCalendarSyncSettings.offAction(enabled: false, wroteEvents: true) == .removeOnce, "off after writing: once")
-        let suite = UserDefaults(suiteName: "day-calendar-install-checks-" + UUID().uuidString)!
+        let suite = EphemeralDefaults()
+        defer { suite.removePersistentDomain(forName: "day-calendar-install-checks") }
         let id = DayCalendarSyncSettings.installID(suite)
         check(!id.isEmpty && DayCalendarSyncSettings.installID(suite) == id, "the install id is made once")
-        check(id != DayCalendarSyncSettings.installID(UserDefaults(suiteName: "day-calendar-install-checks-" + UUID().uuidString)!),
+        check(id != DayCalendarSyncSettings.installID(EphemeralDefaults()),
               "each install has its own")
         check(!DayCalendarSyncSettings.wroteEvents(suite), "nothing written yet")
         DayCalendarSyncSettings.setWroteEvents(true, suite)
@@ -428,7 +455,8 @@ import Foundation
     }
 
     static func settingsAndPickerChecks() {
-        let suite = UserDefaults(suiteName: "day-calendar-sync-checks-" + UUID().uuidString)!
+        let suite = EphemeralDefaults()
+        defer { suite.removePersistentDomain(forName: "day-calendar-sync-checks") }
         check(!DayCalendarSyncSettings.isEnabled(suite), "off until the person says yes")
         check(DayCalendarSyncSettings.calendarID(suite) == nil, "no calendar chosen yet")
         DayCalendarSyncSettings.set(enabled: true, calendarID: "cal-9", suite)

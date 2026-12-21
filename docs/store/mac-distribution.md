@@ -103,3 +103,11 @@ credentials do not exist.
   turns it on, and listed in [PRIVACY.md](../../PRIVACY.md).
 - **Immutable releases (GAP-14).** After the first notarized release, turn on release immutability
   in the repository settings, so tags and assets cannot be replaced.
+- **iCloud Private DB away-from-home phone relay (optional signed-build opt-in).** Local dev, CI,
+  and ad-hoc builds continue to sign with `build-support/app.entitlements` (no CloudKit entitlement),
+  and `PhoneICloudRelay` inspects the binary's signed entitlements before ever touching `CKContainer`,
+  staying cleanly dormant while local Wi-Fi Pinned TLS pairing works normally. Once Developer ID
+  (with a macOS CloudKit provisioning profile) or App Store signing is enabled for
+  `iCloud.com.harbor.assistant`, sign the Mac app with `build-support/app-icloud.entitlements` and
+  the iOS companion with `ios/App/HarborPhone-iCloud.entitlements` to enable zero-knowledge
+  AES-256-GCM away-from-home cellular failover via the user's Private CloudKit database.

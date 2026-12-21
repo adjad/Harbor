@@ -55,3 +55,39 @@ class ModelNotDownloadedError(ModelLoadError):
                        "Settings → Models and choose Setup guide…")
         super().__init__(message)
         self.progress = progress
+
+
+class ModelUnavailableCooldownError(ModelLoadError):
+    """The managed local engine recently answered 404 (model not yet registered
+    or loaded) or refused connections, so chat calls are paused under bounded
+    exponential backoff until the cooldown expires and `/v1/models` is checked."""
+
+    reason = "model_cooldown"
+
+    def __init__(self, message: str | None = None, *, retry_after: float = 0.0,
+                 failures: int = 1, model: str = "", cause: str = "model_404") -> None:
+        self.retry_after = max(0.0, float(retry_after))
+        self.failures = max(1, int(failures))
+        self.model = model
+        self.cause = cause
+        super().__init__(message or (
+            "Harbor's local AI engine isn't ready for that model yet. "
+            "Try again in a moment."
+        ))
+
+
+def is_engine_unavailable(exc: BaseException) -> bool:
+    """True when `exc` means the inference engine or target model is unavailable
+    (not loaded/registered yet, connection refused, or in startup cooldown) so
+    background loops must stand down instead of retrying item-by-item."""
+    if isinstance(exc, ModelLoadError):
+        return True
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover
+        return False
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (404, 502, 503)
+    return False

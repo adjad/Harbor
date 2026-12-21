@@ -2489,6 +2489,11 @@ struct FirstRunSetupView: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.bottom, 8)
             }
             modelCard
+            if !remoteOnly {
+                OnboardingSmartHybridCard(refreshes: !qaFixture)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+            }
             // What Harbor keeps, where it goes and how to delete it, in full. Opens in the browser.
             HStack(spacing: 14) {
                 Button {
@@ -2586,8 +2591,12 @@ struct FirstRunSetupView: View {
                 }
             }
         case .unavailable(let reason):
-            OnboardingCard(icon: "exclamationmark.triangle", title: "Harbor can't set this up on its own", detail: reason) {
-                Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle(primary: true))
+            if let status = setup.status, status.isOlderMacosForBundledEngine {
+                unsupportedMacosCard(status: status)
+            } else {
+                OnboardingCard(icon: "exclamationmark.triangle", title: "Harbor can't set this up on its own", detail: reason) {
+                    Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle(primary: true))
+                }
             }
         case .needsDownload(let model, let label, let size):
             OnboardingCard(icon: "arrow.down.circle", title: label + (size.map { String(format: " · %.1f GB", $0) } ?? ""),
@@ -2700,6 +2709,67 @@ struct FirstRunSetupView: View {
             Text(message).font(.system(size: 12)).foregroundStyle(Theme.bad).padding(.top, 6)
         } else if let note = transientNote {
             Text(note).font(.system(size: 12)).foregroundStyle(Theme.textSecondary).padding(.top, 6)
+        }
+    }
+
+    /// Guided 1-click fallback shown on Step 1 before any download when this Mac's
+    /// macOS version is below the bundled engine's macOS requirement (e.g. macOS 15.6
+    /// with a macOS 26.2+ bundled engine).
+    @ViewBuilder
+    private func unsupportedMacosCard(status: SetupStatus) -> some View {
+        let detected = status.runningExternalLocalEngines
+        VStack(alignment: .leading, spacing: 10) {
+            OnboardingCard(icon: "desktopcomputer",
+                           title: "Choose how Harbor runs on this Mac",
+                           detail: status.unsupportedMacosSummary) {
+                EmptyView()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if let localApp = detected.first, let port = localApp.port,
+                       let firstModel = localApp.modelIds?.first {
+                        Button("1. Use \(localApp.label) (\(FirstRunBrain.plainLabel(firstModel)))") {
+                            Task { await setup.connectExternal(port: port, model: firstModel) }
+                        }
+                        .buttonStyle(FirstRunButtonStyle(primary: true))
+                        .disabled(setup.busy != nil)
+                    } else if let localApp = detected.first {
+                        Button("1. Use \(localApp.label) on this Mac") { openDetailedSetup() }
+                            .buttonStyle(FirstRunButtonStyle(primary: true))
+                    } else {
+                        Button("1. Use Ollama / LM Studio on this Mac") { openDetailedSetup() }
+                            .buttonStyle(FirstRunButtonStyle(primary: true))
+                    }
+                    Button("Check for running app") {
+                        Task { await setup.refresh() }
+                    }
+                    .buttonStyle(FirstRunButtonStyle())
+                    .disabled(setup.busy != nil)
+                }
+                if !detected.isEmpty {
+                    let names = detected.map { e in
+                        e.models > 0 ? "\(e.label) (\(e.models) \(e.models == 1 ? "model" : "models"))" : e.label
+                    }.joined(separator: ", ")
+                    Text("Detected running on this Mac: \(names)")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                } else {
+                    Text("Start Ollama or LM Studio on this Mac and click Check for running app, or connect a cloud key below.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textMuted)
+                }
+                HStack(spacing: 8) {
+                    Button("2. Connect a cloud key") {
+                        if HarborRouter.shared.handler != nil {
+                            HarborRouter.shared.open(.settings)
+                        } else {
+                            openDetailedSetup()
+                        }
+                    }
+                    .buttonStyle(FirstRunButtonStyle())
+                    Button("Open detailed setup") { openDetailedSetup() }
+                        .buttonStyle(FirstRunButtonStyle())
+                }
+            }
+            .padding(.horizontal, 4)
         }
     }
 
@@ -3402,11 +3472,12 @@ struct FirstRunSetupView: View {
     /// and where its switch is.
     nonisolated static let useLogLine = UseLogCopy.firstRunLine
 
-    /// How to use's line on Full access: it starts on, what that means, what still asks,
-    /// and where its switch is (the row QuickSettingsText.fullAccess describes).
-    nonisolated static let fullAccessLine = "Full access starts on: Harbor runs commands and changes files on this Mac "
-        + "without asking you first. It still asks before it sends mail or messages as you. "
-        + "Turn it off in Settings \u{203A} Privacy \u{203A} What Harbor may do."
+    /// How to use's line on Full access: off by default (Ask before acting), opt-in for power
+    /// users, what it auto-runs when turned on, and where its switch is (the row
+    /// QuickSettingsText.fullAccess describes).
+    nonisolated static let fullAccessLine = "Harbor asks before acting by default. Power users can opt in to Full access "
+        + "in Settings \u{203A} Privacy \u{203A} What Harbor may do to auto-run routine commands and file changes "
+        + "(it still asks before it sends mail or messages as you)."
 
     /// Beside the privacy policy link on the first screen.
     nonisolated static let ageLine = "Harbor is for people 18 and over."

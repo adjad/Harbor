@@ -24,7 +24,7 @@ struct NotchSettingsGoogle: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @StateObject private var google: GoogleAccountModel
-    @State private var advanced = false
+    @State private var advanced: Bool
     @State private var ownClient = false
     /// Account notes the user chose "Not now" for (UserDefaults, per account).
     @State private var dismissedNotes: [String: String] = [:]
@@ -32,7 +32,8 @@ struct NotchSettingsGoogle: View {
     @State private var erasing: String?
 
     @MainActor
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         initiallyOpenAdvanced: Bool = false) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
@@ -43,6 +44,7 @@ struct NotchSettingsGoogle: View {
             object = NotchGoogleAccounts.shared
         }
         _google = StateObject(wrappedValue: object)
+        _advanced = State(initialValue: initiallyOpenAdvanced)
         // Read now, not only in onChange(initial:), which runs after the first
         // frame: a note the person put away showed for a frame and then went,
         // shrinking the panel every time Privacy opened.
@@ -58,7 +60,7 @@ struct NotchSettingsGoogle: View {
 
     /// A fixture's account state and sign-in stage, shown the way a real sign-in shows them.
     @MainActor
-    private static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
+    static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
         let seeded = GoogleAccountModel()
         seeded.status = fixture.status
         seeded.loaded = fixture.loaded
@@ -154,6 +156,17 @@ struct NotchSettingsGoogle: View {
                     }
                 }
                 sharedLines(account)
+                if account.isMinimalTier {
+                    HStack(spacing: 6) {
+                        pill("Add Drive & Docs", disabled: google.authorizing) {
+                            if refreshes { google.connect(reconnect: account.id, scopeTier: "workspace") }
+                        }
+                        pill("Add Google Tasks", disabled: google.authorizing) {
+                            if refreshes { google.connect(reconnect: account.id, scopeTier: "tasks") }
+                        }
+                    }
+                    .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
+                }
                 if let tasks = account.tasks { tasksBlock(account, tasks) }
                 if GoogleAccountNote.shows(account, dismissed: dismissedNotes[account.id]) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -206,7 +219,7 @@ struct NotchSettingsGoogle: View {
             HStack(spacing: 6) {
                 if tasks.needsReconnect && tasks.enabled {
                     pill("Reconnect", primary: true, disabled: google.authorizing) {
-                        if refreshes { google.connect(reconnect: account.id) }
+                        if refreshes { google.connect(reconnect: account.id, scopeTier: "tasks") }
                     }
                 }
                 Toggle("Google Tasks for \(account.id)", isOn: Binding(
@@ -258,7 +271,9 @@ struct NotchSettingsGoogle: View {
                              detailLines: nil) {
                 Text(NotchGoogleModel.consentText)
             } control: {
-                pill(google.authorizing ? "Waiting for Google…" : OnboardingGoogleCopy.signInTitle,
+                let buttonTitle = google.status.clientSource == "builtin"
+                    ? NotchGoogleModel.continueTitle : OnboardingGoogleCopy.signInTitle
+                pill(google.authorizing ? "Waiting for Google…" : buttonTitle,
                      primary: true, disabled: google.authorizing || !google.canConnect) {
                     if refreshes { google.connect() }
                 }
@@ -269,7 +284,7 @@ struct NotchSettingsGoogle: View {
                 NotchSettingsChrome.note(google.consentNotice)
             }
             if google.loaded && !google.canConnect {
-                NotchSettingsChrome.note("This copy of Harbor has no built-in Google sign-in. Add your own OAuth client under Advanced.")
+                NotchSettingsChrome.note("This copy of Harbor has no built-in Google sign-in. Add your own OAuth client under Advanced / Self-Hosted.")
             }
         }
         progressLine
@@ -423,19 +438,20 @@ struct NotchSettingsGoogle: View {
     }
 
     @ViewBuilder private var ownClientRow: some View {
-        NotchSettingsRow("Use your own OAuth client", help: "Sign in with your own Google Cloud OAuth client instead of Harbor's.") {
+        NotchSettingsRow("Use your own OAuth client (Advanced / Self-Hosted)",
+                         help: "Sign in with your own Google Cloud Desktop OAuth client instead of Harbor's built-in PKCE client.") {
             Text(google.status.clientSource == "user" ? "In use" : "Optional")
         } control: {
             disclosure(ownClient, label: "Use your own OAuth client") { ownClient.toggle() }
         }
         if ownClient {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Optional. In Google Cloud Console enable the APIs you want, add yourself as a test user on the consent screen, and create an OAuth client of type \"Desktop app\". Your client is used instead of Harbor's.")
+                Text("Optional fallback for source builds and self-hosted setups. In Google Cloud Console enable the APIs you want, add yourself as a test user on the consent screen, and create an OAuth client of type \"Desktop app\". Desktop PKCE clients can leave Client secret blank if not required. Your client is used instead of Harbor's.")
                     .font(.harbor(.footnote)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 NotchSettingsChrome.field("OAuth client ID", text: $google.clientID, label: "OAuth client ID",
                                           width: nil, monospaced: true)
-                NotchSettingsChrome.field(google.status.hasSavedSecret ? "Client secret (saved, leave blank to keep)" : "Client secret",
+                NotchSettingsChrome.field(google.status.hasSavedSecret ? "Client secret (saved, leave blank to keep)" : "Client secret (optional for PKCE)",
                                           text: $google.clientSecret, label: "Client secret", width: nil, secure: true)
                 Text("Used by the next Connect or Update settings.")
                     .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)

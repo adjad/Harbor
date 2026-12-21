@@ -35,6 +35,28 @@ PROVIDERS = MappingProxyType({
 GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
 GEMINI_API_PREFIX = "/v1beta/openai"
 OPENROUTER_ORIGIN = "https://openrouter.ai"
+OPENAI_ORIGIN = "https://api.openai.com"
+ANTHROPIC_ORIGIN = "https://api.anthropic.com"
+
+
+def provider_label(provider_name: str, base_url: str = "") -> str:
+    """Display-safe human label for a configured inference provider."""
+    if provider_name == "openrouter":
+        return "OpenRouter"
+    if provider_name == "gemini":
+        return "Gemini API"
+    origin = (base_url or "").rstrip("/")
+    if origin == OPENROUTER_ORIGIN:
+        return "OpenRouter"
+    if origin == GEMINI_ORIGIN:
+        return "Gemini API"
+    if origin == OPENAI_ORIGIN:
+        return "OpenAI"
+    if origin == ANTHROPIC_ORIGIN:
+        return "Anthropic"
+    if provider_name in {"omlx", "llama-server"}:
+        return "Local"
+    return "OpenAI-compatible"
 
 
 def wire_provider(provider_name: str, base_url: str) -> str:

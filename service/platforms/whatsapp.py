@@ -66,6 +66,12 @@ GROUPS_REFUSED = ("Harbor can't send to WhatsApp groups: WhatsApp gives Harbor n
                   "one exact group, so nothing was sent. Send it in WhatsApp yourself.")
 NO_NUMBER = ("WhatsApp doesn't show this chat's phone number to Harbor, so Harbor can't open "
              "exactly that chat. Nothing was sent.")
+MODES = ("off", "read_only", "read_and_send")
+SEND_READ_ONLY = ("WhatsApp is in read-only mode (100% local reading on this Mac). "
+                  "Turn on WhatsApp sending in Settings › Apps (requires Accessibility) to send. "
+                  "Nothing was sent.")
+SEND_BUILD_DISABLED = ("WhatsApp sending isn't enabled in this build of Harbor "
+                       "(100% local read-only indexing only). Nothing was sent.")
 
 
 def _flag_path():
@@ -86,19 +92,46 @@ def _digits(text: str) -> str:
 class WhatsAppAdapter(PlatformAdapter):
     id = "whatsapp"
     label = "WhatsApp"
-    capabilities = Capabilities(can_read=True, can_send=True, has_channels=True,
-                                delegate=False, native_reader=True)
     setup = Setup(kind="full_disk_access", steps=(
         "Install WhatsApp for Mac and sign in.",
-        "Give Harbor Full Disk Access in System Settings › Privacy & Security.",
-        "To send, also give Harbor Accessibility there: it presses Send in WhatsApp for you.",
-        "Pick the chats Harbor may read below.",
+        "Give Harbor Full Disk Access in System Settings › Privacy & Security for 100% local read-only indexing.",
+        "Pick the chats Harbor may read below (Brief, Ask and Search).",
+        "Optional: enable WhatsApp sending in Settings › Apps and grant Accessibility to let Harbor press Send.",
     ))
 
     def __init__(self) -> None:
         # What the app last said it can do (note_diagnostics); None = not told.
         self._installed: bool | None = None
         self._accessibility: bool | None = None
+
+    @staticmethod
+    def send_allowed_by_build() -> bool:
+        from service import build_features
+        return build_features.whatsapp_send_enabled()
+
+    def mode(self) -> str:
+        """Three-state capability: "off" | "read_only" | "read_and_send".
+
+        Persisted in the 0600 flag file. Legacy "1" maps to "read_and_send" when
+        the build allows sending, else safely clamps to "read_only"."""
+        try:
+            raw = _flag_path().read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            return "off"
+        if raw == "read_only":
+            return "read_only"
+        if raw in ("read_and_send", "1"):
+            return "read_and_send" if self.send_allowed_by_build() else "read_only"
+        return "read_only"
+
+    def can_send_now(self) -> bool:
+        return self.mode() == "read_and_send" and self.send_allowed_by_build()
+
+    @property
+    def capabilities(self) -> Capabilities:
+        send_ok = self.send_allowed_by_build() and (not self.enabled() or self.mode() == "read_and_send")
+        return Capabilities(can_read=True, can_send=send_ok, has_channels=True,
+                            delegate=False, native_reader=True)
 
     # -- connection ------------------------------------------------------
     def enabled(self) -> bool:
@@ -107,12 +140,42 @@ class WhatsAppAdapter(PlatformAdapter):
         except OSError:
             return False
 
-    async def connect(self) -> AdapterStatus:
-        """Turn WhatsApp on. There is no token: the app reads WhatsApp's store
-        itself, and the first read says whether it can (Full Disk Access)."""
+    async def set_mode(self, mode: str) -> AdapterStatus:
+        """Switch between off, read_only (100% local SQLite), and read_and_send (Accessibility)."""
+        wanted = str(mode or "").strip().lower()
+        if wanted not in MODES:
+            return AdapterStatus(connected=self.enabled(), state="error",
+                                 detail=f"Unknown WhatsApp mode: {mode!r}.")
+        if wanted == "off":
+            try:
+                _flag_path().unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return AdapterStatus(connected=self.enabled(), state="error",
+                                     detail="Harbor couldn't turn WhatsApp off.")
+            return self.status()
+        if wanted == "read_and_send" and not self.send_allowed_by_build():
+            return AdapterStatus(connected=self.enabled(), state="error",
+                                 detail=SEND_BUILD_DISABLED)
         from service.paths import private_write_bytes
         try:
-            private_write_bytes(_flag_path(), b"1\n")
+            private_write_bytes(_flag_path(), f"{wanted}\n".encode("ascii"))
+        except OSError:
+            return AdapterStatus(connected=self.enabled(), state="error",
+                                 detail="Harbor couldn't update WhatsApp mode.")
+        return self.status()
+
+    async def connect(self, mode: str | None = None) -> AdapterStatus:
+        """Turn WhatsApp on. There is no token: the app reads WhatsApp's store
+        itself, and the first read says whether it can (Full Disk Access).
+        Pass mode="read_only" for the 100% local read-only safe tier."""
+        if mode is not None:
+            return await self.set_mode(mode)
+        from service.paths import private_write_bytes
+        payload = b"1\n" if self.send_allowed_by_build() else b"read_only\n"
+        try:
+            private_write_bytes(_flag_path(), payload)
         except OSError:
             return AdapterStatus(state="error", detail="Harbor couldn't turn WhatsApp on.")
         return self.status()
@@ -127,8 +190,9 @@ class WhatsAppAdapter(PlatformAdapter):
         self._installed = self._accessibility = None
 
     def status(self) -> AdapterStatus:
-        if not self.enabled():
-            return AdapterStatus(detail="Turn WhatsApp on to let Harbor read the chats you pick.")
+        current = self.mode()
+        if current == "off":
+            return AdapterStatus(detail="Turn WhatsApp on to let Harbor read the chats you pick, 100% locally.")
         from service.platforms import store
         state = store.sync_state(self.id)
         if state == "unavailable":
@@ -140,8 +204,15 @@ class WhatsAppAdapter(PlatformAdapter):
         if state == "syncing":
             return AdapterStatus(connected=True, state="connected",
                                  detail="Reading WhatsApp on this Mac.")
+        if current == "read_only":
+            return AdapterStatus(connected=True, state="connected",
+                                 detail="Reads the WhatsApp chats you pick, 100% locally on this Mac (read-only).")
         return AdapterStatus(connected=True, state="connected",
                              detail="Reads the WhatsApp chats you pick, on this Mac only.")
+
+    def describe(self) -> dict:
+        return {**super().describe(), "mode": self.mode(),
+                "send_allowed_by_build": self.send_allowed_by_build()}
 
     def note_diagnostics(self, diagnostics: dict) -> None:
         """What the app's last read said about this Mac: whether WhatsApp is
@@ -205,6 +276,10 @@ class WhatsAppAdapter(PlatformAdapter):
         from service.platforms import selection, store
         if not self.enabled():
             return "WhatsApp isn't turned on in Settings › Apps."
+        if not self.send_allowed_by_build():
+            return SEND_BUILD_DISABLED
+        if self.mode() != "read_and_send":
+            return SEND_READ_ONLY
         if not selection.is_selected(self.id, target):
             return "Harbor sends only to WhatsApp chats you picked in Settings › Apps."
         channel = next((c for c in selection.discovered(self.id) if c.id == target), None)

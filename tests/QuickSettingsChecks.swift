@@ -132,18 +132,16 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsText.dailySummaryHelp.contains("doesn't change when the Brief updates"),
           "the summary's times don't claim to set the Brief")
 
-    // One section at a time; a Text size change rebuilds the panel and must keep it.
-    // Every setting is in the notch: six sections, in two rows of three where one line
-    // won't fit, the rest under Advanced in groups that start closed.
+    // Five single-row sections (falling back to 3 + 2 on narrow panels).
     check(QuickSettingsSection.allCases.map(\.title)
-          == ["General", "Brief", "Models", "Apps", "Privacy", "Advanced"], "the six sections")
+          == ["General", "Schedule", "Models", "Accounts", "Privacy"], "the five sections")
     check(NotchAdvancedGroup.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty },
           "every Advanced group has a name and says what it holds")
     check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
           "the switcher's two rows hold every section once, in order")
-    check(QuickSettingsSection.firstRow.count == 3 && QuickSettingsSection.secondRow.count == 3,
-          "two rows of three")
-    check(QuickSettingsSection.apps.contents.contains("WhatsApp"), "the Apps section says it holds WhatsApp")
+    check(QuickSettingsSection.firstRow.count == 3 && QuickSettingsSection.secondRow.count == 2,
+          "two balanced fallback rows")
+    check(QuickSettingsSection.accounts.contents.contains("WhatsApp"), "the Accounts section says it holds WhatsApp")
     // A build without WhatsApp (BuildFeatures.whatsApp, from Info.plist) never names it.
     check(BuildFeatures.decideWhatsApp(info: [:]), "a run without the pipeline's Info.plist keeps WhatsApp")
     check(!BuildFeatures.decideWhatsApp(info: ["HarborSourceCommit": "0000000"]),
@@ -155,43 +153,60 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(!BuildFeatures.decideWhatsApp(info: ["HarborWhatsAppEnabled": "yes"]), "only a real true turns WhatsApp on")
     let builtWithWhatsApp = BuildFeatures.whatsApp
     BuildFeatures.whatsApp = false
-    check(!QuickSettingsSection.apps.contents.contains("WhatsApp")
-          && QuickSettingsSection.apps.contents.hasPrefix("Slack and Discord: connect"),
-          "without WhatsApp the Apps section names only Slack and Discord")
+    check(!QuickSettingsSection.accounts.contents.contains("WhatsApp")
+          && QuickSettingsSection.accounts.contents.contains("Slack and Discord"),
+          "without WhatsApp the Accounts section names only Slack and Discord")
     BuildFeatures.whatsApp = builtWithWhatsApp
     check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
     check(QuickSettingsSection.general.contents.contains("Speaking rate"), "the General section says it holds Voice")
-    check(QuickSettingsSection.privacy.contents.contains("Google accounts"), "the Privacy section says it holds Google")
+    check(QuickSettingsSection.accounts.contents.contains("Google accounts"), "the Accounts section says it holds Google")
+    check(QuickSettingsSection.privacy.contents.contains("Reset settings to defaults"), "the Privacy section says it holds Reset settings to defaults")
     check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
     let pageSuite = "harbor.notch-models-page-check"
-    if let pageDefaults = UserDefaults(suiteName: pageSuite) {
-        pageDefaults.removePersistentDomain(forName: pageSuite)
-        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "Models opens on its overview until a page is chosen")
-        NotchModelsPage.setup.save(in: pageDefaults)
-        check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
-        pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
-        check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
-        pageDefaults.set("advanced", forKey: NotchModelsPage.defaultsKey)
-        check(NotchModelsPage.saved(in: pageDefaults) == .advanced, "the Advanced page the Settings window saved comes back")
-        pageDefaults.removePersistentDomain(forName: pageSuite)
-    }
+    let pageDefaults = EphemeralDefaults()
+    defer { pageDefaults.removePersistentDomain(forName: pageSuite) }
+    check(NotchModelsPage.saved(in: pageDefaults) == .overview, "Models opens on its overview until a page is chosen")
+    NotchModelsPage.setup.save(in: pageDefaults)
+    check(NotchModelsPage.saved(in: pageDefaults) == .setup, "the last Models page comes back")
+    pageDefaults.set("gone", forKey: NotchModelsPage.defaultsKey)
+    check(NotchModelsPage.saved(in: pageDefaults) == .overview, "an unknown Models page reads as the overview")
+    pageDefaults.set("advanced", forKey: NotchModelsPage.defaultsKey)
+    check(NotchModelsPage.saved(in: pageDefaults) == .advanced, "the Advanced page the Settings window saved comes back")
+    pageDefaults.removePersistentDomain(forName: pageSuite)
     check(NotchModelsPage.overview.rawValue == "assignments", "the overview keeps the value the Settings window wrote")
     check(NotchModelsPage.allCases == [.overview, .local, .cloud, .setup, .advanced], "the five Models pages, in order")
     check(QuickSettingsSection.models.contents.contains("GPU power limits"), "the Models section says it holds Advanced")
     let sectionSuite = "harbor.quick-settings-section-check"
-    if let sectionDefaults = UserDefaults(suiteName: sectionSuite) {
-        sectionDefaults.removePersistentDomain(forName: sectionSuite)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
-        QuickSettingsSection.privacy.save(in: sectionDefaults)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
-        for (old, now) in [("voice", QuickSettingsSection.general), ("power", .models), ("google", .privacy)] {
-            sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
-            check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
-        }
-        sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
-        check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
-        sectionDefaults.removePersistentDomain(forName: sectionSuite)
+    let sectionDefaults = EphemeralDefaults()
+    defer { sectionDefaults.removePersistentDomain(forName: sectionSuite) }
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
+    QuickSettingsSection.privacy.save(in: sectionDefaults)
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
+    for (old, now) in [
+        ("voice", QuickSettingsSection.general),
+        ("brief", .schedule),
+        ("power", .models),
+        ("apps", .accounts),
+        ("phone", .accounts),
+        ("google", .accounts),
+        ("advanced", .privacy),
+    ] {
+        sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
+        check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
     }
+    sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
+    check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
+    sectionDefaults.removePersistentDomain(forName: sectionSuite)
+    // Instant search finds collapsed settings and routes them to the right sub-page.
+    check(QuickSettingsSearchIndex.search("gpu").contains { $0.id == "engine-tuning" && $0.route.modelsPage == .advanced },
+          "search finds GPU limits inside Models › Engine & tuning")
+    check(QuickSettingsSearchIndex.search("vault").contains { $0.id == "vault" && $0.route.section == .privacy },
+          "search finds Encrypted vault in Privacy")
+    check(QuickSettingsSearchIndex.search("reset defaults").contains { $0.id == "reset-defaults" && $0.route.openTroubleshooting },
+          "search finds Reset settings to defaults")
+    check(QuickSettingsSearchIndex.search("slack").contains { $0.route.section == .accounts },
+          "search finds Slack in Accounts")
+    check(QuickSettingsSearchIndex.search("   ").isEmpty, "blank search returns no results")
     check(QuickSettingsText.brief(pending: false, confirmed: false).contains("not confirmed"), "unconfirmed brief times")
     check(QuickSettingsText.brief(pending: true, confirmed: true).hasPrefix("Saving"), "brief times saving")
 

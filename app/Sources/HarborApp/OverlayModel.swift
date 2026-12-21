@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import ImageIO
 import SwiftUI
@@ -73,7 +74,14 @@ final class OverlayModel: ObservableObject {
         var decision: String = ""     // "allow" | "confirm" | "deny"
         var decisionReason: String = ""
         var result: String = ""
+        var finished: Bool = false
         var debugRecords: [ToolDebugRecord] = []
+
+        var looksFailed: Bool {
+            let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasPrefix("(error") || trimmed.hasPrefix("BLOCKED")
+                || trimmed == "The user denied this action."
+        }
     }
 
     // Exactly what was sent to and returned by the model for one completion
@@ -121,6 +129,13 @@ final class OverlayModel: ObservableObject {
         var routeRole: String? = nil        // router's role classification: fast/agent/general/coding/reasoning
         var routeReason: String? = nil      // WHY the router picked that role/model
         var routeSource: String? = nil      // rules/fallback/default
+        // Per-turn provenance metadata emitted by /agent ("routed" / "provenance" SSE).
+        var route: String? = nil            // "local" | "cloud"
+        var layaReason: String? = nil
+        var layaFlaggedPrivate: Bool = false
+        var maskedEntitiesCount: Int = 0
+        var providerLabel: String? = nil
+        var sourcePrompt: String? = nil
         var neededTools: Bool? = nil
         var tokPerSec: Int? = nil
         var startedAt: Date? = nil          // when this turn's request was sent
@@ -815,7 +830,10 @@ final class OverlayModel: ObservableObject {
         }
         Task { [weak self] in
             guard let self else { return }
-            let inUse = ChatCloudUse.active(from: await self.client.cloudInference())
+            let cloud = await self.client.cloudInference()
+            let configured = cloud?["enabled"] as? Bool == true
+            if self.cloudConfigured != configured { self.cloudConfigured = configured }
+            let inUse = ChatCloudUse.active(from: cloud)
             self.cloudUse.answered(inUse, for: cloudRequest)
             let personal = Self.withGoal(self.starterPersonal, self.profileGoal, cloudInUse: self.cloudUse.inUse)
             if personal != self.starterPersonal { self.starterPersonal = personal }
@@ -888,7 +906,20 @@ final class OverlayModel: ObservableObject {
     private var turnModel: String?
     private var turnRouteRole: String?
     private var turnRouteReason: String?
+    private var turnRoute: String?
+    private var turnLayaReason: String?
+    private var turnLayaFlaggedPrivate: Bool = false
+    private var turnMaskedEntitiesCount: Int = 0
+    private var turnProviderLabel: String?
+    private var turnSourcePrompt: String?
     private var turnNeededTools: Bool?
+
+    /// True when a cloud provider is configured, enabling the 1-click "Retry with Cloud" action on local replies.
+    @Published var cloudConfigured = false
+    /// Active inline "Retry with Cloud" consent preview state (keyed to one local assistant turn).
+    @Published var cloudRetryTurnID: UUID? = nil
+    @Published var cloudRetryPreview: HarborClient.CloudMaskPreview? = nil
+    @Published var cloudRetryLoading = false
     private var turnToolCalls: [ToolCallRecord] = []
     private var turnRawIO: [RawModelIO] = []
     private var turnNeedsAccess: [String] = []
@@ -918,7 +949,7 @@ final class OverlayModel: ObservableObject {
         switch phase {
         case .routing: return "Routing…"
         case .working:
-            let base = activity.isEmpty ? "Working…" : "Running tools…"
+            let base = workingBaseLabel
             // A slow tool (e.g. a screen capture) can run silent for 30-40s+ with
             // no new activity line — show elapsed time so it doesn't look frozen.
             // Agent-loop heartbeats fire every ~1.5s (loop.py's _run_step).
@@ -930,6 +961,53 @@ final class OverlayModel: ObservableObject {
             // Hard reasoning prompts can run silent for a while; heartbeats prove
             // it's still working rather than stuck.
             return heartbeats > 0 ? "\(base) (\(stallSeconds)s)" : base
+        }
+    }
+
+    /// Plain-English live progress when a tool turn is working and no explicit
+    /// backend status line is active (e.g. after a heartbeat clears an earlier
+    /// status while the model reads tool results and drafts the reply).
+    private var workingBaseLabel: String {
+        if let active = turnToolCalls.last(where: { !$0.finished && $0.decision != "deny" && $0.decision != "rejected" }) {
+            return Self.toolActivityLabel(active.name)
+        }
+        if pending == nil, messageDraft == nil, !turnToolCalls.isEmpty,
+           turnToolCalls.allSatisfy({ $0.finished && $0.decision != "deny" && $0.decision != "rejected" && !$0.looksFailed }) {
+            return "Drafting your answer…"
+        }
+        return activity.isEmpty ? "Working…" : "Running tools…"
+    }
+
+    static func toolActivityLabel(_ toolName: String) -> String {
+        switch toolName {
+        case "get_upcoming": return "Checking your calendar…"
+        case "get_past_events": return "Checking past events…"
+        case "find_free_time": return "Checking when you're free…"
+        case "get_my_day_plan", "predict_my_day": return "Checking your day…"
+        case "daily_brief": return "Checking your brief…"
+        case "search_reminders": return "Checking your reminders…"
+        case "summarize_emails", "triage_inbox": return "Reading your inbox…"
+        case "view_emails": return "Reading recent mail…"
+        case "read_email_attachments": return "Reading email attachments…"
+        case "summarize_messages", "view_messages": return "Reading recent messages…"
+        case "read_message_attachments": return "Reading message attachments…"
+        case "view_chats": return "Reading your chats…"
+        case "search_notes", "read_knowledge": return "Searching your notes…"
+        case "lookup_contact", "list_contacts", "contact_dates": return "Looking up contacts…"
+        case "recall", "search_conversations", "describe_me", "my_patterns": return "Searching your memory…"
+        case "find_files", "list_dir": return "Looking through your files…"
+        case "read_file", "study_slides": return "Reading your file…"
+        case "web_search": return "Searching the web…"
+        case "web_fetch", "wikipedia_summary": return "Reading the web page…"
+        case "get_weather": return "Checking the weather…"
+        case "get_stock_price": return "Checking stock prices…"
+        case "find_place", "travel_time", "route_to_arrive": return "Checking directions…"
+        case "calculate", "convert_units": return "Calculating…"
+        case "world_time": return "Checking the time…"
+        case "system_status", "list_running_apps", "harbor_status",
+             "harbor_capabilities", "harbor_skills", "harbor_mcp": return "Checking your Mac…"
+        case "collect_task_evidence": return "Checking your inbox and messages…"
+        default: return "Running tools…"
         }
     }
 
@@ -1237,6 +1315,9 @@ final class OverlayModel: ObservableObject {
         turnTraceID = nil
         turnStartedAt = Date(); turnFirstTokenAt = nil
         turnModel = nil; turnRouteRole = nil; turnRouteReason = nil; turnNeededTools = nil
+        turnRoute = nil; turnLayaReason = nil; turnLayaFlaggedPrivate = false
+        turnMaskedEntitiesCount = 0; turnProviderLabel = nil; turnSourcePrompt = prompt
+        cloudRetryTurnID = nil; cloudRetryPreview = nil; cloudRetryLoading = false
         turnToolCalls = []
         turnRawIO = []
         turnNeedsAccess = []
@@ -1248,12 +1329,16 @@ final class OverlayModel: ObservableObject {
         let document = submission.document?.wire
         let sid = sessionId   // continue the same conversation (empty -> server starts one)
         let wantsDebug = debugMode
+        let forceCloud = submission.forceCloud && submission.cloudConsentConfirmed
+        let cloudConsentConfirmed = submission.cloudConsentConfirmed
         streamTask?.cancel()
         streamTask = Task { [weak self] in
             await self?.client.runAgent(prompt: prompt, image: image, imageSource: imageSource,
                                         imageLabel: imageLabel,
                                         video: video, document: document, sessionId: sid,
-                                        debug: wantsDebug) { ev in
+                                        debug: wantsDebug,
+                                        forceCloud: forceCloud,
+                                        cloudConsentConfirmed: cloudConsentConfirmed) { ev in
                 Task { @MainActor in self?.handle(ev, dispatchID: dispatch.id) }
             }
         }
@@ -1608,6 +1693,7 @@ final class OverlayModel: ObservableObject {
         guard let p = pending else { return }
         pending = nil
         phase = .working
+        let client = self.client
         Task { [weak self] in
             let reply = await client.approve(sessionId: p.sessionId, actionId: p.actionId,
                                              approved: approved, scope: scope, requestId: p.requestId,
@@ -2417,7 +2503,8 @@ final class OverlayModel: ObservableObject {
         var completedDispatch = false
         switch ev.type {
         case "session": sessionId = ev.str("id")
-        case "status": statusText = ev.str("text")
+        case "status":
+            if pending == nil && messageDraft == nil { statusText = ev.str("text") }
         case "routed":
             role = ev.str("role")
             modelAbbrev = Self.abbrev(ev.str("model"))
@@ -2425,6 +2512,14 @@ final class OverlayModel: ObservableObject {
             turnModel = ev.str("model")
             turnRouteRole = ev.str("role")
             turnRouteReason = ev.str("reason")
+            let r = ev.str("route")
+            turnRoute = r.isEmpty ? nil : r
+            let lr = ev.str("laya_reason")
+            turnLayaReason = lr.isEmpty ? nil : lr
+            turnLayaFlaggedPrivate = ev.bool("laya_flagged_private")
+            turnMaskedEntitiesCount = ev.int("masked_entities_count")
+            let pl = ev.str("provider_label")
+            turnProviderLabel = pl.isEmpty ? nil : pl
             turnNeededTools = ev.bool("needs_tools")
             if routeSource == "air_router" {
                 activity.append("Air router - \(role)")
@@ -2432,6 +2527,19 @@ final class OverlayModel: ObservableObject {
                 activity.append("Air router unavailable - local fallback")
             }
             phase = ev.bool("needs_tools") ? .working : .streaming
+        case "provenance":
+            let r = ev.str("route")
+            if !r.isEmpty { turnRoute = r }
+            let lr = ev.str("laya_reason")
+            if !lr.isEmpty { turnLayaReason = lr }
+            if let flagged = ev.payload["laya_flagged_private"] as? Bool {
+                turnLayaFlaggedPrivate = flagged
+            }
+            if let count = ev.payload["masked_entities_count"] as? Int {
+                turnMaskedEntitiesCount = count
+            }
+            let pl = ev.str("provider_label")
+            if !pl.isEmpty { turnProviderLabel = pl }
         case "tool_call":
             let mark = ["allow": "ok", "confirm": "needs ok", "deny": "blocked"][ev.str("decision")] ?? ""
             activity.append("\(ev.str("name")) — \(mark)")
@@ -2511,6 +2619,7 @@ final class OverlayModel: ObservableObject {
             let cid = ev.str("id")
             if let idx = turnToolCalls.lastIndex(where: { $0.callId == cid }) {
                 turnToolCalls[idx].result = ev.str("result")
+                turnToolCalls[idx].finished = true
                 // Only present when the tool itself recorded something about
                 // its own internals (debug_capture.record) — most tools never
                 // set this. Each entry is {"kind": "source"|"model_call", ...}.
@@ -2757,6 +2866,84 @@ final class OverlayModel: ObservableObject {
         submit()
     }
 
+    /// Offers 1-click "Retry with Cloud" on a finished local assistant reply whenever
+    /// a cloud provider is configured and we have the original user prompt.
+    func offersRetryWithCloud(_ turn: Turn) -> Bool {
+        guard cloudConfigured, !turn.isError, turn.nodeResultID == nil,
+              conversationSettled, !corpusBusy,
+              turn.route != "cloud",
+              let prompt = promptForTurn(turn), !prompt.isEmpty,
+              !QueuedPrompt.endsWithHistoryMarker(prompt) else { return false }
+        return true
+    }
+
+    private func promptForTurn(_ turn: Turn) -> String? {
+        if let saved = turn.sourcePrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
+            return saved
+        }
+        guard let idx = turns.firstIndex(where: { $0.id == turn.id }), idx > 0 else { return nil }
+        for i in stride(from: idx - 1, through: 0, by: -1) where turns[i].role == "user" {
+            let trimmed = turns[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    /// Opens the inline consent preview for "Retry with Cloud", fetching the local
+    /// PII-masked preview (`POST /inference/cloud/preview_mask`, zero network calls).
+    func beginCloudRetryPreview(for turn: Turn) {
+        guard offersRetryWithCloud(turn), let prompt = promptForTurn(turn) else { return }
+        if cloudRetryTurnID == turn.id && !cloudRetryLoading {
+            cancelCloudRetry()
+            return
+        }
+        cloudRetryTurnID = turn.id
+        cloudRetryPreview = nil
+        cloudRetryLoading = true
+        onResize()
+        let reason = turn.layaReason ?? ""
+        let flagged = turn.layaFlaggedPrivate
+        Task { [weak self] in
+            guard let self else { return }
+            let preview = await self.client.previewCloudMask(
+                prompt: prompt, layaReason: reason, layaFlaggedPrivate: flagged)
+            guard self.cloudRetryTurnID == turn.id else { return }
+            self.cloudRetryLoading = false
+            self.cloudRetryPreview = preview ?? HarborClient.CloudMaskPreview(
+                cloudConfigured: self.cloudConfigured,
+                providerLabel: "Cloud",
+                modelID: "",
+                maskedPrompt: prompt,
+                maskedEntitiesCount: 0,
+                flaggedPrivate: flagged,
+                layaReason: reason,
+                routerStatus: "not_loaded"
+            )
+            self.onResize()
+        }
+    }
+
+    func cancelCloudRetry() {
+        cloudRetryTurnID = nil
+        cloudRetryPreview = nil
+        cloudRetryLoading = false
+        onResize()
+    }
+
+    /// Runs the user-consented cloud retry for `turn` with `forceCloud` + `cloudConsentConfirmed`.
+    func confirmRetryWithCloud(for turn: Turn) {
+        guard offersRetryWithCloud(turn), let prompt = promptForTurn(turn) else { return }
+        cloudRetryTurnID = nil
+        cloudRetryPreview = nil
+        cloudRetryLoading = false
+        let submission = QueuedPrompt(text: prompt, image: nil, imageName: nil,
+                                      researchMode: false,
+                                      forceCloud: true, cloudConsentConfirmed: true)
+        let dispatch = submissionState.submit(submission)
+        syncQueue()
+        if let dispatch { start(dispatch) }
+    }
+
     private func completeSubmission(_ dispatchID: UInt64) {
         let next = submissionState.complete(dispatchID)
         syncQueue()
@@ -2770,6 +2957,12 @@ final class OverlayModel: ObservableObject {
         turn.routeRole = turnRouteRole
         turn.routeReason = turnRouteReason
         turn.routeSource = routeSource.isEmpty ? nil : routeSource
+        turn.route = turnRoute
+        turn.layaReason = turnLayaReason
+        turn.layaFlaggedPrivate = turnLayaFlaggedPrivate
+        turn.maskedEntitiesCount = turnMaskedEntitiesCount
+        turn.providerLabel = turnProviderLabel
+        turn.sourcePrompt = turnSourcePrompt
         turn.neededTools = turnNeededTools
         turn.tokPerSec = tokPerSec > 0 ? tokPerSec : nil
         turn.startedAt = turnStartedAt
@@ -2839,6 +3032,49 @@ final class OverlayModel: ObservableObject {
     // see handleAssistantEvent's "reminder" case.
     private let assistantDelivery = AssistantDelivery()
 
+    /// Exponential backoff for /assistant/events SSE reconnects when the stream
+    /// fails without delivering an event (backend down/restarting). Routine
+    /// server rotations reconnect calmly after 1 s.
+    static func sseReconnectDelay(consecutiveFailures: Int) -> TimeInterval {
+        guard consecutiveFailures > 0 else { return 1 }
+        switch consecutiveFailures {
+        case 1: return 2
+        case 2: return 4
+        case 3: return 8
+        case 4: return 15
+        default: return 30
+        }
+    }
+
+    /// Adaptive fallback cadence for sync-progress checks between SSE `changed`
+    /// pushes: responsive while the notch is open, calm when collapsed.
+    static func syncProgressPollInterval(pollIndex: Int, collapsed: Bool,
+                                         dailySummaryRunning: Bool) -> TimeInterval {
+        if collapsed && !dailySummaryRunning { return 15 }
+        switch pollIndex {
+        case ...1: return 1.5
+        case 2: return 2.5
+        case 3: return 4
+        default: return 5
+        }
+    }
+
+    private var assistantNap: Task<Void, Never>?
+    private var assistantWakeObserver: NSObjectProtocol?
+    private var syncProgressNap: Task<Void, Never>?
+
+    /// Wake the SSE reconnect backoff immediately (on system wake or when
+    /// backend reachability recovers).
+    func wakeAssistantStream() {
+        assistantNap?.cancel()
+    }
+
+    /// Wake any active sync-progress check immediately when SSE pushes a
+    /// `changed` event or when the notch expands.
+    func wakeSyncProgress() {
+        syncProgressNap?.cancel()
+    }
+
     func startAssistant() {
         // Nudge notification buttons (Useful / Not now / Wrong / Undo / Do it)
         // route back here on the main actor.
@@ -2849,19 +3085,40 @@ final class OverlayModel: ObservableObject {
                                 fromNotification: true)
         }
         Notifications.registerNudgeCategories()
+        if assistantWakeObserver == nil {
+            assistantWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.wakeAssistantStream()
+                    self?.wakeSyncProgress()
+                }
+            }
+        }
         assistantTask = Task { [weak self] in
+            var consecutiveFailures = 0
             while !Task.isCancelled {
                 guard let self else { return }
+                var sawEvent = false
                 await self.client.assistantEvents { [weak self] ev in
                     guard let self else { return false }
+                    sawEvent = true
                     return await self.assistantDelivery.handle(ev, client: self.client,
                         perform: { await self.handleAssistantEvent($0) },
                         calendar: { await self.handleCalendarAction($0) },
                         reconcileReminder: { await self.reconcileReminderAction($0) })
                 }
-                // Stream ended (routine server rotation or backend restart) —
-                // back off, then re-subscribe. Backend actions wait out this gap.
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                consecutiveFailures = sawEvent ? 0 : consecutiveFailures + 1
+                // Routine server rotation reconnects cleanly; disconnects back
+                // off exponentially and wake immediately on system wake.
+                let delay = Self.sseReconnectDelay(consecutiveFailures: consecutiveFailures)
+                let nap = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                self.assistantNap = nap
+                await nap.value
+                if self.assistantNap == nap { self.assistantNap = nil }
+                if nap.isCancelled { consecutiveFailures = 0 }
             }
         }
     }
@@ -2931,6 +3188,8 @@ final class OverlayModel: ObservableObject {
     }
 
     private func stopSyncProgress() {
+        syncProgressNap?.cancel()
+        syncProgressNap = nil
         sourceSyncTask?.cancel()
         sourceSyncTask = nil
         sourceSyncID = UUID()
@@ -2953,10 +3212,11 @@ final class OverlayModel: ObservableObject {
         dailySyncLabel = "Checking synced data…"
         sourceSyncTask = Task { [weak self] in
             // Bounded: 10 minutes overall (a local brief can take minutes), or
-            // 5 unanswered polls in a row. A downed service must not be polled
-            // at 1 Hz for the rest of the session.
+            // 5 unanswered polls in a row. Driven primarily by SSE `changed`
+            // wakeups with an adaptive fallback backoff instead of 1 Hz polling.
             let deadline = Date().addingTimeInterval(600)
             var misses = 0
+            var pollIndex = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 let status = await self.client.assistantSyncStatus(sources: wanted)
@@ -2995,7 +3255,16 @@ final class OverlayModel: ObservableObject {
                     }
                 }
                 self.onResize()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let interval = Self.syncProgressPollInterval(pollIndex: pollIndex,
+                                                             collapsed: self.collapsed,
+                                                             dailySummaryRunning: self.dailySummaryRunning)
+                pollIndex += 1
+                let nap = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                }
+                self.syncProgressNap = nap
+                await nap.value
+                if self.syncProgressNap == nap { self.syncProgressNap = nil }
             }
         }
     }
@@ -3138,7 +3407,9 @@ final class OverlayModel: ObservableObject {
         // Durable Calendar actions only execute through the claimed bridge.
         switch ev.type {
         case "hello", "heartbeat": return true
-        case "changed": NotificationCenter.default.post(name: .harborAssistantChanged, object: nil)
+        case "changed":
+            wakeSyncProgress()
+            NotificationCenter.default.post(name: .harborAssistantChanged, object: nil)
         case "calendar_action_unknown":
             return await Notifications.deliver(id: ev.str("event_id") + ":unknown",
                 title: "Calendar outcome unknown", body: ev.str("error"))
@@ -3233,7 +3504,7 @@ final class OverlayModel: ObservableObject {
             // conversation's header before Return. A build without WhatsApp never opens
             // it: that build's service lists no WhatsApp and never asks, and an ask anyway
             // gets no answer, which the service reports as unconfirmed.
-            guard BuildFeatures.whatsApp else { break }
+            guard BuildFeatures.whatsApp && BuildFeatures.whatsAppSend else { break }
             WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"),
                                 name: ev.str("name"))
         case "screen_snapshot": ScreenBridge.receive(ev.type, ev.payload)

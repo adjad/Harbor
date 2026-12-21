@@ -7,8 +7,8 @@ the README now covers the product. For the long-form system reference see
 
 ## What it does
 
-**Chat overlay — ⌥Space.** A top-centre panel with four tabs (Ask, Brief, Day and Meet) that
-adapts to your display. On a MacBook with a notch it hangs from the notch: collapsed it is a
+**Chat overlay — ⌥Space.** A top-centre panel with three fixed tabs (Ask, Brief and Day)
+plus up to two optional tabs chosen from Meet, Study and Ideate, adapting to your display. On a MacBook with a notch it hangs from the notch: collapsed it is a
 small black bar wrapped around the camera housing, and hovering it opens the panel. On a Mac
 without a notch (M1 Air, 13" Pro, iMac) nothing is drawn: the menu-bar icon is the anchor and
 carries the status (working, due today, setup unfinished), and pushing the pointer against the
@@ -26,8 +26,9 @@ failable: **T0** literal matches (~1 ms), **T1** BM25 lexical, **T2** semantic
 Deliberately not ⌘F — Carbon would claim that system-wide and break native find
 everywhere. Never swaps the resident chat model.
 
-**Research mode.** Toggle **Research** in the chat header, enter a question, and
-Harbor opens an editable plan in a separate report window. The orchestrator runs an
+**Research mode.** Type `/research` (or open Research from the Harbor window), enter a
+question, and Harbor shows an editable plan inside the notch's Research mode, then streams
+the run and finished report (with saved jobs kept in the Harbor window's Research Library). The orchestrator runs an
 iterative, multi-round search loop — it keeps searching only the subquestions
 that still lack independent-source coverage, checks sources for topical
 relevance before fetching, and stops once coverage is met, two rounds add
@@ -204,7 +205,7 @@ Hitting the API directly:
 
 ```bash
 curl -sN localhost:8765/agent -H 'Content-Type: application/json' \
-  -d '{"prompt":"what is on my screen?"}'
+  -d '{"prompt":"what is on my calendar today?"}'
 ```
 
 `/agent` routes the request and streams SSE events: `session`, `routed`, `delta`,

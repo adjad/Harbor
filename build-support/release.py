@@ -23,7 +23,7 @@ import time
 from urllib.parse import quote
 
 import engine as engine_build
-from pipeline import (BoundReleaseAssets, BuildError, CONFIG, GitHubReleaseUploader, ROOT, SUPPORT, archive, clean_env,
+from pipeline import (BoundReleaseAssets, BuildError, CONFIG, GitHubReleaseUploader, ROOT, SUPPORT, clean_env,
                       git, inventory, json_write, relocation_smoke, distribution_roundtrip,
                       validate_native, validate_structure, verify_artifacts, signing_targets, verify_bundle_signature, scan_host_paths)
 
@@ -399,7 +399,12 @@ def entitlement_role(bundle, target, main_executable=None):
                        else Path(main_executable))
     if target in (bundle, main_executable):
         return "app"
-    return "engine" if engine_build.is_engine_target(bundle, target) else "python"
+    # macOS codesign embeds --entitlements only on executables (MH_EXECUTE) and
+    # app bundles, silently omitting them on .dylib/.so/dSYM targets. Only the
+    # engine's real interpreter executable gets engine.entitlements; nested
+    # engine libraries carry empty entitlements (the "python" role) so
+    # verify_signed_entitlements matches what codesign actually writes.
+    return "engine" if engine_build.is_engine_python(bundle, target) else "python"
 
 
 def developer_sign(runner, bundle, identity, keychain, entitlements):
@@ -522,6 +527,26 @@ def _macho_identity(data):
     return {"universal": slices, "fat64": fat64}
 
 
+_MH_DSYM = 10
+
+
+def _is_dsym_macho(data):
+    """True for a thin Mach-O dSYM companion file (filetype MH_DSYM).
+
+    codesign signs dSYM companion files as generic files in extended attributes
+    without an embedded LC_CODE_SIGNATURE or __LINKEDIT segment, leaving the
+    regular file bytes untouched; hashing the full data fork is therefore
+    stronger and exact across signing."""
+    formats = {
+        b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">",
+        b"\xce\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xce": ">",
+    }
+    endian = formats.get(data[:4])
+    if endian is None or len(data) < 16:
+        return False
+    return struct.unpack_from(endian + "I", data, 12)[0] == _MH_DSYM
+
+
 def signature_insensitive_inventory(bundle):
     bundle = Path(bundle)
     root = bundle.lstat()
@@ -541,11 +566,12 @@ def signature_insensitive_inventory(bundle):
         elif stat.S_ISREG(info.st_mode):
             data = path.read_bytes()
             value = {"mode": stat.S_IMODE(info.st_mode)}
-            if data[:4] in {
+            if (data[:4] in {
                     b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
                     b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
                     b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
-                    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}:
+                    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
+                    and not _is_dsym_macho(data)):
                 value["macho"] = _macho_identity(data)
             else:
                 value.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
@@ -681,7 +707,10 @@ def sign_notarize_and_staple(runner, private, prepared, bundle, expected_invento
         # proven by starting the engine under this signature, so a signed build never skips it.
         relocation_smoke(runner, bundle, require_engine_smoke=True)
         submission = private / "notarization.zip"
-        archive(bundle, submission, meta["source_epoch"])
+        # Apple's notarytool requires ditto so macOS metadata and extended-attribute
+        # signatures (e.g. generic dSYM companions) survive submission intact.
+        runner.run("archive-notarization-submission", ["ditto", "-c", "-k", "--sequesterRsrc",
+            "--keepParent", bundle, submission])
         # API key content and private args never appear in command/output logs.
         try:
             result = subprocess.run(["xcrun", "notarytool", "submit", str(submission), "--key", str(api_key),

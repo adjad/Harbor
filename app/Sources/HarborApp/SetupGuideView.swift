@@ -60,6 +60,9 @@ struct SetupStatus: Decodable {
     let hardware: Hardware
     let omlx: Omlx
     let bundledEngine: BundledEngine?
+    var hostMacos: String? = nil
+    var engineMinimumMacos: String? = nil
+    var bundledEngineSupported: Bool? = nil
     let models: Models
     let roles: [RoleRow]
     let engines: [Engine]
@@ -72,6 +75,36 @@ struct SetupStatus: Decodable {
     /// Harbor can answer: a ready local model, or nothing to download. The one rule
     /// for finishing setup, the menu, the setup cue and the readers.
     static func canAnswer(ready: Bool, remoteOnly: Bool) -> Bool { ready || remoteOnly }
+
+    /// External local servers (Ollama, LM Studio, llama.cpp, etc.) currently answering on loopback.
+    var runningExternalLocalEngines: [Engine] {
+        engines.filter { $0.id != "omlx" && $0.running && $0.port != nil }
+    }
+
+    /// True when the host macOS is below the bundled AI engine's macOS floor (Option A:
+    /// app runs on macOS 14.0+, built-in engine needs macOS 26.2+), so onboarding guides
+    /// the user to Ollama / LM Studio or a cloud key before any model download.
+    var isOlderMacosForBundledEngine: Bool {
+        let supported = bundledEngineSupported ?? bundledEngine?.available ?? true
+        guard !supported else { return false }
+        let intelCheck = checks.contains { $0.id == "engine" && $0.detail.contains("Apple silicon") }
+        guard !intelCheck else { return false }
+        if checks.contains(where: { $0.id == "engine" && $0.action == "unsupported_macos" }) {
+            return true
+        }
+        let needed = engineMinimumMacos ?? bundledEngine?.minimumMacos
+        let reason = bundledEngine?.unavailableReason ?? ""
+        return needed != nil && reason.lowercased().contains("macos")
+    }
+
+    /// Plain-language explanation naming this Mac's OS version and the bundled engine's floor.
+    var unsupportedMacosSummary: String {
+        let needed = engineMinimumMacos ?? bundledEngine?.minimumMacos ?? "26.2"
+        if let host = hostMacos, !host.isEmpty {
+            return "Your Mac is on macOS \(host). The built-in AI engine requires macOS \(needed)+, so choose:"
+        }
+        return "The built-in AI engine requires macOS \(needed)+, so choose:"
+    }
 
     /// Harbor is set to use the oMLX app this Mac already has (a fresh install picks it
     /// when oMLX.app is installed), at least one role runs on it, and it isn't ready
@@ -919,6 +952,9 @@ struct SetupGuideView: View {
                 modelSection(status)
                 searchSection(status)
                 otherEnginesSection(status)
+                if status.remoteOnly != true {
+                    OnboardingSmartHybridCard(refreshes: true, palette: palette)
+                }
                 testSection(status)
             } else if model.loading {
                 HStack(spacing: 8) {
@@ -1067,7 +1103,10 @@ struct SetupGuideView: View {
                     Text(folder).font(.harbor(.footnote, design: .monospaced)).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                action("Open engine settings") { model.open(s.omlx.adminUrl) }
+                // The headless built-in engine has no dashboard (admin_url ""): the folder above is the whole step.
+                if !s.omlx.adminUrl.isEmpty {
+                    action("Open engine settings") { model.open(s.omlx.adminUrl) }
+                }
             }
         }
     }

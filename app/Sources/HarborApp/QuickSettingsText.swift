@@ -81,50 +81,52 @@ struct EncoderResidency: Equatable {
     }
 }
 
-/// Quick settings shows one section at a time. Every setting lives in exactly one.
-/// Six sections: the everyday ones lead with what most people change (Apps is
-/// where the owner picks the chats Harbor reads), and everything else waits
-/// under Advanced, in groups that start closed.
+/// Quick settings shows one section at a time. Five single-row tabs group every
+/// setting by mental model: General, Schedule, Models, Accounts, and Privacy.
+/// Rare knobs and technical plumbing sit behind clean sub-pages or disclosures,
+/// and instant search jumps straight to any setting.
 enum QuickSettingsSection: String, CaseIterable, Identifiable {
-    case general, brief, models, apps, privacy, advanced
+    case general, schedule, models, accounts, privacy
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general: return "General"
-        case .brief: return "Brief"
+        case .schedule: return "Schedule"
         case .models: return "Models"
-        case .apps: return "Apps"
+        case .accounts: return "Accounts"
         case .privacy: return "Privacy"
-        case .advanced: return "Advanced"
         }
     }
 
-    /// What's inside, for the button's tooltip and VoiceOver: a section's name
-    /// alone doesn't say where Text size went.
+    /// What's inside, for the button's tooltip and VoiceOver.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Text size, Read answers aloud, Voice, Speaking rate, Tabs, and About Harbor: version, help and the privacy policy"
-        case .brief: return "Daily summary, Brief updates, your working and quiet hours, and Harbor's plan on your calendar"
-        case .models: return "The engine, the model for each kind of work, Save power, Save memory, local apps, cloud keys, "
-            + "the setup guide, and model folders and GPU power limits"
-        case .apps: return (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
-            + ": connect, pick the chats Harbor reads, and disconnect and erase"
-        case .privacy: return "Full access, acting for you, your Google accounts, Mac permissions and the privacy policy"
-        case .advanced: return "Sampling, idle unloading and Model memory; standing rules, what Harbor reads and learns, "
-            + "and the encrypted vault; reply details, human-sounding replies and marking mail Harbor drafts; "
-            + "background activity; Setup and Memory; the chat debug log, reporting a problem and Reset Harbor"
+        case .general: return "Open at login, Text size, Ask shortcut, Read answers aloud, Voice, Speaking rate, Extra tabs, Reply & drafting options, and About Harbor"
+        case .schedule: return "Daily summary, Brief refresh schedule, your working and quiet hours, calendar sync, and Text me alerts"
+        case .models: return "Local only, Smart Hybrid, and Full Cloud modes, General use and Coding models, Save power, Save memory, local apps, cloud routing, Setup guide, and Engine & tuning (model folders, GPU power limits, sampling, idle unloading)"
+        case .accounts: return "Google accounts, " + (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
+            + ", People can ask Harbor, and iPhone companion pairing"
+        case .privacy: return "Full access, Act for me, standing rules, Mac permissions, what Harbor reads and learns, Local request log, encrypted vault, troubleshooting, and Reset settings to defaults"
         }
     }
 
-    /// The switcher's rows: all on one line where they fit, otherwise two rows of three.
-    static let firstRow: [QuickSettingsSection] = [.general, .brief, .models]
-    static let secondRow: [QuickSettingsSection] = [.apps, .privacy, .advanced]
+    /// Five sections fit cleanly on one row; narrow 320 pt panels fall back to 3 + 2.
+    static let firstRow: [QuickSettingsSection] = [.general, .schedule, .models]
+    static let secondRow: [QuickSettingsSection] = [.accounts, .privacy]
 
-    /// Sections that were merged away, and the one each now lives in, so a saved
-    /// choice or a deep link from before still lands on the same settings.
-    static let merged: [String: QuickSettingsSection] = ["voice": .general, "power": .models, "google": .privacy]
+    /// Legacy section names redirected to where their settings now live, so a saved
+    /// choice or deep link from before lands on the right tab.
+    static let merged: [String: QuickSettingsSection] = [
+        "voice": .general,
+        "brief": .schedule,
+        "power": .models,
+        "apps": .accounts,
+        "phone": .accounts,
+        "google": .accounts,
+        "advanced": .privacy,
+    ]
 
     /// The section last shown. A Text size change rebuilds the panel, and it must
     /// not throw the person back to General.
@@ -138,8 +140,190 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
 }
 
-/// The groups under Advanced. Each starts closed, so the section opens as a short
-/// list of names; a render fixture may open them all.
+/// Sub-pages inside General.
+enum NotchGeneralPage: String, Equatable {
+    case overview, replies
+}
+
+/// Sub-pages inside Schedule.
+enum NotchSchedulePage: String, Equatable {
+    case overview, textMe
+}
+
+/// Sub-pages inside Accounts. Platforms from GET /platforms use `.platform(id)`.
+enum NotchAccountsPage: Equatable {
+    case overview
+    case google
+    case platform(String)
+    case delegate
+    case phone
+}
+
+/// Sub-pages inside Privacy.
+enum NotchPrivacyPage: String, Equatable {
+    case overview, standingRules
+}
+
+/// Destination used by instant Settings search to open the exact tab and sub-page.
+struct QuickSettingsRoute: Equatable {
+    var section: QuickSettingsSection
+    var generalPage: NotchGeneralPage = .overview
+    var schedulePage: NotchSchedulePage = .overview
+    var modelsPage: NotchModelsPage = .overview
+    var accountsPage: NotchAccountsPage = .overview
+    var privacyPage: NotchPrivacyPage = .overview
+    var openTroubleshooting = false
+    var openGoogleAdvanced = false
+}
+
+/// One searchable setting entry for the notch Settings search bar.
+struct QuickSettingsSearchEntry: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let breadcrumb: String
+    let keywords: String
+    let route: QuickSettingsRoute
+}
+
+enum QuickSettingsSearchIndex {
+    static var all: [QuickSettingsSearchEntry] { [
+        // General
+        .init(id: "login", title: "Open Harbor when you log in", detail: "Launch at login",
+              breadcrumb: "General", keywords: "login startup boot launch",
+              route: .init(section: .general)),
+        .init(id: "text-size", title: "Text size", detail: "Default, Large, Extra large",
+              breadcrumb: "General", keywords: "font size zoom scale accessibility",
+              route: .init(section: .general)),
+        .init(id: "ask-shortcut", title: "Ask shortcut", detail: "Global hotkey to open Ask",
+              breadcrumb: "General", keywords: "hotkey shortcut keybind keyboard",
+              route: .init(section: .general)),
+        .init(id: "voice", title: "Read answers aloud & Voice", detail: "Speech mode, macOS voice picker, speaking rate",
+              breadcrumb: "General", keywords: "voice speech tts audio speak rate novelty",
+              route: .init(section: .general)),
+        .init(id: "extra-tabs", title: "Extra tabs", detail: "Choose up to 2 tabs (Study, Meet, Ideate)",
+              breadcrumb: "General", keywords: "wildcard study meet ideate sketch tabs",
+              route: .init(section: .general)),
+        .init(id: "replies", title: "Reply & drafting options", detail: "Human-sounding replies, AI mail line, reply details",
+              breadcrumb: "General › Replies", keywords: "draft humanizer email signature debug reply details mark mail",
+              route: .init(section: .general, generalPage: .replies)),
+        .init(id: "about", title: "About Harbor & updates", detail: "Version, automatic updates, help, GitHub issue, terms",
+              breadcrumb: "General", keywords: "version update sparkle about help github bug privacy terms licenses acknowledgements",
+              route: .init(section: .general)),
+        .init(id: "setup-memory", title: "Setup & Memory links", detail: "Re-open onboarding, Memory, and Research",
+              breadcrumb: "Privacy › System", keywords: "setup onboarding permissions memory research about you",
+              route: .init(section: .privacy, openTroubleshooting: true)),
+
+        // Schedule
+        .init(id: "daily-summary", title: "Daily summary", detail: "Morning and evening recap times",
+              breadcrumb: "Schedule", keywords: "brief morning evening summary",
+              route: .init(section: .schedule)),
+        .init(id: "brief-updates", title: "Refresh schedule", detail: "Automatic or custom 24-hour refresh grid",
+              breadcrumb: "Schedule", keywords: "brief updates hours 24h custom grid schedule",
+              route: .init(section: .schedule)),
+        .init(id: "working-hours", title: "Working hours & days", detail: "When Harbor plans your day",
+              breadcrumb: "Schedule", keywords: "working hours days schedule mon fri",
+              route: .init(section: .schedule)),
+        .init(id: "quiet-hours", title: "Quiet hours", detail: "Hold notifications while you sleep",
+              breadcrumb: "Schedule", keywords: "quiet sleep dnd notifications move offers",
+              route: .init(section: .schedule)),
+        .init(id: "calendar-sync", title: "Add Harbor's plan to your calendar", detail: "Sync planned blocks to a calendar",
+              breadcrumb: "Schedule", keywords: "calendar sync eventkit day plan",
+              route: .init(section: .schedule)),
+        .init(id: "text-me", title: "Text me alerts", detail: "Self-texting via Messages, categories & test text",
+              breadcrumb: "Schedule › Text me", keywords: "text me sms imessage messages alert reminders deadlines urgent",
+              route: .init(section: .schedule, schedulePage: .textMe)),
+
+        // Models
+        .init(id: "inference-mode", title: "How Harbor answers", detail: "Local only, Smart Hybrid, or Full Cloud",
+              breadcrumb: "Models", keywords: "local hybrid cloud gemini openrouter openai anthropic api key everything",
+              route: .init(section: .models, modelsPage: .overview)),
+        .init(id: "model-choices", title: "General use & Coding models", detail: "Pick a model for each kind of work",
+              breadcrumb: "Models", keywords: "model picker general coding gemma qwen",
+              route: .init(section: .models, modelsPage: .overview)),
+        .init(id: "power-saver", title: "Save power & Save memory", detail: "Battery saver and idle chat memory saver",
+              breadcrumb: "Models", keywords: "power battery memory saver ram",
+              route: .init(section: .models, modelsPage: .overview)),
+        .init(id: "local-app", title: "Local app (oMLX / Ollama)", detail: "Address, API prefix, context window, tool calling",
+              breadcrumb: "Models › Local app", keywords: "omlx ollama local app endpoint prefix context window tool calling",
+              route: .init(section: .models, modelsPage: .local)),
+        .init(id: "cloud-routing", title: "Advanced cloud routing", detail: "Super Model, endpoint, API key & per-role routing",
+              breadcrumb: "Models › Cloud", keywords: "cloud super model endpoint api key custom consent roles",
+              route: .init(section: .models, modelsPage: .cloud)),
+        .init(id: "engine-tuning", title: "Engine & tuning", detail: "Model folders, GPU power limits, sampling, idle unload, RAM",
+              breadcrumb: "Models › Engine & tuning", keywords: "gpu power limits watts folder path sampling temperature top-p top-k idle unload memory ram",
+              route: .init(section: .models, modelsPage: .advanced)),
+        .init(id: "setup-guide", title: "Setup guide", detail: "Check engine, downloads, and first-run setup",
+              breadcrumb: "Models › Setup guide", keywords: "setup guide onboarding engine download",
+              route: .init(section: .models, modelsPage: .setup)),
+
+        // Accounts
+        .init(id: "google", title: "Google accounts", detail: "Gmail, Calendar, Tasks, Drive & Workspace tools",
+              breadcrumb: "Accounts › Google", keywords: "google gmail calendar tasks drive docs oauth workspace mcp client secret",
+              route: .init(section: .accounts, accountsPage: .google)),
+        .init(id: "google-advanced", title: "Custom OAuth client & MCP", detail: "Workspace MCP server, Mail dedup, own client ID/secret",
+              breadcrumb: "Accounts › Google", keywords: "oauth client secret id mcp dedup workspace",
+              route: .init(section: .accounts, accountsPage: .google, openGoogleAdvanced: true)),
+        .init(id: "apps", title: BuildFeatures.whatsApp ? "WhatsApp, Slack & Discord" : "Slack & Discord",
+              detail: "Connect messaging apps and pick chats Harbor reads",
+              breadcrumb: "Accounts",
+              keywords: (BuildFeatures.whatsApp ? "whatsapp " : "") + "slack discord chat token full disk access messaging apps",
+              route: .init(section: .accounts, accountsPage: .overview)),
+        .init(id: "delegate", title: "People can ask Harbor", detail: "Slack/Discord free-time assistant bot",
+              breadcrumb: "Accounts › Assistant bot", keywords: "delegate bot free time people ask meeting away channel",
+              route: .init(section: .accounts, accountsPage: .delegate)),
+        .init(id: "phone", title: "iPhone companion", detail: "Tailscale status, QR pairing & paired devices",
+              breadcrumb: "Accounts › iPhone", keywords: "phone iphone qr tailscale gateway pair revoke mobile",
+              route: .init(section: .accounts, accountsPage: .phone)),
+
+        // Privacy
+        .init(id: "full-access", title: "Full access", detail: "Run routine commands and file changes without asking",
+              breadcrumb: "Privacy", keywords: "full access autonomous amber safety",
+              route: .init(section: .privacy)),
+        .init(id: "act-for-me", title: "Let Harbor act for me", detail: "Proactive actions with Undo",
+              breadcrumb: "Privacy", keywords: "act for me proactive undo",
+              route: .init(section: .privacy)),
+        .init(id: "standing-rules", title: "Standing rules", detail: "Always allow / Always block rules",
+              breadcrumb: "Privacy › Standing rules", keywords: "standing rules always allow block grants",
+              route: .init(section: .privacy, privacyPage: .standingRules)),
+        .init(id: "mac-permissions", title: "Mac permissions", detail: "Screen Recording, Accessibility, Full Disk Access",
+              breadcrumb: "Privacy", keywords: "mac permissions screen recording accessibility fda",
+              route: .init(section: .privacy)),
+        .init(id: "privacy-sources", title: "What Harbor reads", detail: "Browser history, Contacts, Mail, attachments, writing style",
+              breadcrumb: "Privacy", keywords: "browser history contacts mail facts shadow attachments writing style",
+              route: .init(section: .privacy)),
+        .init(id: "routines", title: "Learn my routines", detail: "Behavioral routine learning & forget",
+              breadcrumb: "Privacy", keywords: "routines learn behavior forget memory",
+              route: .init(section: .privacy)),
+        .init(id: "request-log", title: "Local request log (90 days)", detail: "Private on-device log (formerly Learn from my use)",
+              breadcrumb: "Privacy", keywords: "use log request log history delete 90 days learn from my use",
+              route: .init(section: .privacy)),
+        .init(id: "vault", title: "Encrypted vault", detail: "Encrypt local Harbor data and recovery key",
+              breadcrumb: "Privacy", keywords: "vault encrypt recovery key security",
+              route: .init(section: .privacy)),
+        .init(id: "troubleshooting", title: "System & troubleshooting", detail: "Mail history scan, debug log, report last reply, reset settings, Reset Harbor",
+              breadcrumb: "Privacy › System", keywords: "troubleshooting debug log export mail history report last reply",
+              route: .init(section: .privacy, openTroubleshooting: true)),
+        .init(id: "reset-defaults", title: "Reset settings to defaults", detail: "Resets toggleable preferences without deleting accounts or keys",
+              breadcrumb: "Privacy › System", keywords: "reset defaults restore default settings toggles",
+              route: .init(section: .privacy, openTroubleshooting: true)),
+        .init(id: "reset-harbor", title: "Reset Harbor", detail: "Clear local state and return to first-time setup",
+              breadcrumb: "Privacy › System", keywords: "reset harbor wipe start over",
+              route: .init(section: .privacy, openTroubleshooting: true)),
+    ] }
+
+    static func search(_ query: String) -> [QuickSettingsSearchEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return [] }
+        let terms = trimmed.split(separator: " ").map(String.init)
+        return all.filter { entry in
+            let haystack = "\(entry.title) \(entry.detail) \(entry.breadcrumb) \(entry.keywords)".lowercased()
+            return terms.allSatisfy { haystack.contains($0) }
+        }
+    }
+}
+
+/// The groups under Advanced (retained for QA fixtures and source compatibility).
 enum NotchAdvancedGroup: String, CaseIterable, Identifiable {
     case models, privacy, replies, background, setup, troubleshooting
 
@@ -163,7 +347,7 @@ enum NotchAdvancedGroup: String, CaseIterable, Identifiable {
         case .replies: return "Reply details, Human-sounding replies, Mark mail drafted by Harbor"
         case .background: return "Mail history (up to a year)"
         case .setup: return "Setup again, Memory and Research"
-        case .troubleshooting: return "Chat debug log, Report a problem, Reset Harbor"
+        case .troubleshooting: return "Chat debug log, Report last reply, Reset settings to defaults, Reset Harbor"
         }
     }
 }
@@ -205,7 +389,7 @@ enum QuickSettingsText {
         if pending { return (nil, "Updating · waiting for confirmation…") }
         switch on {
         case true?: return ("On", "Commands and file changes run without asking")
-        case false?: return ("Off", "Risky actions wait for you")
+        case false?: return ("Off", "Opt-in for power users · auto-runs routine commands and file changes")
         case nil: return (nil, "Not confirmed · Harbor may still act without asking")
         }
     }

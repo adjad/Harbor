@@ -134,8 +134,12 @@ struct NotchBriefView: View {
             guard today.isShowingCurrentDay, composedBrief == nil else { return }
             while !Task.isCancelled {
                 await today.refreshBriefSchedule()
-                try? await Task.sleep(for: .seconds(today.briefSchedule?.buildingFirst == true ? 20 : 120))
+                try? await Task.sleep(for: .seconds(today.briefSchedule?.buildingFirst == true ? 20 : 300))
             }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            guard today.isShowingCurrentDay, composedBrief == nil else { return }
+            Task { await today.refreshBriefSchedule() }
         }
         .onChange(of: buildingFirstBrief) { _, _ in model.onResize() }
         // Later's hours, read before the first Later needs them.

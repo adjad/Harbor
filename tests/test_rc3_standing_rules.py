@@ -131,7 +131,8 @@ def test_settings_lists_the_rules_and_only_removes(client):
     # The list sits in Privacy's "What Harbor may do", right under Full access,
     # before what Harbor reads.
     body = privacy[privacy.index("    var body: some View {"):]
-    assert body.index("fullAccessRow") < body.index("standingRulesRows") < body.index("NotchSettingsPrivacySources(")
+    assert body.index("fullAccessRow") < body.index("standingRulesLinkRow") < body.index("NotchSettingsPrivacySources(")
+    assert "case .standingRules:" in body and "standingRulesRows" in body
     section = privacy[privacy.index("@ViewBuilder private var standingRulesRows: some View"):
                       privacy.index("// MARK: What Harbor learns")]
     assert "NotchSettingsRow(StandingRule.title" in section

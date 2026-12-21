@@ -461,7 +461,10 @@ async def triage_item(item: dict, reply_fn, abort) -> tuple[str, dict | None]:
         return "ok", neutral_result(item)
     try:
         reply = await reply_fn(_system(item), material(item), abort, TOKENS)
-    except Exception:  # noqa: BLE001 — a failed call is a failed triage, retried later
+    except Exception as exc:  # noqa: BLE001 — a failed call is a failed triage, retried later
+        from service.inference.inference_errors import is_engine_unavailable
+        if is_engine_unavailable(exc):
+            return "standdown", None
         import traceback
         traceback.print_exc()
         return "failed", fallback(item) or neutral_result(item)
@@ -474,7 +477,10 @@ async def triage_item(item: dict, reply_fn, abort) -> tuple[str, dict | None]:
         # One stricter retry; then a plain sentence built by code.
         try:
             again = await reply_fn(_system(item) + "\n" + STRICT, material(item), abort, TOKENS)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            from service.inference.inference_errors import is_engine_unavailable
+            if is_engine_unavailable(exc):
+                return "standdown", None
             again = ""
         if again is None:
             return "standdown", None

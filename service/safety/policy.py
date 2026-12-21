@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -197,11 +198,11 @@ def read_only_shell_argv(cmd: str) -> tuple[str, ...] | None:
                 return None
             validated.append(path)
             paths.append(path)
-    # On Linux private state also sits in folders that are not hidden (~/snap/<browser>, an
-    # XDG folder or HARBOR_HOME the person moved), so the file tools' own checks apply too.
-    # Asked once for every path together: each question looks up all of the folders again.
-    if paths and _on_linux() and (credential_path_hit({"paths": paths}) is not None
-                                  or private_read_path_hit({"paths": paths}) is not None):
+    # Private state can also sit in folders that are not hidden (a custom HARBOR_HOME,
+    # or on Linux ~/snap/<browser> or an XDG folder), so the file tools' credential
+    # check always applies, and on Linux private_read_path_hit applies too.
+    if paths and (credential_path_hit({"paths": paths}) is not None
+                  or (_on_linux() and private_read_path_hit({"paths": paths}) is not None)):
         return None
     return tuple(validated)
 
@@ -1407,7 +1408,13 @@ def _credential_roots() -> list[Path]:
                   # /resetharbor's commit marker: its presence erases Harbor's data at the next start.
                   moe / ".reset-pending",
                   # The phone gateway's link key and paired-device secrets (pentest #20).
-                  moe / "phone_gateway"]
+                  moe / "phone_gateway",
+                  # Harbor's internal databases, synced caches, attention/workspace state,
+                  # use-log and audit log: reading them silently puts personal mail,
+                  # messages, memories and audit history into context.
+                  moe / "sessions.db", moe / "facts.db", moe / "assistant.db",
+                  moe / "mail_memory", moe / "cache", moe / "attention",
+                  moe / "daily-workspace", moe / "use-log", moe / "audit.jsonl"]
     return _linux_credential_roots(roots) if _on_linux() else roots
 
 
@@ -1416,6 +1423,13 @@ _SHELL_SECRET = [
     r"\.config/(?:gh|gcloud)\b", r"\bkeychains?\b", r"\bsecurity\s+(?:find|dump|export)-",
     r"\b(?:gmail|mcp|grants|access_mode|act_for_me(?:_asked)?)\.json\b", r"\bgoogle_workspace\b", r"\.reset-pending\b",
     r"\bphone_gateway\b", r"\bgateway-link\.key\b",
+    # Harbor's internal databases, synced caches, attention/workspace state, use-log, audit log,
+    # and references to $HARBOR_HOME.
+    r"(?<![\w-])\.moe/[^\s'\";|&()<>]*\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?(?![\w.-])",
+    r"\b(?:sessions|facts|assistant)\.db(?:-wal|-shm|-journal)?\b",
+    r"(?<![\w-])\.moe/(?:mail_memory|cache|attention|daily-workspace|use-log)(?:/|(?![\w-]))",
+    r"(?<![\w-])\.moe/audit\.jsonl(?:\.\d+)?(?![\w.-])",
+    r"\$\{?HARBOR_HOME\}?(?![\w-])",
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b", r"\.engine-moving-in\b",
@@ -1572,13 +1586,14 @@ def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool =
             return operand
         if _on_linux() and any(_LINUX_ODD_READS.search(form) for form in forms):
             return operand
-        # Harbor's databases (mail memory, sessions, facts) and their SQLite sidecars.
-        if any(_within(form, folders) and _HARBOR_DB.search(form) for form in forms):
+        # Harbor's databases (mail memory, sessions, facts), SQLite sidecars, and rotated audit logs.
+        if any(_within(form, folders) and (_HARBOR_DB.search(form) or _HARBOR_AUDIT.search(form)) for form in forms):
             return operand
     return None
 
 
 _HARBOR_DB = re.compile(r"\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$", re.IGNORECASE)
+_HARBOR_AUDIT = re.compile(r"/audit\.jsonl(?:\.\d+)?$", re.IGNORECASE)
 # iCloud Drive and the cloud-storage providers' folders (Dropbox, Google Drive)
 # hold the person's ordinary documents, though they sit in ~/Library.
 _LIBRARY_DOCUMENTS = (("mobile documents", "com~apple~clouddocs"), ("cloudstorage",))
@@ -1760,7 +1775,9 @@ def _grep_file_operands(cmd: str) -> str:
 # expand to one of them names it just as surely as spelling it out.
 _MOE_PROTECTED_NAMES = ("gmail.json", "mcp.json", "grants.json", "access_mode.json", "act_for_me.json",
                         "act_for_me_asked.json",
-                        ".reset-pending", "google_workspace", "phone_gateway")
+                        ".reset-pending", "google_workspace", "phone_gateway",
+                        "sessions.db", "facts.db", "assistant.db",
+                        "mail_memory", "cache", "attention", "daily-workspace", "use-log", "audit.jsonl")
 _SHELL_WORD_BREAK = re.compile(r"[\s'\";|&()<>`]+")
 # Shell settings under which `*`, `?` and `[...]` also match a leading dot: bash's dotglob
 # (and GLOBIGNORE, which turns dotglob on), zsh's GLOB_DOTS (any case, any underscores)
@@ -2055,6 +2072,43 @@ def _home_glob_hit(form: str, places: tuple[tuple[str, ...], ...]) -> str | None
     return None
 
 
+_HARBOR_PROTECTED_TAIL = re.compile(
+    r"^(?:(?:sessions|facts|assistant)\.db(?:-wal|-shm|-journal)?"
+    r"|[^\s/'\";|&()<>]*\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?"
+    r"|(?:mail_memory|cache|attention|daily-workspace|use-log|google_workspace|phone_gateway)"
+    r"|audit\.jsonl(?:\.\d+)?"
+    r"|(?:gmail|mcp|grants|access_mode|act_for_me(?:_asked)?)\.json"
+    r"|\.reset-pending"
+    r"|engine/base/settings\.json"
+    r")(?=$|[\s/'\";|&()<>])",
+    re.IGNORECASE,
+)
+
+
+def _harbor_home_in_shell(form: str, *, include_folder: bool) -> str | None:
+    """Catch shell commands targeting protected DBs, caches, audit logs, or the
+    folder itself under HARBOR_HOME / MOE_DIR (including custom non-~/.moe paths)."""
+    folders = list(dict.fromkeys(_harbor_folders()))
+    if not folders:
+        return None
+    home = str(Path.home()).casefold()
+    folded = form.casefold()
+    folded = folded.replace("${home}", home).replace("$home", home)
+    folded = re.sub(r"(?<![^\s'\"=:(`])~(?=/|[\s'\";|&)]|$)", lambda _: home, folded)
+    for folder in folders:
+        prefix = folder + "/"
+        pos = 0
+        while (idx := folded.find(prefix, pos)) != -1:
+            pos = idx + len(prefix)
+            rest = folded[pos:]
+            if (m := _HARBOR_PROTECTED_TAIL.match(rest)):
+                return (prefix + m.group(0))[-60:]
+        if include_folder:
+            if re.search(r"(?<![\w./-])" + re.escape(folder) + r"(?:/\.?)*(?=$|[\s'\";|&()<>])", folded):
+                return folder[-60:]
+    return None
+
+
 def shell_secret_hit(args: dict) -> str | None:
     """The credential location a shell-category call names, or None."""
     cmd = str(args.get("cmd") or "")
@@ -2065,6 +2119,7 @@ def shell_secret_hit(args: dict) -> str | None:
 
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)
+                or _harbor_home_in_shell(form, include_folder=folder)
                 or (_linux_secret_hit(form) if _on_linux() else None)
                 or (_linux_glob_reaches_passwords(form) if folder and _on_linux() else None)
                 or ((_moe_folder_hit(form) or _home_glob_hit(form, _HOME_SECRET_GLOBS)) if folder else None))
@@ -5907,6 +5962,16 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     cut_off = toggle_off_hit(tool, args)
     # The calls Linux asks about whatever the mode or grant (linux_always_asks).
     asks = linux_always_asks(tool, args)
+    # On macOS (real darwin host, never on Linux or Linux CI running Mac-reference
+    # tests via reference_platform.pin()), if sandbox-exec is unavailable, never
+    # silently auto-allow run_shell (via full_access, standing grants, or implicit
+    # read-only) — force confirmation.
+    sandbox_missing = False
+    if (category == "shell" and sys.platform == "darwin"
+            and not _on_linux() and _SIMULATED_MODE.get() is None):
+        from service.safety import shell_sandbox
+        if not shell_sandbox.usable():
+            sandbox_missing = True
 
     # A standing grant the user gave for this exact tool (and scope). Checked
     # after the floor and before the mode logic, so it can answer a repeat of a
@@ -5922,7 +5987,8 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
                 and tool not in ALWAYS_CONFIRM_TOOLS and tool not in ALWAYS_CONFIRM_FILE_TOOLS
                 and tool not in ALWAYS_CONFIRM_DELETE_TOOLS
                 and not destructive and not outbound and not secret and not cut_off
-                and not persists and not asks and not speech_saves_file(tool, args)
+                and not persists and not asks and not sandbox_missing
+                and not speech_saves_file(tool, args)
                 and grants.is_grantable(tool, args)):
             return Decision(Tier.ALLOW, f"you allowed {tool} for this target")
 
@@ -6064,6 +6130,12 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
             return Decision(Tier.ALLOW, "Harbor's own volume and playback controls run without asking")
         return Decision(Tier.CONFIRM, "a tool from an installed skill runs a command Harbor "
                         "cannot see inside — confirmed even with full access")
+
+    if sandbox_missing:
+        if read_only():
+            return Decision(Tier.DENY, "view-only: only read-only commands are allowed")
+        return Decision(Tier.CONFIRM,
+                        "macOS shell sandbox (sandbox-exec) is unavailable — confirming shell command")
 
     if full_access():
         # Auto-allow everything else; the floor and every confirm above already ran.

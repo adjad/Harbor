@@ -16,6 +16,10 @@ struct NotchSettingsApps: View {
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    /// When set, shows only this platform (used by Accounts sub-pages).
+    let onlyPlatformID: String?
+    /// Whether to include the inline "People can ask Harbor" card.
+    let showDelegate: Bool
     @StateObject private var apps: PlatformsModel
     /// The platform whose Disconnect & erase is being asked about, in its card.
     @State private var erasing: String?
@@ -35,10 +39,12 @@ struct NotchSettingsApps: View {
         + "to answer you can go to that cloud provider, including other people's messages."
 
     /// WhatsApp has no official API for a person's own account (docs/platforms.md › WhatsApp).
-    static let whatsAppNote = "WhatsApp offers no official API for an app to read your messages or send "
-        + "them for you. Harbor reads the WhatsApp app's own store and sends by opening the chat with "
-        + "WhatsApp's link and pressing Return. WhatsApp's terms may not permit this, and WhatsApp "
-        + "could restrict your account."
+    /// Reading is 100% local SQLite (Full Disk Access, zero automation/scraping); sending is
+    /// an optional Accessibility opt-in.
+    static let whatsAppNote = "WhatsApp reading is 100% local: Harbor opens WhatsApp's own SQLite database "
+        + "on this Mac read-only via Full Disk Access, with zero automation, scraping, or unofficial "
+        + "network clients. Optional sending opens WhatsApp's link and presses Return via Accessibility "
+        + "— WhatsApp's terms may not permit automated sending, so sending stays off unless you opt in."
 
     /// Disconnect & erase: what goes (service/platforms/api.py disconnect: the stored
     /// messages, the chat list and choices, learned names, Keychain items) and the
@@ -53,15 +59,19 @@ struct NotchSettingsApps: View {
     }
 
     @MainActor
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         onlyPlatformID: String? = nil, showDelegate: Bool = true) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
+        self.onlyPlatformID = onlyPlatformID
+        self.showDelegate = showDelegate
         _apps = StateObject(wrappedValue: preset.apps ?? PlatformsModel.shared)
         _picking = State(initialValue: preset.appsPicking)
     }
 
     var body: some View {
+        let visiblePlatforms = onlyPlatformID.map { id in apps.platforms.filter { $0.id == id } } ?? apps.platforms
         VStack(alignment: .leading, spacing: 12) {
             if !apps.loaded {
                 NotchSettingsChrome.card {
@@ -80,14 +90,22 @@ struct NotchSettingsApps: View {
                     }
                 }
             }
-            ForEach(apps.platforms) { platform in
-                NotchSettingsChrome.groupTitle(platform.label)
+            ForEach(visiblePlatforms) { platform in
+                if onlyPlatformID == nil {
+                    NotchSettingsChrome.groupTitle(platform.label)
+                }
                 NotchSettingsChrome.card { platformBlock(platform) }
             }
-            // MARK: Slot — "People can ask Harbor"
-            // The delegate builder's card lives in its own file
-            // (NotchSettings/NotchAppsDelegateSlot.swift) and is shown here, under the apps.
-            NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
+            if showDelegate {
+                // MARK: Slot — "People can ask Harbor"
+                NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
+            }
+        }
+        .onAppear { apps.setVisible(true) }
+        .onDisappear { apps.setVisible(false) }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            guard refreshes, apps.isVisible else { return }
+            Task { await apps.refresh() }
         }
         .task {
             guard refreshes else { return }
@@ -96,7 +114,7 @@ struct NotchSettingsApps: View {
                 await apps.loadChannels(platform.id)
             }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
                 guard !Task.isCancelled else { return }
                 await apps.refresh()
             }
@@ -125,6 +143,10 @@ struct NotchSettingsApps: View {
             if platform.setupKind == "full_disk_access" {
                 NotchSettingsChrome.hairline
                 accessRow(platform)
+                if platform.id == "whatsapp" && platform.connected {
+                    NotchSettingsChrome.hairline
+                    whatsAppSendRow(platform)
+                }
             } else {
                 ForEach(platform.fields.filter { !platform.connected || !(platform.saved[$0.account] ?? false) }) { field in
                     NotchSettingsChrome.hairline
@@ -220,10 +242,37 @@ struct NotchSettingsApps: View {
                     }
                 }
                 if !platform.connected {
-                    NotchSettingsChrome.pill("Turn on", primary: true) { Task { await apps.connect(platform.id) } }
-                        .disabled(apps.busy.contains(platform.id))
+                    NotchSettingsChrome.pill(platform.id == "whatsapp" ? "Turn on (Read-only)" : "Turn on",
+                                             primary: true) {
+                        Task { await apps.connect(platform.id, mode: platform.id == "whatsapp" ? "read_only" : nil) }
+                    }
+                    .disabled(apps.busy.contains(platform.id))
                 }
             }
+        }
+    }
+
+    /// Explicit opt-in for Accessibility-driven WhatsApp sending, kept separate from
+    /// 100% local read-only SQLite indexing.
+    private func whatsAppSendRow(_ platform: PlatformInfo) -> some View {
+        let sendingOn = platform.mode == "read_and_send"
+        let allowed = platform.sendAllowedByBuild
+        return NotchSettingsRow("Allow WhatsApp sending",
+                                help: "Reading is 100% local via Full Disk Access. Sending uses Accessibility to press Send in WhatsApp and requires explicit opt-in.",
+                                detailLines: nil) {
+            Text(!allowed ? "Read-only build: WhatsApp reading works 100% locally; automated sending is disabled."
+                 : sendingOn ? "Sending enabled (requires Accessibility). Harbor always asks on a card before sending."
+                 : "Off (read-only safe tier). Brief, Ask and Search read picked chats 100% locally.")
+        } control: {
+            Toggle("Allow WhatsApp sending", isOn: Binding(
+                get: { sendingOn },
+                set: { on in
+                    guard allowed, !apps.busy.contains(platform.id) else { return }
+                    Task { await apps.setMode(platform.id, mode: on ? "read_and_send" : "read_only") }
+                }))
+                .labelsHidden()
+                .toggleStyle(NotchSwitch())
+                .disabled(!allowed || apps.busy.contains(platform.id))
         }
     }
 

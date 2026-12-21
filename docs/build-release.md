@@ -78,6 +78,19 @@ build command (PR preview, full, release rebuild, ad-hoc rebuild), so a release 
 the engine. Moving to a new oMLX release means updating `engine-source.json`, re-running
 `engine.py lock` and refreshing the licence file together.
 
+The staged engine is headless: it runs the model server and the admin JSON API Harbor signs in
+to (model settings, Hugging Face downloads), and nothing else. `build-support/engine-prune.json`
+lists what is left out: `drop` names top-level site-packages entries (text-to-speech, web tools,
+clustering, quantisation, alternate tokenizers and grammar backends), and `drop_paths` names
+files and directories under `py/`, `omlx/` and `omlx_web/`. Those cover the browser dashboard
+(`omlx_web`, so the engine has no `/admin` page and Harbor shows no link to one), oMLX's eval
+datasets, quantiser calibration data, the unused `libpython3.11.dylib` and Tcl/Tk, tkinter, IDLE,
+ensurepip, lib2to3 and pydoc data. `engine.py` refuses a drop path that would remove a piece the
+engine, the manager or the guard overlay needs, and `ENGINE.json` records both lists. The list was
+checked against a runtime import trace of every route Harbor calls and must be re-validated with
+`scripts/engine_smoke.py` whenever the engine moves. scipy stays: `mlx_audio` resamples with it
+any audio that isn't 16 kHz.
+
 Release builds require the reviewed source pin at
 `build-support/engine.lock.json`. Create it from the exact oMLX app intended for
 the release with:
@@ -218,9 +231,10 @@ None of this has been tested under Harbor's own Developer ID signature yet: the
 signed path has never run (see "CI and explicit release hooks"). Remove an
 entitlement only after `notarize-dry-run` on macOS 26.2 or later passes a GPU
 answer and an `mx.compile` CPU-stream case without it. Entitlements take effect
-only on executables, so signing them onto the engine's `.so`/`.dylib` files
-(`developer_sign` applies the engine role to every Mach-O under the engine) is
-harmless but has no effect.
+only on executables (`codesign` silently omits `--entitlements` on `.so`/`.dylib`
+libraries), so `developer_sign` applies `engine.entitlements` specifically to
+`Contents/Resources/engine/py/bin/python3.11` and applies empty `python.entitlements`
+to nested libraries so `verify_signed_entitlements` matches what `codesign` writes.
 
 ### Licence review and notices
 
@@ -247,7 +261,7 @@ from `v0.7.0` through `v0.7.3`. Whenever `engine-source.json` / `engine.lock.jso
 oMLX release, re-check it against that release's tag and refresh it if it changed. The pinned
 release (tag, asset name, size and SHA-256) is recorded only in `build-support/engine-source.json`,
 and the selected tree in `engine.lock.json`; the image must carry the Developer ID team
-PSK5Q5T46L. Its admin UI lives in `omlx_web`. Harbor tracks the user's installed oMLX version, release
+PSK5Q5T46L. Its admin UI lives in `omlx_web` (not shipped: the engine is headless). Harbor tracks the user's installed oMLX version, release
 candidates included; the build still takes the signed release image, never the installed
 copy, because an installed app's signature can be invalidated in place.
 
@@ -737,6 +751,20 @@ are kept in `dist/candidate-notarize-dry-run/`, the notarization receipt in
 `dist/candidate-notarize-dry-run-evidence.json`; both must not exist beforehand.
 Before the first public notarized release, open that app once and try one Apple
 Events action (for example reading Mail), voice input and one local model answer.
+
+If `notarytool` returns `Invalid`, inspect Apple's per-file rejection report using
+the submission ID saved in `dist/candidate-notarize-dry-run-evidence.json`:
+
+```sh
+xcrun notarytool log <submission-id> \
+  --key /path/to/AuthKey.p8 \
+  --key-id "$HARBOR_APPLE_KEY_ID" \
+  --issuer "$HARBOR_APPLE_ISSUER_ID"
+```
+
+See [docs/store/NOTARIZATION_AND_GOOGLE_2027_PLAN.md](store/NOTARIZATION_AND_GOOGLE_2027_PLAN.md)
+for the complete Apple Developer ID setup, entitlement verification, and notarization
+checklist.
 
 ### Build provenance
 

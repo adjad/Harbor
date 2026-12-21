@@ -103,9 +103,12 @@ final class SearchModel: ObservableObject {
             ? captured.source.label
             : "\(captured.source.label) · \(captured.appName)"
         if captured.text.isEmpty {
+            let sourceName = captured.appName.trimmingCharacters(in: .whitespacesAndNewlines)
             errorText = needsAccessibility
                 ? "Harbor needs \(PrivacyNames.accessibility) permission to read this window."
-                : "Couldn't read any text from \(captured.appName)."
+                : (sourceName.isEmpty
+                    ? "Couldn't read any text from this window."
+                    : "Couldn't read any text from \(sourceName).")
         } else {
             errorText = ""
             // Fire-and-forget: for a long document (a novel-length PDF) the

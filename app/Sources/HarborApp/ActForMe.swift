@@ -348,8 +348,9 @@ enum ActForConsent {
     }
 
     /// Whether to ask after this tapped card: the service says the kind is off and not put aside.
-    @MainActor static func kindToAsk(method: String, title: String, model: ActForMeModel = .shared) async -> Kind? {
+    @MainActor static func kindToAsk(method: String, title: String, model: ActForMeModel? = nil) async -> Kind? {
         guard let kind = kind(method: method, title: title) else { return nil }
+        let model = model ?? .shared
         await model.refresh()
         guard let row = model.state?.kinds[kind.rawValue], !row.on, row.ask else { return nil }
         return kind

@@ -7,9 +7,12 @@ spread across a sentence, phrased differently than the query, and split into two
 **Goal:** a find-replacement that answers questions about what's in front of you, in
 `⌘F` time, without ever being *worse* than `⌘F`.
 
-Designed 2026-07-27. Not built. Follows the conventions in `ASSISTANT_ARCHITECTURE.md`
-(local-first, deterministic code where possible, LLM only for what only it can do,
-degrade gracefully).
+**Status:** Phases **S0–S3 are built and shipped** (`app/Sources/HarborApp/SearchPanel.swift`,
+`app/Sources/HarborApp/SearchModel.swift`, and `service/search/`). Phases **S4** (cross-app
+and Harbor-wide scope escalation, in-place highlight rects) and **S5** (opt-in rolling
+document history index) remain unbuilt design proposals. Designed 2026-07-27, following the
+conventions in `ASSISTANT_ARCHITECTURE.md` (local-first, deterministic code where possible,
+LLM only for what only it can do, degrade gracefully).
 
 ---
 
@@ -332,12 +335,15 @@ when everything else is unloaded.
 
 ---
 
-## 12. Open decisions
+## 12. Decisions (settled in S0–S3 vs. still open)
 
-1. **Accessibility permission** — acceptable to request? Without it, S0 is OCR-only and
-   noticeably worse. This is the one blocking question.
-2. **`⌘F` takeover** — ship the per-app opt-in in S0, or defer and live on `⌘⇧F` first?
-3. **History index (S5)** — build at all? It's the most valuable and most sensitive piece,
-   and it deserves its own design conversation rather than a paragraph here.
-4. **Embedder pinning** — 130MB permanently resident, outside oMLX, exempt from
-   `idle_unloader`. Confirm that's an acceptable standing cost.
+1. **Accessibility permission (settled in S0):** Requested for AX text extraction, with
+   file-native and OCR fallback when unavailable.
+2. **`⌘F` takeover (deferred):** Shipped on `⌘⇧F` only; per-app `⌘F` takeover remains
+   unbuilt.
+3. **Embedder pinning (settled in S2):** Uses `Qwen3-Embedding-0.6B-4bit-DWQ` (~320 MB) via
+   oMLX's `/v1/embeddings` endpoint and `set_keep_warm()`, rather than a separate in-process
+   model.
+4. **Scope escalation (S4) and history index (S5) (open):** Still unbuilt; the rolling
+   history index deserves its own privacy and exclusion-list design review before any work
+   starts.

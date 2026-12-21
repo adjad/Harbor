@@ -50,23 +50,25 @@ final class NotchGoogleModel: ObservableObject {
         }
     }
 
-    /// What a Google sign-in lets Harbor do, said before the browser opens. It
-    /// follows the scopes the sign-in asks for (service/gmail_source.py
-    /// _consent_scopes and google_workspace.WORKSPACE_SCOPES): read-only for all
-    /// but Google Tasks, which Harbor can change. It makes no "on this Mac" claim:
-    /// with a cloud model, what Harbor reads goes to that provider.
+    /// Primary 1-click button label for built-in Desktop PKCE OAuth.
+    nonisolated static let continueTitle = "Continue with Google"
+
+    /// What a Google sign-in lets Harbor do, said before the browser opens. Initial
+    /// 1-click sign-in requests minimal read-only Gmail and Calendar scopes first;
+    /// Drive, Docs, Sheets, Slides, Tasks and sending upgrade only when enabled.
     nonisolated static let consentText =
-        "Reads Gmail, Calendar, Drive files, Docs, Sheets, Slides, Google Chat, Contacts and Tasks. "
-        + "Can add, complete, edit and delete Google Tasks, the same way it changes your reminders."
+        "Starts with read-only Gmail and Google Calendar. "
+        + "Upgrade anytime for Drive, Docs, Sheets, Slides, Chat, Contacts or Google Tasks."
 
     var consentLine: String { Self.consentText }
 
-    func connect() {
+    func connect(scopeTier: String = "minimal") {
         guard !stage.busy else { return }
         stage = .starting
         watch?.cancel()
         Task {
-            guard let r = await request("POST", "assistant/gmail/connect", body: [:], timeout: 15) else {
+            let body: [String: Any] = scopeTier.isEmpty ? [:] : ["scope_tier": scopeTier]
+            guard let r = await request("POST", "assistant/gmail/connect", body: body, timeout: 15) else {
                 stage = .failed("Harbor's service isn't responding.")
                 return
             }

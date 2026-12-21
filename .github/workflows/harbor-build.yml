@@ -634,6 +634,26 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/candidate-signed/*.zip
+      - name: Generate and publish EdDSA-signed Sparkle appcast
+        env:
+          HARBOR_SPARKLE_EDDSA_KEY: ${{ secrets.HARBOR_SPARKLE_EDDSA_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HARBOR_SPARKLE_EDDSA_KEY:-}" ]; then
+            echo "Skipping Sparkle appcast signing: HARBOR_SPARKLE_EDDSA_KEY secret is not configured."
+            exit 0
+          fi
+          tag="${GITHUB_REF_NAME}"
+          zip_path="$(ls dist/candidate-signed/*.zip | head -n 1)"
+          zip_name="$(basename "$zip_path")"
+          version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
+          min_macos="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["minimum_macos"])')"
+          build_num="$(python3 -c 'import json; print(json.load(open("dist/candidate-signed/provenance.json"))["source"]["build_number"])')"
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${zip_name}"
+          notes_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+          .harbor-build/test-env/bin/python -I -B build-support/sparkle_appcast.py --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --download-url "$download_url" --release-notes-url "$notes_url" --output dist/candidate-signed/appcast.xml
+          gh release upload "$tag" dist/candidate-signed/appcast.xml --clobber
       - name: Upload release receipts and diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

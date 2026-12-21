@@ -7,6 +7,7 @@ struct NotchSettingsLocalApp: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @State private var confirmingDisconnect = false
+    @State private var showAdvanced = false
 
     init(settings: SettingsLoader, refreshes: Bool) {
         self.settings = settings
@@ -54,7 +55,9 @@ struct NotchSettingsLocalApp: View {
             NotchSettingsChrome.card { header }
             NotchSettingsChrome.card { connection }
             NotchSettingsChrome.card { rolesCard }
-            NotchSettingsChrome.card { testCard }
+            if showAdvanced {
+                NotchSettingsChrome.card { testCard }
+            }
             NotchSettingsChrome.card { saveCard }
         }
         .onChange(of: settings.localProviderConnected) { _, connected in
@@ -90,13 +93,6 @@ struct NotchSettingsLocalApp: View {
                                           label: "App address", monospaced: true)
             }
             NotchSettingsChrome.hairline
-            NotchSettingsRow("API prefix", help: "The path the app's OpenAI-compatible API starts with.") {
-                EmptyView()
-            } control: {
-                NotchSettingsChrome.field("/v1", text: $settings.localProviderAPIPrefix,
-                                          label: "API prefix", width: 160, monospaced: true)
-            }
-            NotchSettingsChrome.hairline
             NotchSettingsRow("Models in the app", help: "Asks the app which models it can serve.") {
                 Text(settings.localProviderModels.isEmpty
                      ? "Find the models the app can serve."
@@ -130,12 +126,29 @@ struct NotchSettingsLocalApp: View {
                                           label: "Model ID", monospaced: true)
             }
             NotchSettingsChrome.hairline
-            NotchSettingsRow("Context window", help: "The context window the app loads the model with.") {
-                EmptyView()
+            NotchSettingsRow("Advanced connection options",
+                             help: "API prefix, context window, and synthetic tool-calling qualification.") {
+                Text("API prefix, context window & tool test")
             } control: {
-                ConnectionContextStepper(value: $settings.localProviderContextWindow)
+                NotchSettingsChrome.pill(showAdvanced ? "Hide" : "Show") { showAdvanced.toggle() }
+                    .accessibilityLabel(showAdvanced ? "Hide advanced connection options" : "Show advanced connection options")
             }
-            NotchSettingsChrome.note("What you set the app to load. Harbor measures the real window when it tests tool use and saves the smaller of the two.")
+            if showAdvanced {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("API prefix", help: "The path the app's OpenAI-compatible API starts with.") {
+                    EmptyView()
+                } control: {
+                    NotchSettingsChrome.field("/v1", text: $settings.localProviderAPIPrefix,
+                                              label: "API prefix", width: 160, monospaced: true)
+                }
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("Context window", help: "The context window the app loads the model with.") {
+                    EmptyView()
+                } control: {
+                    ConnectionContextStepper(value: $settings.localProviderContextWindow)
+                }
+                NotchSettingsChrome.note("What you set the app to load. Harbor measures the real window when it tests tool use and saves the smaller of the two.")
+            }
         }
     }
 
@@ -236,6 +249,7 @@ struct NotchSettingsCloud: View {
     /// off and saves.
     @State private var askingExisting: [String] = []
     @State private var checkedExisting = false
+    @State private var showAdvanced = false
 
     init(settings: SettingsLoader, refreshes: Bool) {
         self.settings = settings
@@ -391,22 +405,6 @@ struct NotchSettingsCloud: View {
                 NotchSettingsChrome.note(CloudConsent.openRouterNote)
             }
             NotchSettingsChrome.hairline
-            NotchSettingsRow("HTTPS endpoint", help: "The provider's address.") {
-                EmptyView()
-            } control: {
-                NotchSettingsChrome.field("https://provider.example", text: $settings.cloudBaseURL,
-                                          label: "HTTPS endpoint", monospaced: true)
-            }
-            if settings.cloudPreset == "custom" {
-                NotchSettingsChrome.hairline
-                NotchSettingsRow("API prefix", help: "The path the provider's API starts with.") {
-                    EmptyView()
-                } control: {
-                    NotchSettingsChrome.field("/v1", text: $settings.cloudAPIPrefix,
-                                              label: "API prefix", width: 160, monospaced: true)
-                }
-            }
-            NotchSettingsChrome.hairline
             NotchSettingsRow("Model ID", help: "The exact model ID at the provider.") {
                 EmptyView()
             } control: {
@@ -421,11 +419,41 @@ struct NotchSettingsCloud: View {
                                           ? "Leave blank to keep saved key" : "Stored only in Keychain",
                                           text: $settings.cloudAPIKey, label: "API key", secure: true)
             }
-            NotchSettingsChrome.hairline
-            NotchSettingsRow("Context window", help: "The context window the provider gives this model.") {
-                EmptyView()
-            } control: {
-                ConnectionContextStepper(value: $settings.cloudContextWindow)
+            if settings.cloudPreset != "custom" {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("Advanced provider options",
+                                 help: "HTTPS endpoint and context window.") {
+                    Text("Endpoint & context window")
+                } control: {
+                    NotchSettingsChrome.pill(showAdvanced ? "Hide" : "Show") {
+                        showAdvanced.toggle()
+                    }
+                    .accessibilityLabel(showAdvanced ? "Hide advanced provider options" : "Show advanced provider options")
+                }
+            }
+            if showAdvanced || settings.cloudPreset == "custom" {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("HTTPS endpoint", help: "The provider's address.") {
+                    EmptyView()
+                } control: {
+                    NotchSettingsChrome.field("https://provider.example", text: $settings.cloudBaseURL,
+                                              label: "HTTPS endpoint", monospaced: true)
+                }
+                if settings.cloudPreset == "custom" {
+                    NotchSettingsChrome.hairline
+                    NotchSettingsRow("API prefix", help: "The path the provider's API starts with.") {
+                        EmptyView()
+                    } control: {
+                        NotchSettingsChrome.field("/v1", text: $settings.cloudAPIPrefix,
+                                                  label: "API prefix", width: 160, monospaced: true)
+                    }
+                }
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("Context window", help: "The context window the provider gives this model.") {
+                    EmptyView()
+                } control: {
+                    ConnectionContextStepper(value: $settings.cloudContextWindow)
+                }
             }
         }
     }
