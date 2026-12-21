@@ -1,0 +1,234 @@
+"""What Harbor knows about you (GET /memory/overview), editing (PATCH /memory/facts/{id})
+and Forget (DELETE). A temporary facts.db only: invented facts, no real mail, no model,
+no socket beyond FastAPI's in-process test client."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import service.memory.api as api
+import service.memory.facts as facts_module
+from service.memory import overview as O
+from service.memory.capture import MemoryWorker
+from service.memory.facts import FactStore, key
+from service.memory.store import SessionStore
+
+MARK = 'qwyxzorbel'          # an invented word no other fact shares
+
+
+def mail_evidence(n=1, quote='I work at Fabrikam now.', when=1_765_500_000):
+    return [{'source_type': 'mail', 'source_id': f'acct-test:msg-{i}', 'quote': quote,
+             'observed_at': when + i, 'label': 'From your mail: test'} for i in range(n)]
+
+
+def chat_evidence(quote, sid='s-test', idx=0, when=1_765_500_000):
+    return [{'source_type': 'conversation', 'source_id': f'{sid}:{idx}', 'session_id': sid,
+             'turn_idx': idx, 'quote': quote, 'observed_at': when}]
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    facts = FactStore(tmp_path / 'facts.db')
+    sessions = SessionStore(tmp_path / 'sessions.db')
+    monkeypatch.setattr(api, 'facts', facts)
+    monkeypatch.setattr(api, 'sessions', sessions)
+    monkeypatch.setattr(api, 'worker', MemoryWorker(sessions, facts))
+    monkeypatch.setattr(O, 'vault_on', lambda: False)
+    from service.memory import profile
+    monkeypatch.setattr(profile, 'sent_to', lambda: '')
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        yield facts, client, tmp_path / 'facts.db'
+    facts._db.close()
+    sessions._db.close()
+
+
+def seed(facts):
+    ids = {
+        'person': facts.add('My sister is Ana.', 'person')['id'],
+        'work': facts.add('I work at Contoso.')['id'],
+        'pref': facts.add('I prefer green tea.', 'preference')['id'],
+        'date': facts.add('My dentist appointment is on March 3.')['id'],
+        'other': facts.add('I own a red bicycle.')['id'],
+        'mail': facts.add('I live in Lisbon.', origin='mail', subject='user', predicate='residence',
+                          evidence=mail_evidence(2, 'I live in Lisbon these days.'))['id'],
+    }
+    return ids
+
+
+def by_group(payload):
+    return {g['key']: [f['id'] for f in g['facts']] for g in payload['groups']}
+
+
+def test_overview_groups_every_active_fact_with_its_source(world):
+    facts, client, _ = world
+    ids = seed(facts)
+    body = client.get('/memory/overview').json()
+    groups = by_group(body)
+    assert [g['title'] for g in body['groups']] == [
+        'People', 'Projects & Work', 'Preferences & Habits', 'Commitments & Dates', 'Learned from Mail', 'Other']
+    assert groups['people'] == [ids['person']]
+    assert groups['work'] == [ids['work']]
+    assert groups['preferences'] == [ids['pref']]
+    assert groups['commitments'] == [ids['date']]
+    assert groups['mail'] == [ids['mail']]
+    assert groups['other'] == [ids['other']]
+    assert body['total'] == 6
+    fact = next(f for g in body['groups'] for f in g['facts'] if f['id'] == ids['mail'])
+    assert set(fact) >= {'id', 'text', 'category', 'source_type', 'source_label', 'created_at', 'confidence', 'pinned'}
+    assert fact['source_type'] == 'mail' and fact['source_label'].startswith('Mail · ')
+    assert 0 < fact['confidence'] < 1 and fact['pinned'] is False
+    said = next(f for g in body['groups'] for f in g['facts'] if f['id'] == ids['pref'])
+    assert said['source_type'] == 'ask' and said['source_label'].startswith('Ask · ') and said['confidence'] == 1.0
+
+
+def test_learned_from_mail_follows_mail_facts_allowed(world):
+    facts, _, _ = world
+    ids = seed(facts)
+    # A caller that has not opted in (the ContextVar's default) never sees a mail fact, in any group.
+    hidden = O.overview(facts)
+    assert hidden['mail_facts'] is False
+    assert ids['mail'] not in [i for g in hidden['groups'] for i in (f['id'] for f in g['facts'])]
+    assert next(g for g in hidden['groups'] if g['key'] == 'mail')['total'] == 0
+    from service.memory.retrieval import mail_facts_allowed
+    token = mail_facts_allowed.set(True)
+    try:
+        shown = O.overview(facts)
+    finally:
+        mail_facts_allowed.reset(token)
+    assert by_group(shown)['mail'] == [ids['mail']]
+    assert by_group(O.overview(facts, mail_facts=False))['mail'] == []
+
+
+def test_overview_pages_within_a_group(world):
+    facts, client, _ = world
+    made = [facts.add(f'I prefer tea number {i}.', 'preference')['id'] for i in range(7)]
+    first = client.get('/memory/overview', params={'limit': 3}).json()
+    prefs = next(g for g in first['groups'] if g['key'] == 'preferences')
+    assert prefs['total'] == 7 and len(prefs['facts']) == 3 and prefs['next_offset'] == 3
+    seen = [f['id'] for f in prefs['facts']]
+    offset = prefs['next_offset']
+    while offset is not None:
+        page = client.get('/memory/overview', params={'group': 'preferences', 'offset': offset, 'limit': 3}).json()
+        assert [g['key'] for g in page['groups']] == ['preferences']
+        seen += [f['id'] for f in page['groups'][0]['facts']]
+        offset = page['groups'][0]['next_offset']
+    assert sorted(seen) == sorted(made)
+    assert client.get('/memory/overview', params={'group': 'nonsense'}).status_code == 422
+
+
+def test_overview_search_is_instant_by_word_prefix(world):
+    facts, client, _ = world
+    ids = seed(facts)
+
+    def found(q):
+        return sorted(f['id'] for g in client.get('/memory/overview', params={'query': q}).json()['groups']
+                      for f in g['facts'])
+    assert found('an') == [ids['person']]           # "Ana" while it's being typed
+    assert found('contoso') == [ids['work']]
+    assert found('green te') == [ids['pref']]
+    assert found('zzz-nothing') == []
+
+
+def test_edit_keeps_the_id_pins_it_and_blocks_the_old_wording(world):
+    facts, client, path = world
+    fid = facts.add(f'My locker code word is {MARK}.')['id']
+    reply = client.patch(f'/memory/facts/{fid}', json={'text': 'My locker code word is plumtree.'})
+    assert reply.status_code == 200
+    row = reply.json()['fact']
+    assert row['id'] == fid and row['pinned'] == 1 and row['reviewed'] == 1
+    assert row['text'] == 'My locker code word is plumtree.'
+    # The old wording can't come back from a background extractor...
+    again = facts.add(f'My locker code word is {MARK}.', origin='automatic',
+                      evidence=chat_evidence(f'My locker code word is {MARK}.', 's-other'))
+    assert again['suppressed']
+    # ...and its words have left the search index.
+    blobs = b''.join(r[0] for r in facts._db.execute('SELECT block FROM memory_fact_fts_data') if r[0])
+    assert MARK.encode() not in blobs.lower()
+    assert facts.search(MARK) == []
+    assert [r['id'] for r in facts.search('plumtree')] == [fid]
+    assert client.patch('/memory/facts/9999', json={'text': 'x'}).status_code == 404
+    assert client.patch(f'/memory/facts/{fid}', json={'text': ''}).status_code == 422
+    other = facts.add('I prefer oolong.', 'preference')['id']
+    assert client.patch(f'/memory/facts/{other}', json={'text': 'My locker code word is plumtree.'}).status_code == 409
+
+
+def test_background_extractors_never_overwrite_a_pinned_fact(world):
+    facts, client, _ = world
+    fid = facts.add('I work at Fabrikam.', origin='mail', subject='user', predicate='employment',
+                    evidence=mail_evidence(1))['id']
+    client.patch(f'/memory/facts/{fid}', json={'text': 'I work at Fabrikam Labs.'})
+    # Mail memory learns a new employer and retires the slot's older unreviewed values
+    # (service/mail_memory/profile_facts.py does exactly this pair of calls).
+    new = facts.add('I work at Northwind.', origin='mail', subject='user', predicate='employment',
+                    evidence=[{**mail_evidence(1, 'I work at Northwind.')[0], 'source_id': 'acct-test:msg-new'}])
+    facts.retire_slot('user', 'employment', keep_id=new['id'])
+    kept = facts.get(fid)
+    assert kept['status'] == 'active' and kept['text'] == 'I work at Fabrikam Labs.' and kept['pinned'] == 1
+    # A pinned fact that was never reviewed is protected too.
+    other = facts.add('I work at Tailspin.', origin='mail', subject='user', predicate='employment',
+                      evidence=[{**mail_evidence(1, 'I work at Tailspin.')[0], 'source_id': 'acct-test:msg-t'}])['id']
+    facts.set_pinned(other, True)
+    facts.retire_slot('user', 'employment', keep_id=new['id'])
+    assert facts.get(other)['status'] == 'active'
+    # Chat capture of the same words adds evidence, never new text.
+    facts.add('I work at Fabrikam Labs.', origin='automatic', evidence=chat_evidence('I work at Fabrikam Labs.'))
+    assert facts.get(fid)['text'] == 'I work at Fabrikam Labs.'
+    # An edited mail fact stays mail-learned: still local only.
+    assert facts.mail_only(fid)
+
+
+def test_forget_secure_deletes_the_words_and_suppresses_relearning(world, monkeypatch):
+    facts, client, path = world
+    calls = []
+    real = facts_module.secure_delete_fts
+    monkeypatch.setattr(facts_module, 'secure_delete_fts', lambda db, table: (calls.append(table), real(db, table)))
+    fid = facts.add(f'My project is {MARK}.', origin='automatic',
+                    evidence=chat_evidence(f'My project is {MARK}, due Friday.'))['id']
+    kept = facts.add('I prefer oolong tea.', 'preference')['id']
+    blobs = lambda: b''.join(r[0] for r in facts._db.execute('SELECT block FROM memory_fact_fts_data') if r[0]).lower()
+    assert MARK.encode() in blobs()
+    assert client.delete(f'/memory/facts/{fid}').json() == {'ok': True}
+    assert 'memory_fact_fts' in calls
+    # Gone from the index's shadow segments, from search and from the overview...
+    assert MARK.encode() not in blobs()
+    assert facts.search(MARK) == []
+    ids = [f['id'] for g in client.get('/memory/overview').json()['groups'] for f in g['facts']]
+    assert ids == [kept]
+    assert client.get(f'/memory/facts/{fid}').status_code == 404
+    # ...and suppressed: no later sync, from chat or mail, learns it again.
+    assert facts._db.execute("SELECT 1 FROM memory_suppression WHERE kind='fact' AND value=?",
+                             (key(f'My project is {MARK}.'),)).fetchone()
+    assert facts.add(f'My project is {MARK}.', origin='automatic',
+                     evidence=chat_evidence(f'My project is {MARK}.', 's-later', 3))['suppressed']
+    assert facts.add(f'My project is {MARK}.', 'project', origin='mail',
+                     evidence=[{**mail_evidence(1, f'Re: my project is {MARK}.')[0], 'source_id': 'acct-test:new'}])['suppressed']
+    # A second forget is a no-op, not an error.
+    assert client.delete(f'/memory/facts/{fid}').json() == {'ok': False}
+    facts._db.close()
+    left = b''.join(p.read_bytes() for p in sorted(path.parent.glob(path.name + '*'))).lower()
+    assert MARK.encode() not in left and b'oolong' in left
+
+
+def test_banner_says_local_and_names_the_vault_and_cloud(world, monkeypatch):
+    facts, client, _ = world
+    storage = client.get('/memory/overview').json()['storage']
+    assert storage['line'] == 'Stored locally on your Mac · Never sent to cloud models'
+    assert storage == {**storage, 'local': True, 'cloud': False, 'vault': False}
+    monkeypatch.setattr(O, 'vault_on', lambda: True)
+    assert client.get('/memory/overview').json()['storage']['vault'] is True
+    from service.memory import profile
+    monkeypatch.setattr(profile, 'sent_to', lambda: 'cloud.example')
+    cloud = client.get('/memory/overview').json()['storage']
+    assert cloud['cloud'] is True and 'cloud.example' in cloud['line'] and 'Never sent' not in cloud['line']
+
+
+def test_vault_on_reads_the_apps_record(monkeypatch):
+    from service import vault
+    monkeypatch.setattr(vault, 'applies', lambda: True)
+    monkeypatch.setattr(vault, 'read_state', lambda: {'state': 'active'})
+    assert O.vault_on() is True
+    monkeypatch.setattr(vault, 'read_state', lambda: None)
+    assert O.vault_on() is False
+    monkeypatch.setattr(vault, 'read_state', lambda: (_ for _ in ()).throw(OSError('x')))
+    assert O.vault_on() is False

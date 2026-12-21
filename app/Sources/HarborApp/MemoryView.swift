@@ -193,6 +193,10 @@ struct MemoryView: View {
             Picker("View", selection: $filter) {
                 ForEach(scope.filters, id: \.status) { Text($0.title).tag($0.status) }
             }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            if scope == .facts && filter == "active" {
+                // Saved memories: grouped cards with instant search, inline edit and Forget with undo.
+                MemoryOverviewView()
+            } else {
             TextField("Search memories", text: $query).textFieldStyle(.roundedBorder)
             if !model.error.isEmpty {
                 Text(model.error).font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.danger)
@@ -205,6 +209,7 @@ struct MemoryView: View {
                     }
                     ForEach(model.facts) { fact in card(fact) }
                 }
+            }
             }
             if scope == .review {
             DisclosureGroup("Review a small historical pilot") {
@@ -392,5 +397,338 @@ struct MemoryReviewNotice: View {
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
             }
         }
+    }
+}
+
+// MARK: - What Harbor knows about you (GET /memory/overview)
+
+struct MemoryOverviewFact: Decodable, Identifiable, Equatable {
+    let id: Int
+    let text: String
+    let category: String
+    let source_type: String
+    let source_label: String
+    let created_at: Double
+    let confidence: Double
+    let pinned: Bool
+}
+
+struct MemoryOverviewGroup: Decodable, Identifiable, Equatable {
+    let key: String
+    let title: String
+    let total: Int
+    var facts: [MemoryOverviewFact]
+    var next_offset: Int?
+    var id: String { key }
+}
+
+struct MemoryStorage: Decodable, Equatable {
+    let local: Bool
+    let cloud: Bool
+    let vault: Bool
+    let line: String
+}
+
+struct MemoryOverviewResponse: Decodable {
+    var groups: [MemoryOverviewGroup]
+    let total: Int
+    let storage: MemoryStorage
+}
+
+/// Forget with a 5-second undo. The card goes at once; the DELETE (which secure-deletes the
+/// words and records the suppression) is sent only when the 5 seconds pass, so Undo needs no
+/// server call. Kept for the app's lifetime, so leaving the Memory window doesn't cancel a
+/// forget: `flush()` sends whatever is still waiting.
+@MainActor
+final class MemoryForgetQueue: ObservableObject {
+    static let shared = MemoryForgetQueue()
+    static let undoSeconds = 5
+
+    struct Pending: Identifiable, Equatable {
+        let id: Int
+        let text: String
+        let deadline: Date
+    }
+
+    @Published private(set) var pending: [Pending] = []
+    @Published var error = ""
+    /// Called after each forget reaches the service, so a list can read itself again.
+    var onCommitted: (() -> Void)?
+    private var timers: [Int: Task<Void, Never>] = [:]
+
+    func isPending(_ id: Int) -> Bool { timers[id] != nil }
+
+    func forget(id: Int, text: String) {
+        guard timers[id] == nil else { return }
+        pending.append(Pending(id: id, text: text, deadline: Date().addingTimeInterval(TimeInterval(Self.undoSeconds))))
+        timers[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.undoSeconds)) } catch { return }
+            await self?.commit(id)
+        }
+    }
+
+    func undo(_ id: Int) {
+        timers.removeValue(forKey: id)?.cancel()
+        pending.removeAll { $0.id == id }
+    }
+
+    /// Sends every waiting forget now (the window is closing).
+    func flush() {
+        for id in Array(timers.keys) {
+            timers.removeValue(forKey: id)?.cancel()
+            Task { await self.send(id) }
+        }
+    }
+
+    private func commit(_ id: Int) async {
+        guard timers.removeValue(forKey: id) != nil else { return }   // undone meanwhile
+        await send(id)
+    }
+
+    private func send(_ id: Int) async {
+        await PendingConfigWrites.shared.begin()
+        do {
+            _ = try await MemoryModel().request("/memory/facts/\(id)", method: "DELETE")
+            // The chats it came from may still be held for the debug log: drop them all.
+            NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil)
+        } catch { self.error = error.localizedDescription }
+        await PendingConfigWrites.shared.end()
+        pending.removeAll { $0.id == id }
+        onCommitted?()
+    }
+}
+
+@MainActor
+final class MemoryOverviewModel: ObservableObject {
+    @Published var overview: MemoryOverviewResponse?
+    @Published var error = ""
+    @Published var saving: Int?
+    var query = ""
+    private var revision = 0
+    private let client = MemoryModel()
+
+    func refresh() async {
+        revision += 1
+        let requested = revision
+        var components = URLComponents()
+        components.path = "/memory/overview"
+        components.queryItems = [URLQueryItem(name: "query", value: query), URLQueryItem(name: "limit", value: "50")]
+        do {
+            let response = try JSONDecoder().decode(MemoryOverviewResponse.self, from: await client.request(components.string!))
+            guard requested == revision else { return }
+            // Keep pages already loaded with "Show more" while the list reads itself again.
+            var merged = response
+            if let old = overview, old.groups.count == response.groups.count {
+                for index in merged.groups.indices where old.groups[index].key == merged.groups[index].key
+                    && old.groups[index].facts.count > merged.groups[index].facts.count {
+                    let fresh = Set(merged.groups[index].facts.map(\.id))
+                    let extra = old.groups[index].facts.dropFirst(merged.groups[index].facts.count).filter { !fresh.contains($0.id) }
+                    merged.groups[index].facts += extra
+                    merged.groups[index].next_offset = old.groups[index].next_offset
+                }
+            }
+            overview = merged
+            error = ""
+        } catch {
+            if requested == revision { self.error = error.localizedDescription }
+        }
+    }
+
+    func more(_ group: MemoryOverviewGroup) async {
+        guard let offset = group.next_offset else { return }
+        var components = URLComponents()
+        components.path = "/memory/overview"
+        components.queryItems = [URLQueryItem(name: "query", value: query), URLQueryItem(name: "group", value: group.key),
+                                 URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: "50")]
+        do {
+            let page = try JSONDecoder().decode(MemoryOverviewResponse.self, from: await client.request(components.string!))
+            guard let next = page.groups.first, let index = overview?.groups.firstIndex(where: { $0.key == group.key }) else { return }
+            let have = Set(overview!.groups[index].facts.map(\.id))
+            overview!.groups[index].facts += next.facts.filter { !have.contains($0.id) }
+            overview!.groups[index].next_offset = next.next_offset
+        } catch { self.error = error.localizedDescription }
+    }
+
+    /// The user's own wording: kept in place and pinned, so no extractor replaces it.
+    func save(_ fact: MemoryOverviewFact, text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != fact.text else { return true }
+        saving = fact.id
+        defer { saving = nil }
+        await PendingConfigWrites.shared.begin()
+        defer { Task { await PendingConfigWrites.shared.end() } }
+        do {
+            _ = try await client.request("/memory/facts/\(fact.id)", method: "PATCH", body: ["text": trimmed])
+            await refresh()
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+}
+
+/// "Stored locally on your Mac · Never sent to cloud models", from the service (which
+/// says otherwise while Cloud "Everything" carries memories with each question), plus a
+/// note when HarborVault encrypts the store. The vault is read from the app's own record.
+struct MemoryStorageBanner: View {
+    @State private var storage: MemoryStorage?
+    @State private var vaultOn = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: vaultOn ? "lock.fill" : "internaldrive")
+                .foregroundStyle(ChatTheme.teal)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(storage?.line ?? "Stored locally on your Mac · Never sent to cloud models")
+                    .font(.harbor(.caption, on: .window, weight: .medium)).foregroundStyle(ChatTheme.text)
+                if vaultOn {
+                    Text("Encrypted at rest in HarborVault.")
+                        .font(.harbor(.caption, on: .window)).foregroundStyle(ChatTheme.text3)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(ChatTheme.tealWash))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(ChatTheme.tealLine, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .task {
+            while !Task.isCancelled {
+                if let data = try? await MemoryModel().request("/memory/overview?limit=1"),
+                   let response = try? JSONDecoder().decode(MemoryOverviewResponse.self, from: data) {
+                    storage = response.storage
+                }
+                if case .active = HarborVault.status(.standard) { vaultOn = true } else { vaultOn = storage?.vault ?? false }
+                do { try await Task.sleep(for: .seconds(30)) } catch { break }
+            }
+        }
+    }
+}
+
+/// Saved memories as grouped cards: People, Projects & Work, Preferences & Habits,
+/// Commitments & Dates, Learned from Mail. Search filters as you type; a fact's text
+/// edits in place (Return saves, Escape cancels); Forget hides it at once with 5 seconds
+/// to undo before the service forgets it for good.
+struct MemoryOverviewView: View {
+    @StateObject private var model = MemoryOverviewModel()
+    @ObservedObject private var forgets = MemoryForgetQueue.shared
+    @State private var query = ""
+    @State private var editing: Int?
+    @State private var draft = ""
+    @FocusState private var editorFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("Search what Harbor knows", text: $query).textFieldStyle(.roundedBorder)
+            if !model.error.isEmpty || !forgets.error.isEmpty {
+                Text(model.error.isEmpty ? forgets.error : model.error)
+                    .font(.harbor(.footnote, on: .window)).foregroundStyle(ChatTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    let groups = visibleGroups
+                    if groups.isEmpty {
+                        Text(query.isEmpty ? "Harbor hasn't saved anything about you yet." : "No memories match “\(query)”.")
+                            .foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
+                    }
+                    ForEach(groups) { group in groupCard(group) }
+                }
+            }
+            if let last = forgets.pending.last { undoBar(last) }
+        }
+        .font(.harbor(.body, on: .window))
+        .task {
+            let overview = model
+            forgets.onCommitted = { Task { await overview.refresh() } }
+            while !Task.isCancelled {
+                if editing == nil { await model.refresh() }
+                do { try await Task.sleep(for: .seconds(10)) } catch { break }
+            }
+        }
+        .task(id: query) {
+            model.query = query
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            await model.refresh()
+        }
+        .onDisappear { forgets.flush() }
+    }
+
+    private var visibleGroups: [MemoryOverviewGroup] {
+        (model.overview?.groups ?? []).compactMap { group in
+            var shown = group
+            shown.facts = group.facts.filter { !forgets.isPending($0.id) }
+            return shown.facts.isEmpty ? nil : shown
+        }
+    }
+
+    private func groupCard(_ group: MemoryOverviewGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(group.title).font(.harbor(.callout, on: .window, weight: .semibold)).foregroundStyle(ChatTheme.text)
+                Text("\(group.total)").font(.harbor(.caption, on: .window)).foregroundStyle(ChatTheme.text3).monospacedDigit()
+                Spacer()
+            }
+            ForEach(group.facts) { fact in
+                row(fact)
+                if fact.id != group.facts.last?.id { Divider() }
+            }
+            if group.next_offset != nil {
+                Button("Show more") { Task { await model.more(group) } }.buttonStyle(.link)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func row(_ fact: MemoryOverviewFact) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if editing == fact.id {
+                TextField("Memory", text: $draft, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($editorFocused)
+                    .onSubmit { save(fact) }
+                    .onExitCommand { editing = nil }
+                Button("Save") { save(fact) }.disabled(model.saving == fact.id)
+                Button("Cancel") { editing = nil }
+            } else {
+                if fact.pinned {
+                    Image(systemName: "pin.fill").font(.harbor(.caption, on: .window)).foregroundStyle(ChatTheme.teal)
+                        .help("Your own wording: Harbor won't replace it.")
+                }
+                Text(fact.text).textSelection(.enabled)
+                    .onTapGesture(count: 2) { beginEdit(fact) }
+                Spacer(minLength: 8)
+                ChatPill(text: fact.source_label, tinted: fact.source_type == "mail")
+                    .help(fact.source_type == "mail" ? "Learned from your mail; stays on this Mac." : "Where Harbor learned this.")
+                Button { beginEdit(fact) } label: { Image(systemName: "pencil") }
+                    .buttonStyle(.borderless).help("Edit").accessibilityLabel("Edit memory")
+                Button(role: .destructive) { forgets.forget(id: fact.id, text: fact.text) } label: { Text("Forget") }
+                    .buttonStyle(.borderless).accessibilityLabel("Forget memory")
+            }
+        }
+    }
+
+    private func beginEdit(_ fact: MemoryOverviewFact) {
+        draft = fact.text
+        editing = fact.id
+        editorFocused = true
+    }
+
+    private func save(_ fact: MemoryOverviewFact) {
+        Task { if await model.save(fact, text: draft) { editing = nil } }
+    }
+
+    private func undoBar(_ item: MemoryForgetQueue.Pending) -> some View {
+        HStack(spacing: 10) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let left = max(0, Int(item.deadline.timeIntervalSince(context.date).rounded(.up)))
+                Text("Forgetting “\(item.text)” in \(left)s").lineLimit(1).truncationMode(.middle).monospacedDigit()
+            }
+            Spacer()
+            Button("Undo") { forgets.undo(item.id) }.keyboardShortcut("z", modifiers: .command)
+        }
+        .font(.harbor(.caption, on: .window))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(ChatTheme.glass))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(ChatTheme.line, lineWidth: 1))
     }
 }

@@ -8,6 +8,7 @@ from service.memory.facts import store as facts
 from service.memory.store import store as sessions
 from service.memory.capture import MemoryWorker
 from service.memory.retrieval import retrieve, render_context
+from service.memory import overview as memory_overview
 
 router = APIRouter(prefix='/memory', tags=['memory'])
 worker = MemoryWorker(sessions, facts)
@@ -27,6 +28,11 @@ class ReviewInput(BaseModel):
 
 class CaptureInput(BaseModel):
     enabled: bool
+
+
+class EditInput(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    category: Literal['fact', 'preference', 'person', 'project', 'routine'] | None = None
 
 
 class PinInput(BaseModel):
@@ -60,6 +66,18 @@ def list_facts(query: str = '', status: Literal['active', 'proposed', 'deferred'
     return {'facts': rows, 'count': facts.count()}
 
 
+@router.get('/overview')
+def overview(query: str = '', group: str | None = None, offset: int = 0, limit: int = 50):
+    """What Harbor knows about you, grouped, paged and searchable. The app's own
+    Memory window, on this Mac: like /search, it opts in to facts learned from mail
+    (retrieval.mail_facts_allowed's rule for a local reader)."""
+    try:
+        return memory_overview.overview(facts, query=query[:200], group=group, offset=offset,
+                                        limit=limit, mail_facts=True)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get('/facts/{fid}')
 def get_fact(fid: int):
     row = facts.get(fid)
@@ -76,8 +94,23 @@ def add_fact(body: FactInput):
         raise HTTPException(422, str(exc)) from exc
 
 
+@router.patch('/facts/{fid}')
+def edit_fact(fid: int, body: EditInput):
+    """The user's rewrite of a memory: kept in place and pinned, so no extractor
+    replaces it."""
+    try:
+        row = facts.edit(fid, body.text, body.category)
+    except ValueError as exc:
+        raise HTTPException(409 if 'already saved' in str(exc) else 422, str(exc)) from exc
+    if row is None:
+        raise HTTPException(404, 'Memory is unavailable')
+    return {'ok': True, 'fact': row}
+
+
 @router.delete('/facts/{fid}')
 def delete_fact(fid: int):
+    # Forget: the words leave the search index (secure-delete) and the file, and the
+    # fact, its sources and quotes are suppressed so no later sync learns it again.
     return {'ok': facts.delete(fid)}
 
 
