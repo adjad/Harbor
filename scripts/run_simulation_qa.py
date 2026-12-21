@@ -1239,6 +1239,15 @@ ADDITIONAL_FULL_TESTS = {
     # Live streaming for read-only Ask turns, inline think/claim gates, and live status labels:
     # scripted chunked clients and synthetic tools only; no model, Keychain, or network.
     "tests/test_readonly_ask_streaming.py",
+    # Local ambient shortcuts (Reply, Summarize, Proofread) & pre-meeting micro-moment API:
+    # mocked local chat calls only; no model, Keychain, or network.
+    "tests/test_ambient_api.py",
+    # macOS paired browser-link origin/key-store & browser_policy unit tests:
+    # pure tmp_path + in-memory policy checks; no model, Keychain, or network.
+    "tests/test_browser_link_macos.py",
+    # Local model RAM tiers, E2B validation, safety-refusal corpus & Wisp eval gate:
+    # pure JSON/catalog checks and mocked eval scoring; no model, Keychain, or network.
+    "tests/test_wisp_safety_and_tiers.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

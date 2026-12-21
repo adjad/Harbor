@@ -31,6 +31,9 @@ class ShellBoundary(unittest.TestCase):
         self.enterContext(patch.object(policy, "_KEEP_FLOOR", True))
         self.enterContext(patch.object(policy, "_CFG", {}))
         self.enterContext(patch.object(grants, "_CACHE", {}))
+        # Simulation QA runs this file as a script, outside conftest.py, so it acts out a Mac
+        # whose run_shell sandbox works itself: macOS refuses a sandbox inside another one.
+        self.enterContext(patch.object(policy, "_macos_shell_guard_missing", lambda: False))
         self.fixture = self.root / "fixture with spaces.txt"
         self.fixture.write_text("alpha\nbeta\ngamma\n")
 

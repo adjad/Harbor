@@ -769,6 +769,9 @@ UNGATED_CHANGES = {
     "POST /use_log", "POST /use_log/delete",
     # service/screen/api.py: the app-control switch; use_app itself is Mac-only and checks it.
     "PUT /assistant/app-control", "DELETE /assistant/app-control/apps",
+    # service/ambient/api.py: local-only native JSON shortcuts (reply/summarize/proofread/dismiss).
+    "POST /ambient/reply", "POST /ambient/summarize", "POST /ambient/proofread",
+    "POST /ambient/meeting-moment/dismiss",
 }
 
 
