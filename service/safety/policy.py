@@ -1413,6 +1413,18 @@ def _credential_roots() -> list[Path]:
                   # use-log and audit log: reading them silently puts personal mail,
                   # messages, memories and audit history into context.
                   moe / "sessions.db", moe / "facts.db", moe / "assistant.db",
+                  # The consolidated stores (service/storage/consolidate.py) and the
+                  # folder the older files are moved into before they are removed.
+                  # A store's recovery backup (service/assistant/recovery.py) is a full copy.
+                  *(moe / (name + backup + sidecar)
+                    for name in ("harbor_core.db", "harbor_memory.db", "harbor_cache.db",
+                                 "assistant.db")
+                    for backup in ("", ".recovery-backup")
+                    for sidecar in ("", "-wal", "-shm", "-journal")),
+                  moe / ".migrated-legacy",
+                  # A pending archive erase (service/storage/consolidate.py) can name a
+                  # disconnected account's address; its temp copy and lock beside it.
+                  *(moe / name for name in (".migrated-legacy-erase-pending", ".migrated-legacy-erase-pending.tmp", ".migrated-legacy-erase-pending.lock")),
                   moe / "mail_memory", moe / "cache", moe / "attention",
                   moe / "daily-workspace", moe / "use-log", moe / "audit.jsonl"]
     return _linux_credential_roots(roots) if _on_linux() else roots
@@ -1426,8 +1438,11 @@ _SHELL_SECRET = [
     # Harbor's internal databases, synced caches, attention/workspace state, use-log, audit log,
     # and references to $HARBOR_HOME.
     r"(?<![\w-])\.moe/[^\s'\";|&()<>]*\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?(?![\w.-])",
-    r"\b(?:sessions|facts|assistant)\.db(?:-wal|-shm|-journal)?\b",
+    r"\b(?:sessions|facts|assistant|harbor_core|harbor_memory|harbor_cache)\.db"
+    r"(?:\.recovery-backup)?(?:-wal|-shm|-journal)?\b",
     r"(?<![\w-])\.moe/(?:mail_memory|cache|attention|daily-workspace|use-log)(?:/|(?![\w-]))",
+    r"(?<![\w-])\.migrated-legacy(?![\w-])",
+    r"(?<![\w-])\.migrated-legacy-erase-pending(?:\.tmp|\.lock)?(?![\w-])",
     r"(?<![\w-])\.moe/audit\.jsonl(?:\.\d+)?(?![\w.-])",
     r"\$\{?HARBOR_HOME\}?(?![\w-])",
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
@@ -1777,6 +1792,11 @@ _MOE_PROTECTED_NAMES = ("gmail.json", "mcp.json", "grants.json", "access_mode.js
                         "act_for_me_asked.json",
                         ".reset-pending", "google_workspace", "phone_gateway",
                         "sessions.db", "facts.db", "assistant.db",
+                        "harbor_core.db", "harbor_memory.db", "harbor_cache.db", ".migrated-legacy",
+                        ".migrated-legacy-erase-pending", ".migrated-legacy-erase-pending.tmp",
+                        ".migrated-legacy-erase-pending.lock",
+                        "harbor_core.db.recovery-backup", "harbor_memory.db.recovery-backup",
+                        "harbor_cache.db.recovery-backup", "assistant.db.recovery-backup",
                         "mail_memory", "cache", "attention", "daily-workspace", "use-log", "audit.jsonl")
 _SHELL_WORD_BREAK = re.compile(r"[\s'\";|&()<>`]+")
 # Shell settings under which `*`, `?` and `[...]` also match a leading dot: bash's dotglob
@@ -2079,6 +2099,7 @@ _HARBOR_PROTECTED_TAIL = re.compile(
     r"|audit\.jsonl(?:\.\d+)?"
     r"|(?:gmail|mcp|grants|access_mode|act_for_me(?:_asked)?)\.json"
     r"|\.reset-pending"
+    r"|\.migrated-legacy(?:-erase-pending(?:\.tmp|\.lock)?)?"
     r"|engine/base/settings\.json"
     r")(?=$|[\s/'\";|&()<>])",
     re.IGNORECASE,

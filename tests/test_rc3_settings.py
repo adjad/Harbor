@@ -185,7 +185,8 @@ def test_settings_can_switch_mail_facts_and_forget_what_harbor_learned_from_mail
     assert forget.index("MailFactsText.forgotPartly(") < forget.index("factsStatus = partly ??")
     assert "return done && partly == nil" in forget
     api = (ROOT / "service/mail_memory/api.py").read_text()
-    assert '"complete": bool(attachment_erased and reading_off and style_erased)' in api
+    # ...and the older copies a storage move archived (service/storage/consolidate.py).
+    assert '"complete": bool(attachment_erased and reading_off and style_erased and archived.ok)' in api
     for field in ('"attachment_text": "erased" if attachment_erased else "failed"',
                   '"attachment_reading": "off" if reading_off else "still on"',
                   '"writing_style": "erased" if style_erased else "failed"'):

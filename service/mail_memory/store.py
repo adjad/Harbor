@@ -29,9 +29,10 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from service.paths import MOE_DIR
+from service.paths import MEMORY_DB, MOE_DIR  # noqa: F401
+from service.storage.consolidate import BUSY_TIMEOUT_S, resolve as _resolve_db
 
-DB_PATH = MOE_DIR / "mail_memory" / "mail_memory.db"
+DB_PATH = MEMORY_DB   # was ~/.moe/mail_memory/mail_memory.db (service/storage/consolidate.py)
 MAX_ATTEMPTS = 2
 RETRY_S = 3600
 
@@ -105,14 +106,17 @@ def _key(row: dict) -> str:
 
 class Store:
     def __init__(self, path: Path = DB_PATH):
-        self.path = Path(path)
+        self.path = _resolve_db("mail_memory", path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.path.parent, 0o700)
         if not self.path.exists():
             os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
         os.chmod(self.path, 0o600)
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        # harbor_memory.db is shared with the facts store: wait for its writes rather than
+        # fail a merge or an Accept with "database is locked".
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None,
+                                   timeout=BUSY_TIMEOUT_S)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA cache_size=-1000")
         with self._lock:
@@ -158,7 +162,9 @@ class Store:
         out = {"added": added, "skipped": skipped, "seen": len(rows)}
         return {**out, "requeued": requeued} if requeued else out
 
-    MERGE_CHUNK = 250
+    # Rows per write transaction. harbor_memory.db's one write lock is shared with the facts
+    # store, so a chunk is kept small enough that a fact save never waits long behind it.
+    MERGE_CHUNK = 100
 
     def _merge(self, rows: list[dict], tier_of, now: float, prefilter: int,
                reconsider_since: float | None) -> tuple[int, int, int]:

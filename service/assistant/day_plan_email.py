@@ -72,7 +72,8 @@ def options(recipient, timezone, minute):
 
 class EmailStore:
     def __init__(self, path: Path, *, process=_PROCESS):
-        self.path, self.process = Path(path), process
+        from service.storage.consolidate import resolve
+        self.path, self.process = resolve("daily_workspace", path), process
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)

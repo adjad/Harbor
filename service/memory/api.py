@@ -134,9 +134,18 @@ def delete_fact(fid: int, expect_updated_at: float | None = None):
     result = facts.delete_unchanged(fid, expect_updated_at)
     if result == 'changed':
         raise HTTPException(409, 'That memory changed since you chose Forget, so it was kept')
-    if result:
-        markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
-    return {'ok': result}
+    if not result:
+        return {'ok': result}
+    markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
+    # ...and any old copy of facts.db the storage move archived and has not pruned yet
+    # (an erase that cannot finish now is finished at the next start).
+    # (This route is a plain `def`, so FastAPI runs it on its thread pool: the erase's wait
+    # for a storage move, up to 30 s, never holds the event loop.) Only this fact's family
+    # goes from an older copy: every other memory in it stays.
+    from service.storage.consolidate import erase_archives, forget_facts_erase
+    archived = erase_archives(wipe=frozenset(), targeted=[forget_facts_erase([fid])])
+    # The reply keeps its shape when all went well; a failure is said, never hidden.
+    return {'ok': result} if archived.ok else {'ok': result, 'archived_copies': archived.summary()}
 
 
 @router.post('/facts/{fid}/pin')

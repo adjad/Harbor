@@ -23,7 +23,7 @@ from service.attention.detectors import local_timezone, matches_clock
 from service.attention.ledger import Ledger
 from service.attention.live import LOOKBACK_S, Plan, load_settings, local_midnight, settings_path
 from service.attention.runner import process
-from service.paths import MOE_DIR
+from service.paths import CORE_DB_NAME, MOE_DIR
 
 MIN_INTERVAL_S = 120                # the scheduler ticks every 30s; parsing the feed is not free
 FINGERPRINT_BUCKET_S = 900          # also recompute every 15 minutes: "soon" moves with the clock
@@ -39,7 +39,7 @@ _task: "asyncio.Task | None" = None
 def get_ledger() -> Ledger:
     global _ledger
     if _ledger is None:
-        _ledger = Ledger(MOE_DIR / "attention" / "ledger.db")
+        _ledger = Ledger(MOE_DIR / CORE_DB_NAME)   # was attention/ledger.db
     return _ledger
 
 

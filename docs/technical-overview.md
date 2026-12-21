@@ -274,12 +274,53 @@ Idle local models auto-unload after a configurable timeout (default 5 minutes).
 ## State on disk
 
 Harbor-owned state is stored under `~/.moe/`:
-`config.yaml` (role overlay), `sessions.db`, `facts.db`, `assistant.db`,
-`research.db` + `research_cache/`, `cache/` (Mail/Messages/Notes snapshots),
+`config.yaml` (role overlay), `harbor_core.db`, `harbor_memory.db`, `harbor_cache.db`
+(the SQLite stores; see "Upgrading and downgrading" below), `research_cache/`,
+`cache/` (Mail/Messages/Notes snapshots), `behavior.db` + `behavior_runtime.db`,
 `gmail.json` (connected Google accounts), `engine/` (the built-in engine, its settings, its
 downloaded models and `engine.log`),
 `skills/`, `mcp.json`, `grants.json`, `audit.jsonl`, plus small state files for
 the brief, delivery receipts, and the Codex monitor.
+
+### Upgrading and downgrading
+
+Before this change each store had its own SQLite file (`sessions.db`, `facts.db`,
+`assistant.db`, `research.db`, `attention/ledger.db`, `mail_memory/mail_memory.db`,
+`daily-workspace/state.sqlite3`, `cache/attachment_text.db`). Now their tables live in three files:
+
+- `harbor_core.db`: chats and their search index, reminders and the send queue, the Day
+  workspace, research and the attention ledger.
+- `harbor_memory.db`: remembered facts (with their search index, evidence and suppressions)
+  and mail memory.
+- `harbor_cache.db`: text Harbor read from attachments. It can be rebuilt.
+
+There are three files rather than one so that the cache can be thrown away without touching
+memories, and so that a big mail-memory write never holds the lock chats need. The behavior
+engine's `behavior.db` and `behavior_runtime.db` stay separate for now, because that engine
+replaces and deletes its files as whole files.
+
+**Upgrading.** The first launch of a build with the new layout moves the old files. Each one is
+copied in one transaction, its row counts are checked, the copy is synced to disk, and only then
+is the old file moved to `~/.moe/.migrated-legacy/`. The next launch erases that folder once the
+new files check out. A forget, a mail-memory erase, an account disconnect or a reset erases it at
+once, overwriting the files first. An old file whose copy was lost is the only copy of its
+store: it is put back in use with the same erase applied to it (only the forgotten memory or the
+disconnected account's rows go), and only a reset wipes such a file whole, so erased rows never
+come back and nothing else is lost. An erase that cannot finish (a move in
+progress, a damaged new file, an older copy it could not clean) is reported as failed and
+recorded in the owner-only `~/.moe/.migrated-legacy-erase-pending`, with the forgotten memory ids
+or the disconnected account's address. The next launch finishes it before it puts back or copies
+anything, and until then the older copy stays in the archive, untouched. If the copy is interrupted, nothing is lost: the old file
+stays in use until its copy is recorded, and the next launch finishes the move. About 1.2 GB of
+data moves in about 5.6 seconds on an M-series Mac (measured by the opt-in test
+`RUN_STORAGE_TIMING=1 pytest tests/test_sqlite_consolidation.py -k large_home`). The app keeps waiting for the backend while it
+does. An old file that an older Harbor changed after it was copied is set aside in
+`.migrated-legacy/changed-<run>/` and erased after 30 days.
+
+**Downgrading.** An older build does not know the new files. It finds no `sessions.db` or
+`facts.db`, so it starts with empty chats, memories, reminders and mail memory. Upgrading again
+brings the data back, because nothing was deleted from the new files. Anything the older build
+saved in the meantime goes to `changed-<run>/` when you upgrade again, and is not merged.
 
 Harbor also keeps a read-only eye on local Codex tasks. While Harbor is open, it
 quietly polls the local Codex task index and sends a macOS notification only when a task finishes,

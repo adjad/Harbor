@@ -1268,7 +1268,7 @@ def test_a_busy_fact_file_starts_anyway_and_is_rebuilt_on_a_later_start(tmp_path
         facts = FactStore(tmp_path / 'facts.db')
     assert 'old text not cleared yet' in caplog.text
     assert facts.setting('old_text_cleared') is None
-    assert facts._db.execute('PRAGMA busy_timeout').fetchone()[0] == 10000
+    assert facts._db.execute('PRAGMA busy_timeout').fetchone()[0] == 30000
     assert facts.add('I prefer oolong tea.')['status'] == 'active'
     facts._db.close()
     facts = FactStore(tmp_path / 'facts.db')

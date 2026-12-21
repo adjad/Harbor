@@ -290,10 +290,12 @@ def test_a_sign_in_missing_from_the_store_says_reconnect(world):
 
 def test_a_disconnect_erases_mail_memory_once_on_linux_only(world, monkeypatch):
     erased = []
-    monkeypatch.setattr(memory, "erase", lambda a: erased.append(a) or "erased 3")
+    # archives=False: the account's older archived copies are erased once, by
+    # gmail_source._erase_archived_copies, not again by the mail-memory erase.
+    monkeypatch.setattr(memory, "erase", lambda a, **kw: erased.append((a, kw)) or "erased 3")
     assert G.erase_account_data(ME, attachment_text=False)["mail_memory"] == "erased 3"
-    assert erased == [ME]
-    monkeypatch.setattr(memory, "erase", lambda a: 1 / 0)
+    assert erased == [(ME, {"archives": False})]
+    monkeypatch.setattr(memory, "erase", lambda a, **kw: 1 / 0)
     assert G.erase_account_data(ME, attachment_text=False)["mail_memory"] == "failed: ZeroDivisionError"
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert "mail_memory" not in G.erase_account_data(ME, attachment_text=False)

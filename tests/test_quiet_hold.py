@@ -571,7 +571,7 @@ def test_text_an_earlier_build_freed_is_cleared_once(tmp_path):
     assert upgraded.completion(OLD_TEXT_CLEARED_KEY) is not None
     assert [row["id"] for row in upgraded._db.execute("SELECT id FROM assistant_events ORDER BY rowid")] == order
     assert all(upgraded.event(event["event_id"]) for event in kept), "everything still in use stays"
-    assert upgraded._db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert upgraded._db.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
     assert WORD.encode() not in on_disk(upgraded)
 
     _freed_by_an_earlier_build(path)
@@ -599,7 +599,7 @@ def test_someone_holding_the_file_only_puts_the_clearing_off(tmp_path):
     reader.execute("SELECT * FROM assistant_completion").fetchone()
     store._clear_old_text()
     assert store.completion(OLD_TEXT_CLEARED_KEY) is None, "it tries again next start"
-    assert store._db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert store._db.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
     reader.rollback()
     reader.close()
     store._clear_old_text()

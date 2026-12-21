@@ -242,6 +242,12 @@ async def forget_facts(body: Nothing) -> dict:
         # "Everything Harbor learned from mail" includes the text it kept from
         # attachments it was asked to read; erase it even if the facts erase raised.
         attachment_erased = (await asyncio.to_thread(attachment_store.forget_all_result))[0]
+        # Old copies of facts.db, mail_memory.db and the attachment cache that the storage
+        # move archived and has not pruned yet hold the same mail-derived words.
+        import functools
+        from service.storage.consolidate import MAIL_ONLY_SOURCES, erase_archives, mail_facts_erase
+        archived = await asyncio.to_thread(functools.partial(
+            erase_archives, None, wipe=MAIL_ONLY_SOURCES, targeted=[mail_facts_erase()]))
     # The writing-style adapter was trained on sent mail and can reproduce its phrases.
     try:
         from service import personal_style
@@ -257,7 +263,8 @@ async def forget_facts(body: Nothing) -> dict:
             "attachment_text": "erased" if attachment_erased else "failed",
             "attachment_reading": "off" if reading_off else "still on",
             "writing_style": "erased" if style_erased else "failed",
-            "complete": bool(attachment_erased and reading_off and style_erased)}
+            "archived_copies": archived.summary(),
+            "complete": bool(attachment_erased and reading_off and style_erased and archived.ok)}
 
 
 @router.post("/assistant/sync/mail_memory", dependencies=[Depends(_native_only)])

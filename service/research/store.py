@@ -10,12 +10,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from service.paths import MOE_DIR, private_moe_dir, private_sqlite_file
+from service.paths import CORE_DB, MOE_DIR, private_moe_dir, private_sqlite_file
+from service.storage.consolidate import BUSY_TIMEOUT_S, locate as _locate_db, resolve as _resolve_db
 
-DB_PATH = MOE_DIR / "research.db"
+DB_PATH = CORE_DB              # was ~/.moe/research.db (service/storage/consolidate.py)
 
+# No WAL: the tables share harbor_core.db with chats and commitments, whose deleted words
+# must not linger in older WAL frames (service/storage/consolidate.py).
 _SCHEMA = """
-PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS research_jobs (
     id TEXT PRIMARY KEY,
     prompt TEXT NOT NULL,
@@ -130,8 +132,30 @@ _OPEN_BACKOFF_S = 0.25
 _TRANSIENT_OPEN = ("disk i/o error", "locked", "readonly")
 
 
+def has_research_data() -> bool:
+    """Whether research has ever stored anything, read-only and without migrating.
+
+    research.db's existence used to say this; its tables now share harbor_core.db, so the
+    question is whether that file holds research_jobs."""
+    path = _locate_db("research")
+    try:
+        if not path.is_file():
+            return False
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+    except (OSError, sqlite3.Error):
+        return True
+    try:
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='research_jobs'").fetchone() is not None
+    except sqlite3.Error:
+        return True
+    finally:
+        conn.close()
+
+
 class ResearchStore:
     def __init__(self, path: Path = DB_PATH) -> None:
+        path = _resolve_db("research", path)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if path.parent == MOE_DIR:
             private_moe_dir(MOE_DIR)
@@ -142,7 +166,7 @@ class ResearchStore:
         for attempt in range(_OPEN_ATTEMPTS):
             db = None
             try:
-                db = sqlite3.connect(str(path), check_same_thread=False)
+                db = sqlite3.connect(str(path), check_same_thread=False, timeout=BUSY_TIMEOUT_S)
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA cache_size=-1000")
                 self._db = db

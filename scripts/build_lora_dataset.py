@@ -33,7 +33,10 @@ from service.agent.loop import SYSTEM
 from service.router.router import route
 from service.tools import tool_schemas
 
-SESSIONS_DB = Path.home() / ".moe" / "sessions.db"
+# Chats moved into harbor_core.db (service/storage/consolidate.py); an install that has
+# not started since still has sessions.db. locate() only finds the file, never migrates.
+from service.storage.consolidate import locate as _locate_db  # noqa: E402
+SESSIONS_DB = _locate_db("sessions", Path.home() / ".moe")
 
 MIN_ASSISTANT_CHARS = 8   # drop near-empty / truncated turns
 MAX_MESSAGE_CHARS = 4000  # drop runaway turns (bad for a 2.6B context budget)

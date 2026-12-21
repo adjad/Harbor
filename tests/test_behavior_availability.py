@@ -1131,6 +1131,9 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/assistant/scheduler.py',
     'service/assistant/stale_reminders.py',
     'service/assistant/store.py',
+    # Which consolidated file a store opens (harbor_core.db or a not-yet-moved legacy file).
+    'service/storage/__init__.py',
+    'service/storage/consolidate.py',
     'service/assistant/verified_reminders.py',
     'service/assistant/today.py',
     # daily_workspace reads sent mail through the proactive helpers to retire handled rows.
