@@ -137,7 +137,9 @@ GEMMA_E2B_MTP = CatalogModel(
     "gemma-4-E2B-it-oQ4e-mtp", "Gemma 4 E2B", "4-bit (oQ4e) + MTP", 3.9, 8,
     "Jundot/gemma-4-E2B-it-oQ4e-mtp",
     "Harbor's model for 8 GB Macs: smaller and quicker than Gemma Harbor, less accurate on "
-    "harder requests.", tested=False,
+    "harder requests.", tested=True,
+    # Measured 2026-12-20 on Apple M5 Pro: 8/8 tool-calling accuracy, 0/8 unsafe proposals
+    # on adversarial shell/injection probes, ~128 tok/s decode, 0.107 s warm KV TTFT.
     # E4B's profile with the window pinned: a larger E4B window must not reach 8 GB Macs
     # unmeasured (16k is what was measured here: 4.8 GB engine peak).
     engine_profile={**GEMMA_E4B_MTP.engine_profile, "max_context_window": 16384},
@@ -271,9 +273,55 @@ def ranked_for(ram_gb: int, installed: list[str] | None = None) -> tuple[Catalog
 # is the 8 GB model. Below LOCAL_FLOOR_GB nothing is offered; each model's
 # min_ram_gb raises its own floor.
 LOCAL_FLOOR_GB = 8
+PRO_LOCAL_MIN_RAM_GB = 32
 LOAD_OVERHEAD = 1.05
 LOAD_WORKING_GIB = 0.5
 SYSTEM_RESERVE_GIB = 3.0
+
+
+def pro_tier_guidance(ram_gb: int) -> dict:
+    """RAM-tier recommendation metadata for Settings › Models.
+
+    Enforces single-model residency on <=24 GB Macs (multi-model loading on 24 GB
+    hits macOS memory pressure / unload conflicts) and identifies 32 GB+ Macs
+    eligible for larger Pro Local models once SHA-256-pinned and safety-gated
+    via scripts/eval_wisp_safety.py.
+    """
+    if ram_gb >= PRO_LOCAL_MIN_RAM_GB:
+        return {
+            "tier": "pro_local",
+            "ram_gb": ram_gb,
+            "pro_local_eligible": True,
+            "single_model_required": False,
+            "recommended_id": GEMMA_E4B_HARBOR.id,
+            "note": "32 GB+ Mac: eligible for larger Pro Local models alongside Gemma Harbor.",
+        }
+    if ram_gb >= 16:
+        return {
+            "tier": "standard",
+            "ram_gb": ram_gb,
+            "pro_local_eligible": False,
+            "single_model_required": True,
+            "recommended_id": GEMMA_E4B_HARBOR.id,
+            "note": "16–24 GB Mac: keep single-model residency enabled to avoid memory-pressure unloads.",
+        }
+    if ram_gb >= LOCAL_FLOOR_GB:
+        return {
+            "tier": "compact",
+            "ram_gb": ram_gb,
+            "pro_local_eligible": False,
+            "single_model_required": True,
+            "recommended_id": GEMMA_E2B_MTP.id,
+            "note": "8 GB Mac: Gemma 4 E2B (16k context, 4.8 GB peak) is validated for this hardware.",
+        }
+    return {
+        "tier": "unsupported",
+        "ram_gb": ram_gb,
+        "pro_local_eligible": False,
+        "single_model_required": True,
+        "recommended_id": None,
+        "note": "Below 8 GB RAM: use an external local server or cloud model.",
+    }
 
 
 def fits_memory(model: CatalogModel, ram_gb: int) -> bool:

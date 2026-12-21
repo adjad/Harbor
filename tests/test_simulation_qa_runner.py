@@ -761,6 +761,8 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 "tests/test_documents.py",
                 # A loopback connection for the native-owner kernel checks.
                 "tests/test_attestation_reuse.py",
+                # A loopback listener for the phone gateway's live pinned-TLS hello.
+                "tests/test_phone_lan_tls.py",
                 # Tools the profile does not allow to run: id and plutil, afconvert, lsof,
                 # mkdir/cp/chmod/cmp, and chmod +a.
                 "tests/test_mac_controls_skill.py",

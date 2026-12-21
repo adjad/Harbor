@@ -149,6 +149,10 @@ def test_detector_is_exact() -> None:
 
 
 if __name__ == "__main__":
+    # Run as a script (Simulation QA), conftest.py's answer is missing: act out a Mac whose
+    # run_shell sandbox works, as it does. macOS refuses a sandbox inside another one. Only
+    # here, so a pytest run that collects this file never carries it into other files.
+    policy._macos_shell_guard_missing = lambda: False
     test_the_incident_command_now_confirms()
     test_every_destructive_shape_confirms_under_full_access()
     test_targeted_deletes_still_auto_run()
