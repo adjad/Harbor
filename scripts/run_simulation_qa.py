@@ -1219,6 +1219,9 @@ ADDITIONAL_FULL_TESTS = {
     # Local ambient shortcuts (Reply, Summarize, Proofread) & pre-meeting micro-moment API:
     # mocked local chat calls only; no model, Keychain, or network.
     "tests/test_ambient_api.py",
+    # macOS paired browser-link origin/key-store & browser_policy unit tests:
+    # pure tmp_path + in-memory policy checks; no model, Keychain, or network.
+    "tests/test_browser_link_macos.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
