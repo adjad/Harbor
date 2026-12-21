@@ -33,12 +33,11 @@ def accounts() -> list[Any]:
 
 
 async def start(values: dict[str, str], account_id: str | None = None) -> Any:
-    from service.linux import secrets
     from service.setup.connections import Result
     if not turn.available():
         return Result(state="retry", detail=turn.NOT_IN_BUILD)
     # Before a code is shown: pairing is refused when there is nowhere safe for its key.
-    state = await asyncio.to_thread(secrets.status)
+    state = await asyncio.to_thread(pairings.secrets_status)
     if state["state"] != "ready":
         return Result(state="retry", detail=state["detail"])
     if len(await asyncio.to_thread(pairings.listed)) >= pairings.MAX:

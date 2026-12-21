@@ -49,18 +49,21 @@ _calling: ContextVar[bool] = ContextVar("harbor_browser_call", default=False)
 
 
 def available() -> bool:
-    """Whether this build has the link at all: on Linux, switched on by whoever built it
-    (service/build_features.py; off unless they did), and able to tell that a request came
-    from Harbor's card. Without all three there is no tool, no pairing and no port."""
+    """Whether this build has the browser link: switched on by build_features.browser_link_enabled().
+    On Linux, additionally requires service.linux.peers so requests are proven to come from Harbor's card.
+    On macOS, requests are proven by AppKeyGuard's per-launch app key."""
     from service.build_features import browser_link_enabled
-    return (hostplatform.IS_LINUX and browser_link_enabled()
-            and importlib.util.find_spec("service.linux.peers") is not None)
+    if not browser_link_enabled():
+        return False
+    if hostplatform.IS_LINUX:
+        return importlib.util.find_spec("service.linux.peers") is not None
+    return True
 
 
 @contextmanager
 def opened(by_person: bool) -> Iterator[None]:
     """One /agent request. Work it leaves behind holds a turn that is closed."""
-    if not (by_person and hostplatform.IS_LINUX):
+    if not (by_person and available()):
         yield
         return
     turn = Turn()
