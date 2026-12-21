@@ -449,6 +449,7 @@ def test_kernel_read_denies_block_harbor_dbs_caches_and_ssh_keys(world):
         assert sentinel not in done.stdout, (target, done.stdout)
 
 
+@pytest.mark.real_shell_guard_probe
 def test_strict_mode_fails_closed_and_unavailable_sandbox_forces_confirm(world, monkeypatch, caplog):
     import logging
     monkeypatch.setattr(shell_sandbox, "_usable", False)
@@ -474,3 +475,30 @@ def test_strict_mode_fails_closed_and_unavailable_sandbox_forces_confirm(world, 
     monkeypatch.delenv("HARBOR_SHELL_SANDBOX_STRICT", raising=False)
     with pytest.raises(shell_sandbox.GuardUnavailable):
         shell_sandbox.contain(["/bin/sh", "-c", "true"], strict=True)
+
+
+@pytest.mark.real_shell_guard_probe
+def test_unavailable_sandbox_never_auto_runs_a_read_and_view_only_refuses_it(world, monkeypatch):
+    monkeypatch.setattr(shell_sandbox, "_usable", False)
+    monkeypatch.setattr(shell_sandbox, "_warned", True)
+    monkeypatch.setattr(shell_sandbox, "_ask", lambda: False)
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
+    # A read-only command, which a working sandbox lets run unasked, is asked about.
+    assert policy.decide("shell", {"cmd": "pwd"}, tool="run_shell").tier is policy.Tier.CONFIRM
+    # View-only can't ask, so it refuses, and says why.
+    monkeypatch.setattr(policy, "read_only", lambda: True)
+    monkeypatch.setattr(policy, "full_access", lambda: False)
+    viewing = policy.decide("shell", {"cmd": "pwd"}, tool="run_shell")
+    assert viewing.tier is policy.Tier.DENY
+    assert "sandbox" in viewing.reason
+    # With a working sandbox the same read runs in view-only.
+    monkeypatch.setattr(shell_sandbox, "_ask", lambda: True)
+    assert policy.decide("shell", {"cmd": "pwd"}, tool="run_shell").tier is policy.Tier.ALLOW
+
+
+def test_the_suite_acts_out_a_mac_whose_sandbox_works(monkeypatch):
+    # conftest.py's answer, so no test outside this file depends on the host's probe.
+    monkeypatch.setattr(shell_sandbox, "_usable", False)
+    monkeypatch.setattr(shell_sandbox, "_ask", lambda: False)
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
+    assert policy._macos_shell_guard_missing() is False

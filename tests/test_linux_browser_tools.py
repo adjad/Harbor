@@ -630,6 +630,10 @@ def test_the_link_is_off_on_a_mac_whatever_else_is_there(monkeypatch, card):
     assert turn.available() is True
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     monkeypatch.setattr(turn.importlib.util, "find_spec", lambda name: pytest.fail("a Mac looked for a Linux file"))
+    # Enabled on macOS when build_features.browser_link_enabled() is True (without probing Linux modules),
+    # and off whenever the build flag is unset.
+    assert turn.available() is True
+    monkeypatch.setattr(build_features, "browser_link_enabled", lambda: False)
     assert turn.available() is False
 
 
