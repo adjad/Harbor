@@ -1272,6 +1272,9 @@ ADDITIONAL_FULL_TESTS = {
     # Local model RAM tiers, E2B validation, safety-refusal corpus & Wisp eval gate:
     # pure JSON/catalog checks and mocked eval scoring; no model, Keychain, or network.
     "tests/test_wisp_safety_and_tiers.py",
+    # Browser extension pairing HTTP surface & sensitive-field guard unit tests:
+    # mocked setup/pairings only; no model, Keychain, or network.
+    "tests/test_browser_link_pairing_api.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

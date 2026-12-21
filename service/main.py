@@ -910,6 +910,7 @@ app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
 app.include_router(__import__("service.phone_gateway.pairing_api", fromlist=["router"]).router)
 app.include_router(__import__("service.ambient.api", fromlist=["router"]).router)
+app.include_router(__import__("service.browser.link.pairing_api", fromlist=["router"]).router)
 
 
 async def _ideate_model_info() -> dict[str, Any]:

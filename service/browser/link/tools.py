@@ -100,9 +100,11 @@ def _line(value: Any, limit: int) -> str:
 
 
 def _clean(text: str) -> str:
+    from service.safety import browser_policy
     from service.safety.redaction import scrub
     from service.tools.imessage_tools import redact_secret_values
-    return redact_secret_values(scrub(text)[0])
+    scrubbed = redact_secret_values(scrub(text)[0])
+    return str(browser_policy.redact_browser_snapshot({"text": scrubbed}).get("text", scrubbed))
 
 
 async def public_address(url: Any) -> str:
@@ -309,6 +311,9 @@ async def _settle(turn: turns.Turn, args: dict) -> Settled:
     if action == "click":
         return await _settle_click(reading, element, where, label, site)
     if action == "type":
+        from service.safety import browser_policy
+        if browser_policy.is_sensitive_field({"label": element.get("label", ""), "field_type": element.get("kind", "")}):
+            raise Stop(_WHY["forbidden"])
         text = args.get("text")
         if element["kind"] != "field" or not isinstance(text, str) or not text or len(text) > MAX_TYPED:
             raise Stop("Only a text field can be typed in, with up to 8,000 characters.")
