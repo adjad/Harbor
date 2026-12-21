@@ -578,6 +578,9 @@ final class MemoryForgetQueue: ObservableObject {
             let (_, response) = try await URLSession.shared.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(code) { return .done }
+            // 404: no such memory any more. A retry whose first try went through before a
+            // quit cut it off lands here; either way the words are gone, which is the aim.
+            if code == 404 { return .done }
             if code == 409 { return .kept }
             if (400..<500).contains(code) { return .refused }   // retrying can't help: settle, show it again
             return .failed("Harbor couldn't forget that memory yet; it will try again.")

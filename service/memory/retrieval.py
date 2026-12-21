@@ -13,6 +13,11 @@ from service.memory.facts import _key, fingerprint, terms
 # agent loop opts in only for a local target (profile.mail_facts_may_go), so the
 # recall tool's results follow the same rule as the prompt's memory block.
 mail_facts_allowed: ContextVar[bool] = ContextVar('mail_facts_allowed', default=False)
+# Whether this turn's model may see saved memories and past conversations at all: the
+# profile's rule (profile.may_send_to), never a role bound to an optional cloud model.
+# The agent loop sets it at the start of every turn; outside a turn (Harbor's own
+# routes and helpers, which answer on this Mac) nothing leaves, so the default is True.
+memory_allowed: ContextVar[bool] = ContextVar('memory_allowed', default=True)
 
 
 def _in_scope(text, query):

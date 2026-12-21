@@ -3804,8 +3804,9 @@ async def run_agent(
                                              managed=bool(getattr(client, "managed", False)))
     except Exception:  # noqa: BLE001
         _mail_facts_ride = False
-    from service.memory.retrieval import mail_facts_allowed
+    from service.memory.retrieval import mail_facts_allowed, memory_allowed
     mail_facts_allowed.set(_mail_facts_ride)   # the recall tool follows the same rule
+    memory_allowed.set(_profile_rides)         # and the memory tools the profile's
     if not public_web_synthesis and include_identity_context:
         try:
             from service.memory.identity import identity_prompt_block

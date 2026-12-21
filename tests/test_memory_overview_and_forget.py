@@ -418,3 +418,69 @@ def test_quitting_sends_waiting_forgets_and_launch_resumes_them():
     send_all = send_all[:send_all.index('\n    }\n')]
     assert 'Task.sleep(for: .seconds(timeoutSeconds))' in send_all and 'group.cancelAll()' in send_all
     assert 'save()' in send_all                                    # still saved if the bound cuts it short
+
+
+@pytest.fixture
+def tools_on(world, monkeypatch):
+    import service.tools  # noqa: F401  (registers the real tools)
+    from service.tools import memory_tools
+    facts = world[0]
+    monkeypatch.setattr(memory_tools, 'store', facts)
+    monkeypatch.setattr(memory_tools, '_withdraw_held', lambda query: 0)
+    return memory_tools, facts
+
+
+def _as_model(allowed, call):
+    import asyncio
+    import contextvars
+    from service.memory.retrieval import memory_allowed
+
+    def run():
+        memory_allowed.set(allowed)
+        return asyncio.run(call())
+    return contextvars.copy_context().run(run)
+
+
+def test_memory_tools_show_nothing_stored_to_an_optional_cloud_model(tools_on):
+    memory_tools, facts = tools_on
+    seed(facts)
+    for call in (lambda: memory_tools.recall('sister'), lambda: memory_tools.recall(''),
+                 lambda: memory_tools.search_conversations('sister'),
+                 lambda: memory_tools.search_conversations(session_id='s-test', turn_idx=0)):
+        said = _as_model(False, call)
+        assert said == memory_tools.MEMORY_NOT_FOR_MODEL
+        assert 'Ana' not in said and 'Contoso' not in said
+    # forget still forgets what the user named, but never reads other memories back
+    facts.add('My sister Ana plays chess.', 'person')
+    said = _as_model(False, lambda: memory_tools.forget('sister'))
+    assert said.startswith('Nothing was forgotten: 2 memories') and 'Ana' not in said
+    assert '2 saved memories; their words are not shown' in said
+
+
+def test_memory_tools_keep_working_for_harbors_own_model(tools_on):
+    memory_tools, facts = tools_on
+    seed(facts)
+    assert 'My sister is Ana.' in _as_model(True, lambda: memory_tools.recall('sister'))
+    facts.add('My sister Ana plays chess.', 'person')
+    assert 'My sister Ana plays chess.' in _as_model(True, lambda: memory_tools.forget('sister'))
+
+
+def test_every_turn_sets_the_memory_tools_rule_from_the_profile_rule():
+    import inspect
+    import service.agent.loop as loop
+    src = inspect.getsource(loop)
+    assert 'memory_allowed.set(_profile_rides)' in src
+    assert src.index('_profile_rides = may_send_to(') < src.index('memory_allowed.set(_profile_rides)')
+
+
+def test_a_forget_sent_again_after_it_went_through_settles_as_done(world):
+    facts, client, _ = world
+    ids = seed(facts)
+    version = facts.get(ids['pref'])['updated_at']
+    first = client.delete(f"/memory/facts/{ids['pref']}", params={'expect_updated_at': version})
+    again = client.delete(f"/memory/facts/{ids['pref']}", params={'expect_updated_at': version})
+    assert first.status_code == 200 and again.status_code == 200          # not 409: no "kept" message
+    from pathlib import Path
+    queue = (Path(__file__).resolve().parents[1] / 'app' / 'Sources' / 'HarborApp' / 'MemoryView.swift').read_text()
+    send = queue[queue.index('private func send(_ id: Int, version: Double?)'):]
+    assert send.index('if code == 404 { return .done }') < send.index('if (400..<500).contains(code) { return .refused }')
