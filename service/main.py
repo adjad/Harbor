@@ -1009,6 +1009,7 @@ from service.study.find_api import router as study_find_router; app.include_rout
 app.include_router(__import__("service.engine.api", fromlist=["router"]).router)
 app.include_router(__import__("service.ideate.api", fromlist=["router"]).router)
 app.include_router(__import__("service.phone_gateway.pairing_api", fromlist=["router"]).router)
+app.include_router(__import__("service.ambient.api", fromlist=["router"]).router)
 
 
 # Ideate (service/ideate): a creative chat on Harbor's General model, the one Ask's /chat uses.

@@ -766,6 +766,9 @@ UNGATED_CHANGES = {
     "PUT /assistant/text-me",
     # service/use_log_api.py
     "POST /use_log", "POST /use_log/delete",
+    # service/ambient/api.py: local-only native JSON shortcuts (reply/summarize/proofread/dismiss).
+    "POST /ambient/reply", "POST /ambient/summarize", "POST /ambient/proofread",
+    "POST /ambient/meeting-moment/dismiss",
 }
 
 
