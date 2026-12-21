@@ -875,7 +875,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
                  "search the web for how to set a reminder tomorrow"), presentations, (" and ", "; ", ". ")):
             prompt = source + separator + presentation
             with self.subTest(prompt=prompt), patch.object(module, "_finalize", side_effect=AssertionError("source reached generic finalization")), \
-                 patch.object(module, "_classify_web_request", wraps=_classify_web_request) as root:
+                 _patch_router("_classify_web_request", wraps=_classify_web_request) as root:
                 d = await route(prompt)
                 self.assertEqual(root.call_count, 1)
                 self.assertEqual(d.direct_calls, [("web_search", {"query": source})])
@@ -902,7 +902,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(text, "save it in Notes")
             return original_finalize(decision, text, **kwargs)
         with patch.object(module, "_finalize", side_effect=effect_only), \
-             patch.object(module, "_classify_web_request", wraps=_classify_web_request) as root:
+             _patch_router("_classify_web_request", wraps=_classify_web_request) as root:
             d = await route("search the web for how to email alice@example.com; save it in Notes")
             self.assertEqual(root.call_count, 1)
             self.assertEqual(set(d.tool_subset), {"web_search", "create_note"})
@@ -2007,7 +2007,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
         for prompt, expect_web in cases:
             with self.subTest(prompt=prompt):
                 request = _classify_web_request(prompt)
-                with patch.object(module, "role_to_model", return_value="audit-model"), \
+                with _patch_router("role_to_model", return_value="audit-model"), \
                      patch.object(module, "_semantic_core", new=AsyncMock(return_value=[])):
                     decision = await route(prompt)
                 self.assertEqual("web_search" in reached(decision), expect_web)
@@ -2031,7 +2031,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
                 injected.conditional_tools = tuple((name, name, "ok", True) for name in blocked)
                 injected.narration_after = frozenset(blocked)
                 with patch.object(module, "_route_request", new=AsyncMock(return_value=injected)), \
-                     patch.object(module, "_classify_web_request", wraps=_classify_web_request) as root:
+                     _patch_router("_classify_web_request", wraps=_classify_web_request) as root:
                     decision = await route(prompt)
                 self.assertEqual(root.call_count, 1)
                 self.assertFalse(blocked & reached(decision))
@@ -2059,7 +2059,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
                 injected.conditional_tools = tuple((name, name, "ok", True) for name in blocked)
                 injected.narration_after = frozenset(blocked)
                 with patch.object(module, "_route_request", new=AsyncMock(return_value=injected)), \
-                     patch.object(module, "_classify_web_request", wraps=_classify_web_request) as root:
+                     _patch_router("_classify_web_request", wraps=_classify_web_request) as root:
                     d = await route(prompt, last_user=prior, last_assistant=assistant,
                                     last_tools="send_email, web_search, run_shell")
                 self.assertEqual(root.call_count, 1)
