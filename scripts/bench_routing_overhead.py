@@ -95,7 +95,7 @@ async def benchmark(reps: int, *, stress: bool = False) -> dict:
     # process guard; the guarded region never starts a subprocess.
     source_sha = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    paths = ["service/router/reranker.py", "service/router/router.py", "service/config/models.yaml"]
+    paths = ["service/router/reranker.py", "service/router/router.py", "service/router/turn_guards.py", "service/config/models.yaml"]
     source_digests = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in paths}
     with tempfile.TemporaryDirectory(prefix="harbor-routing-bench-") as scratch, ExitStack() as stack:
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARBOR_")}

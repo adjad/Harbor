@@ -332,7 +332,7 @@ def ask_turn_kwargs(prompt: str = WARM_PROMPT) -> dict[str, Any] | None:
                                           model_led_enabled, needs_effect_owner,
                                           personal_communication_request,
                                           PRIVATE_EGRESS_TOOLS, registry_specs)
-    from service.router.router import routing_guard_contract
+    from service.router.turn_guards import routing_guard_contract
     from service.tools.registry import REGISTRY
 
     model_only = model_only_enabled()

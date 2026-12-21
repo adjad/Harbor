@@ -310,7 +310,7 @@ def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = Fals
     bulk-delete intent gates are never opened by a hint."""
     from service.tools.registry import REGISTRY, is_tool_routable
     from service.router.semantic import gated_tool_allowed, _allowed, _gate_open, _DELETE_INTENT_RE
-    from service.router.router import has_write_intent
+    from service.router.turn_guards import has_write_intent
     tool = REGISTRY.get(name)
     if tool is None or tool.unavailable_reason or not is_tool_routable(name):
         return False
@@ -342,7 +342,7 @@ def build_menu(text: str, *, last_assistant: str | None = None,
     an action, mirroring the retrievers' `context_open`.
     """
     from service.router.reranker import ranked_lexical_candidates
-    from service.router.router import has_write_intent
+    from service.router.turn_guards import has_write_intent
     from service.utterance_shape import mask_quoted
 
     masked = mask_quoted(text or "")

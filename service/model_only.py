@@ -636,7 +636,7 @@ def pending_write_request(prompt: str, previous: str, last_assistant: str | None
     person's previous message asked for a change, the assistant's last reply
     ENDED with a question, and this message is a plain answer to it: not a
     decline, not a question and not a new request of its own."""
-    from service.router.router import has_write_intent
+    from service.router.turn_guards import has_write_intent
     text = " ".join((prompt or "").replace("’", "'").split())
     earlier = (previous or "").strip()
     asked = (last_assistant or "").strip()
@@ -882,7 +882,7 @@ def only_asks_replies_owed(prompt: str) -> bool:
     "Any emails I need to answer? Tell Dana I'm in" does ask for a send."""
     if not emails_to_answer_question(prompt):
         return False
-    from service.router.router import has_write_intent
+    from service.router.turn_guards import has_write_intent
     text = " ".join((prompt or "").replace("\u2019", "'").split())
     return not has_write_intent(_OWE_REPLY.sub(" ", text))
 

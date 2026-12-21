@@ -8,7 +8,7 @@ from service.utterance_shape import deliberate, mask_quoted, is_complete_explana
 from service.authored_message import authored_message_intent
 from service.config import role_to_model
 from service.reminder_intent import REMINDER_CREATE_RE
-from service.router.router import RouteDecision
+from service.router.turn_guards import RouteDecision
 from service.workflows.models import WorkflowPlan
 
 

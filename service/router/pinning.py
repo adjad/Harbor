@@ -5,7 +5,7 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from service.router.router import RouteDecision
+    from service.router.turn_guards import RouteDecision
 
 
 STICKY_ROLES = frozenset({"coding", "reasoning", "agent"})

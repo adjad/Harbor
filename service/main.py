@@ -119,7 +119,8 @@ from service.memory import store, build_messages, maybe_summarize
 from service.memory.prompt_blocks import memory_block, now_line
 from service.memory.context import default_history_budget, require_resident
 from service.router import route
-from service.router.router import RouteDecision, routing_guard_contract, rule_route
+from service.router.router import rule_route
+from service.router.turn_guards import RouteDecision, routing_guard_contract
 from service.agent.planner import enabled_from_env as planner_enabled_from_env
 # Imported here, not lazily in _model_led_preload: reranker binds the tool
 # registry at import time, so it must load with the real registry.
@@ -1769,7 +1770,7 @@ async def preview_cloud_mask(body: dict[str, Any]) -> dict[str, Any]:
 
     Runs entirely on this Mac with zero outbound network traffic.
     """
-    from service.router.router import RouteDecision
+    from service.router.turn_guards import RouteDecision
     from service.safety import cloud_mask
 
     prompt = str(body.get("prompt") or "")
@@ -3009,7 +3010,7 @@ def _plain_read_request(prompt: str) -> bool:
     about an earlier action's outcome."""
     try:
         from service.model_only import normalize_day_words
-        from service.router.router import has_write_intent, mask_quoted
+        from service.router.turn_guards import has_write_intent, mask_quoted
         text = normalize_day_words(mask_quoted(prompt or "")).strip()
         return (bool(text) and not has_write_intent(text) and bool(_READ_QUESTION.match(text))
                 and not _ABOUT_EARLIER_ACTION.search(text))
@@ -3124,7 +3125,7 @@ def _model_led_preload(prompt: str) -> list[str]:
         from service.router.model_led import max_preload
         MAX_PRELOAD = max_preload()
         from service.model_only import normalize_day_words
-        from service.router.router import has_write_intent, mask_quoted
+        from service.router.turn_guards import has_write_intent, mask_quoted
         # "tommorow" never matched get_upcoming's day aliases (2026-10-29).
         text = normalize_day_words(mask_quoted(prompt))
         return _reranker.ranked_lexical_candidates(text, writing=has_write_intent(text), k=MAX_PRELOAD)
@@ -3219,7 +3220,7 @@ def _ask_tool_rank(prompt: str, previous: str = "") -> tuple[list[str], list[str
         from service.model_only import ask_preload as _ask_preload_size, ask_stubs
         ASK_PRELOAD, ASK_STUBS = _ask_preload_size(), ask_stubs()
         from service.router.model_led import READ_CATEGORIES
-        from service.router.router import has_write_intent, mask_quoted
+        from service.router.turn_guards import has_write_intent, mask_quoted
         from service.model_only import normalize_day_words
         from service.tools.registry import REGISTRY
         text = normalize_day_words(mask_quoted(prompt))
@@ -3833,7 +3834,7 @@ async def agent(body: dict[str, Any], request: Request = None):
             # and current-user capture have already run at the entry boundary.
             from service.knowledge_intent import knowledge_envelope
             literal_knowledge = knowledge_envelope(prompt) is not None
-            from service.router.router import _scheduled_send_review
+            from service.router.turn_guards import _scheduled_send_review
             queue_envelope = _scheduled_send_review(prompt) is not None
             literal_envelope = literal_knowledge or queue_envelope
             last_assistant = store.last_assistant_turn(sid) if sess else None
@@ -3880,7 +3881,7 @@ async def agent(body: dict[str, Any], request: Request = None):
             # mode: a literal envelope (knowledge fields, grocery selectors,
             # queued-send review) is data, and a behavior question is answered
             # only by its exact behavior tool. Those turns use the legacy route.
-            from service.router.router import behavior_route_claim
+            from service.router.turn_guards import behavior_route_claim
             deterministic_claim = (not model_only
                                    and (literal_envelope or behavior_route_claim(prompt, last_tools)))
             from service.inference.remote_policy import remote_parity

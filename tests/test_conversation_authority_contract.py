@@ -1515,12 +1515,17 @@ def test_unowned_history_preserves_inherited_positive_owner_and_classifier_count
     def classify(*args, **kwargs):
         calls.append((args, kwargs))
         return original(*args, **kwargs)
-    monkeypatch.setattr(router, '_classify_web_request', classify)
+    # routing_guard_contract and its helpers moved to turn_guards (5C.1):
+    # patch both modules so every call is seen.
+    from service.router import turn_guards
+    for module in (router, turn_guards):
+        monkeypatch.setattr(module, '_classify_web_request', classify)
     with monkeypatch.context() as inherited:
         # Component comparison isolates the new history overlay. The full
         # inherited route body/classifier stays unchanged and never executes.
-        inherited.setattr(router, '_history_read_contract', lambda text: None)
-        inherited.setattr(router, 'is_retrospective_communication_question', lambda text: False)
+        for module in (router, turn_guards):
+            inherited.setattr(module, '_history_read_contract', lambda text: None)
+            inherited.setattr(module, 'is_retrospective_communication_question', lambda text: False)
         baseline = asyncio.run(router.route(prompt))
     baseline_count = len(calls)
     calls.clear()

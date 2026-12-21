@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
-from service.router.router import calendar_is_excluded
+from service.router.turn_guards import calendar_is_excluded
 from service.utterance_shape import deliberate, quoted_spans
 from service.safety.policy import Tier, decide
 from service.tools.registry import DisplayOnlyToolResult, get_tool, run_tool, classify_tool_outcome
