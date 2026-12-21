@@ -168,9 +168,9 @@ def enable(home: str | os.PathLike[str] | None = None) -> Report | None:
     return report
 
 
-HELD_BACK_NOTICE = ("After an update Harbor kept some older copies of your data aside, because a "
-                    "pending erase of them could not be read. They stay untouched and unused until "
-                    "you reset Harbor in Settings.")
+HELD_BACK_NOTICE = ("Some of your older Harbor data is held back and not shown: a record of what "
+                    "to erase from it could not be read, so Harbor won't use it. Resetting Harbor "
+                    "in Settings removes it.")
 
 
 def _notify_held_back() -> None:
@@ -1110,9 +1110,13 @@ def erase_archives(home: str | os.PathLike[str] | None = None, *,
     home = Path(home) if home is not None else paths.moe_dir()
     wipe = frozenset(wipe)
     targeted = [t for t in (targeted or []) if _valid_spec(t)]
-    covered = {src for t in targeted for src in _spec_sources(t)}
-    if not _is_dir(_archive_root(home)) and not _live_unrecorded(home, covered):
-        return EraseResult(ok=True)                # nothing older to erase
+    # Nothing to erase only when no legacy file is left at home and nothing is archived.
+    # Not "no unrecorded file": a first move may hold the folder with a file copied and
+    # recorded but not yet archived (a retire is one rename, so the file is always in
+    # one of the two places); that copy is reached once the move lets go.
+    if not _is_dir(_archive_root(home)) and not any(
+            os.path.lexists(home / relative) for relative, _ in paths.LEGACY_DBS.values()):
+        return EraseResult(ok=True)
     try:
         # Recorded first, before waiting for the folder: a run holding it (a storage move)
         # then sees this erase before it restores anything (_restore_unless_pending).

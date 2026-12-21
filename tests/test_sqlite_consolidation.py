@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -1179,3 +1180,42 @@ def test_the_pending_marker_and_its_temp_and_lock_are_protected():
         for command in (f"cat ~/.moe/{name}", f"cat {name}", f"cp {name} /tmp/x"):
             assert any(re.search(p, command) for p in policy._SHELL_SECRET), command
         assert policy._HARBOR_PROTECTED_TAIL.match(name)
+
+
+def test_an_erase_during_the_first_move_reaches_the_copy_it_archives(tmp_path, monkeypatch):
+    """A Forget that arrives while the first move holds the folder, with facts.db copied but
+    not yet archived, must still reach that archived copy once the move lets go."""
+    import threading
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    target = _rows(home / "facts.db", "SELECT id FROM facts WHERE text LIKE ?", f"%{MARK}%")[0]
+    real_retire, results, started = C._retire, {}, threading.Event()
+
+    def retire_with_an_erase_waiting(h, source, identity):
+        if source == "facts" and not started.is_set():
+            started.set()
+            eraser = threading.Thread(target=lambda: results.setdefault("r", C.erase_archives(
+                h, wipe=frozenset(), targeted=[C.forget_facts_erase([target])])))
+            eraser.start()
+            results["thread"] = eraser
+            deadline = time.monotonic() + 10
+            while not (h / C.ERASE_PENDING_NAME).exists():   # recorded, now waiting on us
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        return real_retire(h, source, identity)
+
+    monkeypatch.setattr(C, "_retire", retire_with_an_erase_waiting)
+    C.migrate(home)
+    results["thread"].join(40)
+    assert results["r"].ok, results["r"].reason
+    assert not (home / C.ERASE_PENDING_NAME).exists()
+    for item in (home / paths.MIGRATED_LEGACY_DIR_NAME).rglob("*") if (
+            home / paths.MIGRATED_LEGACY_DIR_NAME).exists() else ():
+        assert not (item.is_file() and MARK.encode() in item.read_bytes()), item
+
+
+def test_the_held_back_notice_says_what_it_means():
+    words = C.HELD_BACK_NOTICE.lower()
+    assert "held back" in words and "not shown" in words and "reset" in words and "removes" in words
