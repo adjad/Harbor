@@ -505,12 +505,22 @@ final class MemoryForgetQueue: ObservableObject {
     }
 
     /// Sends every waiting forget at once (Harbor is quitting): past Undo, but the words
-    /// leave the disk now instead of at the next launch.
-    func sendAllNow() async {
+    /// leave the disk now instead of at the next launch. Bounded so quitting never hangs:
+    /// a forget not settled in time stays saved (save() keeps every job) and resumes.
+    func sendAllNow(timeoutSeconds: Double = 3) async {
         let ids = Array(jobs.keys).filter { !sending.contains($0) }
+        guard !ids.isEmpty else { return }
         for id in ids { timers.removeValue(forKey: id)?.cancel() }
+        save()
         await withTaskGroup(of: Void.self) { group in
-            for id in ids { group.addTask { await self.commit(id) } }
+            group.addTask {
+                await withTaskGroup(of: Void.self) { sends in
+                    for id in ids { sends.addTask { await self.commit(id) } }
+                }
+            }
+            group.addTask { try? await Task.sleep(for: .seconds(timeoutSeconds)) }
+            await group.next()
+            group.cancelAll()
         }
     }
 

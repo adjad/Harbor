@@ -4017,8 +4017,10 @@ async def run_agent(
         if not isinstance(symbols, list):
             return args  # Existing schema validation rejects malformed calls.
         return {**args, "symbols": permitted_stock_symbols(memory_query, symbols)}
+    # Remembered facts ride only where the profile may (_profile_rides): never to a
+    # role bound to an optional cloud model.
     memory_hint = (prompt_blocks.memory_block(query=memory_query, mail_facts=_mail_facts_ride)
-                   if include_memory_context and not public_web_synthesis else "")
+                   if include_memory_context and not public_web_synthesis and _profile_rides else "")
 
     if model_led_discovery and memory_hint:
         private_shell_read_only = True
