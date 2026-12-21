@@ -49,7 +49,7 @@ struct NotchSettingsModelsAdvanced: View {
                 .disabled(advanced.busy)
             }
             NotchSettingsChrome.groupTitle("Sampling")
-            NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }
+            NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes, advanced: advanced) }
             if let model {
                 NotchSettingsChrome.groupTitle("Idle & memory")
                 NotchSettingsPower(model: model, settings: settings, refreshes: refreshes,

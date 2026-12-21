@@ -600,17 +600,18 @@ enum NotchQADriver {
         let renders: [(name: String, section: QuickSettingsSection, unconfirmed: Bool, preset: NotchSettingsPreset)] = [
             ("settings", .general, false, NotchSettingsPreset()),
             ("settings-unconfirmed", .privacy, true, NotchSettingsPreset()),
-            ("settings-brief-hours", .brief, false, NotchSettingsPreset(picking: .morning)),
+            ("settings-brief-hours", .schedule, false, NotchSettingsPreset(picking: .morning)),
             ("settings-models", .models, false, NotchSettingsPreset(modelsPage: .overview)),
             ("settings-models-cloud", .models, false, NotchSettingsPreset(modelsPage: .cloud)),
             ("settings-models-local", .models, false, NotchSettingsPreset(modelsPage: .local)),
             ("settings-models-advanced", .models, false, NotchSettingsPreset(modelsPage: .advanced)),
-            ("settings-apps", .apps, false, NotchSettingsPreset(apps: PlatformsModel.sample(known: true),
-                                                               appsPicking: "slack")),
+            ("settings-apps", .accounts, false, NotchSettingsPreset(accountsPage: .platform("slack"),
+                                                                   apps: PlatformsModel.sample(known: true),
+                                                                   appsPicking: "slack")),
             ("settings-privacy", .privacy, false, NotchSettingsPreset(google: google)),
-            ("settings-advanced", .advanced, false, NotchSettingsPreset()),
-            ("settings-advanced-open", .advanced, false,
-             NotchSettingsPreset(advancedOpen: Set(NotchAdvancedGroup.allCases))),
+            ("settings-advanced", .privacy, false, NotchSettingsPreset()),
+            ("settings-advanced-open", .privacy, false,
+             NotchSettingsPreset(troubleshootingOpen: true, advancedOpen: Set(NotchAdvancedGroup.allCases))),
         ]
         for render in renders {
             let name = render.name

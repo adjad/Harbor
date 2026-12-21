@@ -24,19 +24,17 @@ struct NotchSettingsPrivacy: View {
     @State private var confirmingResetDefaults = false
     @State private var resettingDefaults = false
     @State private var resetDefaultsNote: String?
+    @State private var resetDefaultsWarn = false
     @State private var page: NotchPrivacyPage
     @State private var troubleshootingOpen: Bool
 
-    let part: NotchSettingsPart
     private let preset: NotchSettingsPreset
 
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
-         part: NotchSettingsPart = .main) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
         self.preset = preset
-        self.part = part
         _page = State(initialValue: preset.privacyPage)
         _troubleshootingOpen = State(initialValue: preset.troubleshootingOpen || preset.advancedOpen.contains(.troubleshooting))
     }
@@ -58,36 +56,32 @@ struct NotchSettingsPrivacy: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if part == .more {
-                moreContent
-            } else {
-                switch page {
-                case .overview:
-                    NotchSettingsChrome.groupTitle("Permissions & autonomy")
-                    NotchSettingsChrome.card {
-                        fullAccessRow
-                        NotchSettingsChrome.hairline
-                        actForMeRow
-                        NotchSettingsChrome.hairline
-                        standingRulesLinkRow
-                        NotchSettingsChrome.hairline
-                        macPermissionsRows
-                    }
-                    NotchSettingsChrome.groupTitle("What Harbor reads")
-                    NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
-                    NotchSettingsChrome.groupTitle("Memory & security")
-                    NotchSettingsChrome.card {
-                        learningRows
-                        NotchSettingsChrome.hairline
-                        useLogRows
-                    }
-                    NotchSettingsChrome.card { NotchSettingsVault() }
-                    NotchSettingsChrome.card { troubleshootingSection }
-                    NotchSettingsChrome.card { privacyPolicyRow }
-                case .standingRules:
-                    NotchSettingsChrome.backButton("Privacy") { page = .overview }
-                    NotchSettingsChrome.card { standingRulesRows }
+            switch page {
+            case .overview:
+                NotchSettingsChrome.groupTitle("Permissions & autonomy")
+                NotchSettingsChrome.card {
+                    fullAccessRow
+                    NotchSettingsChrome.hairline
+                    actForMeRow
+                    NotchSettingsChrome.hairline
+                    standingRulesLinkRow
+                    NotchSettingsChrome.hairline
+                    macPermissionsRows
                 }
+                NotchSettingsChrome.groupTitle("What Harbor reads")
+                NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
+                NotchSettingsChrome.groupTitle("Memory & security")
+                NotchSettingsChrome.card {
+                    learningRows
+                    NotchSettingsChrome.hairline
+                    useLogRows
+                }
+                NotchSettingsChrome.card { NotchSettingsVault() }
+                NotchSettingsChrome.card { troubleshootingSection }
+                NotchSettingsChrome.card { privacyPolicyRow }
+            case .standingRules:
+                NotchSettingsChrome.backButton("Privacy") { page = .overview }
+                NotchSettingsChrome.card { standingRulesRows }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .harborSettingsNavigate)) { note in
@@ -104,19 +98,6 @@ struct NotchSettingsPrivacy: View {
             await settings.refreshStandingRules()
             await settings.refreshUseLog()
         }
-    }
-
-    @ViewBuilder private var moreContent: some View {
-        NotchSettingsChrome.card { standingRulesRows }
-        NotchSettingsChrome.groupTitle("What Harbor reads")
-        NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
-        NotchSettingsChrome.groupTitle("What Harbor learns")
-        NotchSettingsChrome.card {
-            learningRows
-            NotchSettingsChrome.hairline
-            useLogRows
-        }
-        NotchSettingsChrome.card { NotchSettingsVault() }
     }
 
     private var standingRulesLinkRow: some View {
@@ -153,6 +134,8 @@ struct NotchSettingsPrivacy: View {
             resetDefaultsRow
             NotchSettingsChrome.hairline
             resetHarborRow
+            NotchSettingsChrome.hairline
+            NotchSettingsSetupLinks()
         }
     }
 
@@ -220,23 +203,28 @@ struct NotchSettingsPrivacy: View {
                         resettingDefaults = false
                         confirmingResetDefaults = false
                         resetDefaultsNote = summary.statusLine
+                        resetDefaultsWarn = summary.hadWarnings
                     }
                 },
-                cancel: { confirmingResetDefaults = false })
+                cancel: {
+                    guard !resettingDefaults else { return }
+                    confirmingResetDefaults = false
+                })
         } else {
             NotchSettingsRow("Reset settings to defaults",
                              help: "Puts toggleable preferences back to defaults without deleting accounts, keys, Vault, or memories.",
                              detailLines: nil) {
-                Text("Resets toggles & preferences only. Keeps accounts, API keys, paired phones, Vault, and memories.")
+                Text("Resets toggles & preferences only. Keeps accounts, API keys, paired phones, Vault, memories, and privacy opt-outs.")
             } control: {
                 NotchSettingsChrome.pill("Reset defaults…") {
                     resetDefaultsNote = nil
+                    resetDefaultsWarn = false
                     confirmingResetDefaults = true
                 }
                 .accessibilityLabel("Reset settings to defaults")
             }
             if let note = resetDefaultsNote {
-                NotchSettingsChrome.note(note, tone: .good)
+                NotchSettingsChrome.note(note, tone: resetDefaultsWarn ? .warn : .good)
             }
         }
     }

@@ -23,6 +23,10 @@ struct QuickSettingsView: View {
     @State var section = QuickSettingsSection.saved()
     /// Instant search query across every setting, sub-page, and disclosure.
     @State private var searchQuery = ""
+    /// Active search route applied directly to the mounted section preset (zero race).
+    @State private var activeRoute: QuickSettingsRoute?
+    /// Incremented per search jump so SwiftUI remounts the target section cleanly even on the same tab.
+    @State private var routeNonce = 0
     /// State a render fixture starts a section in (an open time list, a pressed chip).
     var preset = NotchSettingsPreset()
     /// The title, search bar, and switcher's laid-out height, which grows with Text size.
@@ -68,12 +72,13 @@ struct QuickSettingsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: cap.map(sectionFloor), alignment: .topLeading)
-                .id(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? section.rawValue : "search")
+                .id(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(section.rawValue)-\(routeNonce)" : "search")
             }
         }
         .onChange(of: section) { _, chosen in chosen.save() }
         .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
             searchQuery = ""
+            activeRoute = nil
             section = QuickSettingsSection.saved()
         }
         .task {
@@ -167,14 +172,26 @@ struct QuickSettingsView: View {
 
     private func navigate(to route: QuickSettingsRoute) {
         searchQuery = ""
+        activeRoute = route
+        routeNonce += 1
         route.section.save()
         if route.section == .models {
             route.modelsPage.save()
         }
         section = route.section
-        DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .harborSettingsNavigate, object: route)
-        }
+    }
+
+    private var effectivePreset: NotchSettingsPreset {
+        guard let route = activeRoute, route.section == section else { return preset }
+        var copy = preset
+        copy.generalPage = route.generalPage
+        copy.schedulePage = route.schedulePage
+        if route.section == .models { copy.modelsPage = route.modelsPage }
+        copy.accountsPage = route.accountsPage
+        copy.openGoogleAdvanced = route.openGoogleAdvanced
+        copy.privacyPage = route.privacyPage
+        copy.troubleshootingOpen = route.openTroubleshooting
+        return copy
     }
 
     // MARK: Layout
@@ -211,6 +228,7 @@ struct QuickSettingsView: View {
                 let chosen = option == section && searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     searchQuery = ""
+                    activeRoute = nil
                     section = option
                 } label: {
                     Text(option.title)
@@ -233,17 +251,18 @@ struct QuickSettingsView: View {
     }
 
     @ViewBuilder private var sectionBody: some View {
+        let currentPreset = effectivePreset
         switch section {
         case .general:
-            NotchSettingsGeneral(model: model, settings: settings, refreshes: refreshes, preset: preset)
+            NotchSettingsGeneral(model: model, settings: settings, refreshes: refreshes, preset: currentPreset)
         case .schedule:
-            NotchSettingsSchedule(model: model, settings: settings, refreshes: refreshes, preset: preset)
+            NotchSettingsSchedule(model: model, settings: settings, refreshes: refreshes, preset: currentPreset)
         case .models:
-            NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: preset)
+            NotchSettingsModels(model: model, settings: settings, setup: setup, refreshes: refreshes, preset: currentPreset)
         case .accounts:
-            NotchSettingsAccounts(model: model, settings: settings, refreshes: refreshes, preset: preset)
+            NotchSettingsAccounts(model: model, settings: settings, refreshes: refreshes, preset: currentPreset)
         case .privacy:
-            NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset)
+            NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: currentPreset)
         }
     }
 }
@@ -297,6 +316,8 @@ struct NotchSettingsPreset {
     var modelsPage: NotchModelsPage?
     /// Accounts: initial sub-page.
     var accountsPage: NotchAccountsPage = .overview
+    /// Accounts › Google: start with the Advanced OAuth & tools card expanded.
+    var openGoogleAdvanced = false
     /// Privacy: initial sub-page.
     var privacyPage: NotchPrivacyPage = .overview
     /// Privacy: start with System & troubleshooting expanded.

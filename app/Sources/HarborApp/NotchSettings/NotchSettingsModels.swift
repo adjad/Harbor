@@ -97,6 +97,7 @@ struct NotchSettingsModels: View {
         .onAppear { syncModeChoice() }
         .onChange(of: settings.geminiEverythingEnabled) { _, _ in syncModeChoice() }
         .onChange(of: settings.superModelEnabled) { _, _ in syncModeChoice() }
+        .onChange(of: settings.cloudConnected) { _, _ in syncModeChoice() }
         .task {
             guard refreshes else { return }
             await settings.refreshGeminiEverything()
@@ -113,7 +114,7 @@ struct NotchSettingsModels: View {
             modeChoice = .fullCloud
         } else if settings.cloudConnected && settings.superModelEnabled {
             modeChoice = .hybrid
-        } else if modeChoice != .hybrid && modeChoice != .fullCloud {
+        } else {
             modeChoice = .local
         }
     }
@@ -127,7 +128,7 @@ struct NotchSettingsModels: View {
             if modeChoice == .hybrid {
                 NotchSettingsChrome.hairline
                 SmartHybridModeCard(settings: settings, refreshes: refreshes,
-                                    openCloudPage: { page = .cloud })
+                                    openCloudPage: { page = .cloud }, embedded: true)
             } else if modeChoice == .fullCloud {
                 NotchSettingsChrome.hairline
                 geminiRow
@@ -207,6 +208,12 @@ struct NotchSettingsModels: View {
                 .font(.harbor(.footnote))
                 .foregroundStyle(modeChoice == .fullCloud ? Theme.warn : Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if modeChoice == .local, let problem = settings.geminiEverythingProblem {
+                Text(problem)
+                    .font(.harbor(.footnote))
+                    .foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, NotchSettingsChrome.inset)
@@ -216,9 +223,20 @@ struct NotchSettingsModels: View {
     private var modeChips: some View {
         ForEach(InferenceChoice.allCases, id: \.self) { choice in
             NotchSettingsChrome.choice(choice.title, chosen: modeChoice == choice) {
-                modeChoice = choice
-                if choice == .local && settings.geminiEverythingEnabled && refreshes {
-                    Task { await settings.setGeminiEverything(false) }
+                if choice == .local {
+                    if settings.cloudConnected && settings.superModelEnabled && refreshes {
+                        settings.disableSmartHybridKeepLocal()
+                    }
+                    if settings.geminiEverythingEnabled && refreshes {
+                        Task {
+                            await settings.setGeminiEverything(false)
+                            syncModeChoice()
+                        }
+                    } else {
+                        modeChoice = .local
+                    }
+                } else {
+                    modeChoice = choice
                 }
             }
             .accessibilityLabel(choice.title)
@@ -228,6 +246,16 @@ struct NotchSettingsModels: View {
     private var modeSummary: String {
         switch modeChoice {
         case .local:
+            if settings.cloudConnected && settings.superModelEnabled {
+                return "Switching Smart Hybrid off… once confirmed, chats stay on this Mac."
+            }
+            if !settings.savedCloudRoles.isEmpty {
+                let roles = settings.savedCloudRoles.sorted().joined(separator: ", ")
+                return "Default is on-device. Note: \(roles) \(settings.savedCloudRoles.count == 1 ? "is" : "are") still routed to Cloud (manage below)."
+            }
+            if settings.localProviderActive {
+                return "Default is local using your connected local app on this Mac."
+            }
             return "Everything runs privately on this Mac using Harbor's built-in engine."
         case .hybrid:
             return "Personal queries stay local; complex non-sensitive work can use your cloud model."

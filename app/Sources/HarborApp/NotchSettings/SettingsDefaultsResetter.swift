@@ -3,33 +3,43 @@ import Foundation
 /// Resets Harbor's toggleable preferences back to their default values without
 /// deleting accounts, tokens, API keys, paired phones, Keychain secrets, the
 /// encrypted vault, learned memories, standing rules, or chat history.
+///
+/// Privacy opt-outs (`Learn my routines`, `Local request log`, `Contacts`) are
+/// never silently turned back ON if you turned them off.
 enum SettingsDefaultsResetter {
     struct Summary: Equatable {
         let localResetCount: Int
-        let serviceRequestedCount: Int
+        let serviceConfirmedCount: Int
+        let serviceUnconfirmedCount: Int
         let skippedOffline: Bool
+
+        var hadWarnings: Bool { skippedOffline || serviceUnconfirmedCount > 0 }
 
         var statusLine: String {
             if skippedOffline {
-                return "Reset \(localResetCount) local settings to defaults. Harbor's service wasn't connected, so service-backed switches were left unchanged."
+                return "Reset \(localResetCount) local settings to defaults. Harbor's service wasn't checked, so service-backed switches were left unchanged."
             }
-            if serviceRequestedCount > 0 {
-                return "Reset \(localResetCount + serviceRequestedCount) settings to defaults. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
+            if serviceUnconfirmedCount > 0 {
+                return "Reset \(localResetCount) local settings and sent \(serviceConfirmedCount) service updates, but \(serviceUnconfirmedCount) service \(serviceUnconfirmedCount == 1 ? "setting" : "settings") couldn't be confirmed."
             }
-            return "Reset \(localResetCount) settings to defaults. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
+            if serviceConfirmedCount > 0 {
+                return "Reset \(localResetCount) local settings and confirmed \(serviceConfirmedCount) service updates. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
+            }
+            return "Reset \(localResetCount) local settings to defaults. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
         }
     }
 
     static let confirmTitle = "Reset all settings to defaults?"
     static let confirmMessage =
         "Puts toggleable preferences back to their defaults: text size, voice replies, speaking rate, "
-        + "extra tabs, Ask shortcut, calendar sync, browser/contacts access, reply options, power & memory "
-        + "savers, idle unload, sampling overrides, automatic updates, Full access (off), Act for me (off), "
-        + "and Brief refresh schedule (Automatic).\n\n"
+        + "extra tabs, Ask shortcut, calendar sync (off), browser history (off), Reply details (off), "
+        + "human-sounding replies (off), AI mail line (off), attachment background reading (off), "
+        + "Save power (on), Save memory (on), idle unload (5m), sampling overrides (model defaults), "
+        + "automatic updates (on), Full access (off), Act for me (off), and Brief refresh schedule (Automatic).\n\n"
         + "Your Google accounts, Slack/Discord/WhatsApp connections, paired iPhones, API keys, Keychain "
-        + "secrets, Encrypted vault, memories, standing rules, and phone number are NOT deleted."
+        + "secrets, Encrypted vault, memories, standing rules, phone number, and privacy opt-outs "
+        + "(Contacts, Learn my routines, Local request log) are NOT changed or deleted."
 
-    /// Keys wiped/reset in UserDefaults (used by both the app and unit tests).
     static let textSizeDefault = 1.0
     static let voiceRateDefault = 1.0
     static let idleMinutesDefault = 5.0
@@ -53,13 +63,14 @@ enum SettingsDefaultsResetter {
         defaults.removeObject(forKey: ideateKindKey)
         count += 2
 
+        // Turn opt-in browser history off; never silently turn Contacts back ON if opted out.
         defaults.set(false, forKey: BrowserHistoryReader.enabledKey)
-        defaults.set(true, forKey: ContactsReader.enabledKey)
         defaults.set(false, forKey: DayCalendarSyncSettings.enabledKey)
-        count += 3
+        count += 2
 
         if postNotifications {
             NotificationCenter.default.post(name: .harborWildcardTabsChanged, object: nil)
+            NotificationCenter.default.post(name: BrowserHistoryReader.preferenceChanged, object: nil)
             NotificationCenter.default.post(name: DayCalendarSyncSettings.changed, object: nil)
         }
         return count
@@ -82,71 +93,107 @@ enum SettingsDefaultsResetter {
         }
 
         guard refreshes else {
-            return Summary(localResetCount: localCount, serviceRequestedCount: 0, skippedOffline: true)
+            return Summary(localResetCount: localCount, serviceConfirmedCount: 0,
+                           serviceUnconfirmedCount: 0, skippedOffline: true)
         }
 
-        var serviceCount = 0
+        // Refresh service-backed flags first so toggles on unvisited pages are never missed.
+        await settings.refreshFullAccess()
+        await ActForMeModel.shared.refresh()
+        await settings.refreshSaveWhenAway()
+        await settings.refreshSaveMemory()
+        await settings.refreshHumanizer()
+        await settings.refreshMailDraftedLine()
+        await settings.refreshAttachmentBackground()
+
+        var confirmed = 0
+        var unconfirmed = 0
 
         if settings.fullAccess == true {
             settings.setFullAccess(false)
-            serviceCount += 1
-        }
-        if ActForMeModel.shared.state?.enabled == true {
-            ActForMeModel.shared.set(false)
-            serviceCount += 1
-        }
-        if settings.saveWhenAway == false {
-            settings.setSaveWhenAway(true)
-            serviceCount += 1
-        }
-        if settings.saveMemory == false {
-            settings.setSaveMemory(true)
-            serviceCount += 1
-        }
-        if settings.idleMinutes != idleMinutesDefault {
-            settings.setIdleMinutes(idleMinutesDefault)
-            serviceCount += 1
-        }
-        if settings.humanizerEnabled == true {
-            settings.setHumanizerEnabled(false)
-            serviceCount += 1
-        }
-        if settings.mailDraftedLine == true {
-            settings.setMailDraftedLine(false)
-            serviceCount += 1
-        }
-        if settings.attachmentBackground?.enabled == true {
-            settings.setAttachmentBackground(false)
-            serviceCount += 1
-        }
-        if settings.useLogEnabled == false {
-            settings.setUseLogEnabled(true)
-            serviceCount += 1
-        }
-        if settings.behaviorEnabled == false {
-            settings.setBehaviorEnabled(true)
-            serviceCount += 1
+            confirmed += 1
+        } else if settings.fullAccess == nil {
+            unconfirmed += 1
         }
 
-        // Reset sampling overrides back to model defaults if the service confirms state.
+        if ActForMeModel.shared.state?.enabled == true {
+            ActForMeModel.shared.set(false)
+            confirmed += 1
+        } else if ActForMeModel.shared.state == nil {
+            unconfirmed += 1
+        }
+
+        if settings.saveWhenAway == false {
+            settings.setSaveWhenAway(true)
+            confirmed += 1
+        } else if settings.saveWhenAway == nil {
+            unconfirmed += 1
+        }
+
+        if settings.saveMemory == false {
+            settings.setSaveMemory(true)
+            confirmed += 1
+        } else if settings.saveMemory == nil {
+            unconfirmed += 1
+        }
+
+        if settings.idleMinutes != idleMinutesDefault {
+            settings.setIdleMinutes(idleMinutesDefault)
+            confirmed += 1
+        }
+
+        if settings.humanizerEnabled == true {
+            settings.setHumanizerEnabled(false)
+            confirmed += 1
+        } else if settings.humanizerEnabled == nil {
+            unconfirmed += 1
+        }
+
+        if settings.mailDraftedLine == true {
+            settings.setMailDraftedLine(false)
+            confirmed += 1
+        } else if settings.mailDraftedLine == nil {
+            unconfirmed += 1
+        }
+
+        if settings.attachmentBackground?.enabled == true {
+            settings.setAttachmentBackground(false)
+            confirmed += 1
+        } else if settings.attachmentBackground == nil {
+            unconfirmed += 1
+        }
+
+        // Reset sampling overrides back to model defaults only when confirmed by the service.
         let advanced = AdvancedSettingsModel()
         await advanced.refresh()
-        if let advState = advanced.state,
-           advState.temperature != nil || advState.topP != nil || advState.topK != nil {
-            advanced.resetSampling()
-            serviceCount += 1
+        if let advState = advanced.state {
+            if advState.temperature != nil || advState.topP != nil || advState.topK != nil {
+                advanced.resetSampling()
+                confirmed += 1
+            }
+        } else {
+            unconfirmed += 1
         }
 
         // Reset custom Brief refresh times back to Automatic while keeping working hours intact.
         let client = HarborClient()
-        if let hours = await client.userHours(), hours.briefTimes != nil {
-            let reply = await client.saveBriefTimes([])
-            if let saved = reply.hours {
-                settings.rememberUserHours(saved)
-                serviceCount += 1
+        if let hours = await client.userHours() {
+            if hours.briefTimes != nil {
+                let reply = await client.saveBriefTimes([])
+                if let saved = reply.hours {
+                    settings.rememberUserHours(saved)
+                    confirmed += 1
+                } else {
+                    unconfirmed += 1
+                }
             }
+        } else {
+            unconfirmed += 1
         }
 
-        return Summary(localResetCount: localCount, serviceRequestedCount: serviceCount, skippedOffline: false)
+        return Summary(localResetCount: localCount,
+                       serviceConfirmedCount: confirmed,
+                       serviceUnconfirmedCount: unconfirmed,
+                       skippedOffline: false)
     }
 }

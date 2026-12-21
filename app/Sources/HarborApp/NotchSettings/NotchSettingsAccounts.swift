@@ -10,9 +10,9 @@ struct NotchSettingsAccounts: View {
     private let preset: NotchSettingsPreset
 
     @StateObject private var apps: PlatformsModel
-    @StateObject private var google: NotchGoogleModel
+    @StateObject private var google: GoogleAccountModel
     @State private var page: NotchAccountsPage
-    @State private var openGoogleAdvanced = false
+    @State private var openGoogleAdvanced: Bool
 
     @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
@@ -21,8 +21,13 @@ struct NotchSettingsAccounts: View {
         self.refreshes = refreshes
         self.preset = preset
         _apps = StateObject(wrappedValue: preset.apps ?? PlatformsModel.shared)
-        _google = StateObject(wrappedValue: preset.google ?? NotchGoogleModel())
+        if let fixture = preset.google {
+            _google = StateObject(wrappedValue: NotchSettingsGoogle.seeded(from: fixture))
+        } else {
+            _google = StateObject(wrappedValue: NotchGoogleAccounts.shared)
+        }
         _page = State(initialValue: preset.accountsPage)
+        _openGoogleAdvanced = State(initialValue: preset.openGoogleAdvanced)
     }
 
     var body: some View {
@@ -31,9 +36,13 @@ struct NotchSettingsAccounts: View {
             case .overview:
                 overview
             case .google:
-                NotchSettingsChrome.backButton("Accounts") { page = .overview }
+                NotchSettingsChrome.backButton("Accounts") {
+                    openGoogleAdvanced = false
+                    page = .overview
+                }
                 NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes,
                                     preset: preset, initiallyOpenAdvanced: openGoogleAdvanced)
+                    .id(openGoogleAdvanced)
             case .platform(let platformID):
                 NotchSettingsChrome.backButton("Accounts") { page = .overview }
                 NotchSettingsApps(model: model, settings: settings, refreshes: refreshes,
@@ -53,6 +62,7 @@ struct NotchSettingsAccounts: View {
             page = route.accountsPage
         }
         .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
+            openGoogleAdvanced = false
             page = .overview
         }
         .task {

@@ -60,7 +60,7 @@ struct NotchSettingsGoogle: View {
 
     /// A fixture's account state and sign-in stage, shown the way a real sign-in shows them.
     @MainActor
-    private static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
+    static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
         let seeded = GoogleAccountModel()
         seeded.status = fixture.status
         seeded.loaded = fixture.loaded

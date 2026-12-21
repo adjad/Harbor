@@ -88,12 +88,9 @@ struct NotchSettingsGeneral: View {
     }
 
     private var repliesLinkRow: some View {
-        let tone = settings.humanizerEnabled == true ? "Human-sounding on" : "Default tone"
-        let mark = settings.mailDraftedLine == true ? "AI line on" : "No AI line"
-        let dbg = model.debugMode ? "Debug on" : "Debug off"
-        return NotchSettingsRow("Reply & drafting options",
-                                help: "Human-sounding replies, marking mail Harbor drafts, and Reply details (Debug Mode).") {
-            Text("\(tone) · \(mark) · \(dbg)")
+        NotchSettingsRow("Reply & drafting options",
+                         help: "Human-sounding replies, marking mail Harbor drafts, and Reply details (Debug Mode).") {
+            Text("Tone, AI mail line & debug details")
         } control: {
             NotchSettingsChrome.pill("Manage") { page = .replies }
                 .accessibilityLabel("Manage Reply & drafting options")

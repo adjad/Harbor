@@ -98,6 +98,7 @@ enum NotchQAPages {
                                  section: QuickSettingsSection, known: Bool = true,
                                  picking: QuickSettingsView.BriefSlot? = nil, chosenTimes: [Int]? = nil,
                                  choosingVoice: Bool = false, modelsPage: NotchModelsPage = .overview,
+                                 accountsPage: NotchAccountsPage = .overview,
                                  advancedOpen: Set<NotchAdvancedGroup> = [], appsPicking: String? = nil,
                                  width: CGFloat? = nil) {
         // Known: one connected account, invented. A new user: no account yet, and a
@@ -125,6 +126,7 @@ enum NotchQAPages {
                                 picking: picking,
                                 hours: { var hours = UserHours(); hours.briefTimes = chosenTimes; return hours }(),
                                 choosingVoice: choosingVoice, google: google, modelsPage: modelsPage,
+                                accountsPage: accountsPage,
                                 advancedOpen: advancedOpen,
                                 apps: PlatformsModel.sample(known: known), appsPicking: appsPicking))
         }
@@ -187,7 +189,7 @@ enum NotchQAPages {
                 settings("settings-\(screen)-advanced-open", l, header: header, section: .privacy,
                          advancedOpen: Set(NotchAdvancedGroup.allCases))
                 settings("settings-\(screen)-apps-new-user", l, header: header, section: .accounts, known: false)
-                settings("settings-\(screen)-apps-chats", l, header: header, section: .accounts, appsPicking: "slack")
+                settings("settings-\(screen)-apps-chats", l, header: header, section: .accounts, accountsPage: .platform("slack"), appsPicking: "slack")
                 settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
             // The panel's 320 pt floor.
@@ -199,7 +201,7 @@ enum NotchQAPages {
             for section in [QuickSettingsSection.models, .accounts, .privacy] {
                 settings("settings-320-\(section.rawValue)", small, header: header, section: section, width: 320)
             }
-            settings("settings-320-apps-chats", small, header: header, section: .accounts, appsPicking: "slack", width: 320)
+            settings("settings-320-apps-chats", small, header: header, section: .accounts, accountsPage: .platform("slack"), appsPicking: "slack", width: 320)
             settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
             settings("settings-320-models-local", small, header: header, section: .models, modelsPage: .local, width: 320)
             settings("settings-320-models-advanced", small, header: header, section: .models, modelsPage: .advanced, width: 320)

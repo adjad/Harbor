@@ -155,7 +155,7 @@ def test_sampling_sits_in_engine_and_tuning_and_power_on_the_models_page():
     page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
     advanced = _body(page, "struct NotchSettingsModelsAdvanced: View")
     sampling = _body(page, "struct NotchSettingsSampling: View")
-    assert "NotchSettingsSampling(refreshes: refreshes)" in advanced
+    assert "NotchSettingsSampling(refreshes: refreshes, advanced: advanced)" in advanced
     assert "part: .more" in advanced
     for call in ("advanced.saveSampling()", "advanced.resetSampling()", "AdvancedSettingsRules.temperature("):
         assert call in sampling, call

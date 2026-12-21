@@ -27,6 +27,7 @@ struct NotchSettingsSchedule: View {
     @State private var hoursSaving = false
     @State private var hoursChecking = false
     @State private var hoursError: String?
+    @State private var debounceTask: Task<Void, Never>?
     /// Bumped when either save starts. The kept hours show from the first frame,
     /// so a save can start before the open-time read lands; that read is older
     /// than the save and is dropped when this moved while it was out.
@@ -304,14 +305,14 @@ struct NotchSettingsSchedule: View {
         briefTimesSaving = true
         briefTimesError = nil
         saveGeneration += 1
+        let generation = saveGeneration
         Task {
             let reply = await HarborClient().saveBriefTimes(minutes)
+            guard generation == saveGeneration else { return }
             briefTimesSaving = false
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true
-                // Also kept here, not only by onChange(of: hours): the section
-                // may have closed before the save came back.
                 settings.rememberUserHours(saved)
             } else {
                 briefTimesError = reply.error
@@ -338,13 +339,12 @@ struct NotchSettingsSchedule: View {
                 span(shown.working, name: "Working hours", start: 0...1410, end: 30...1440) { window in
                     edit { $0.working = window }
                 }
-                .disabled(hoursSaving)
             }
             NotchSettingsChrome.hairline
             NotchSettingsRow("Working days", help: "The days your working hours apply to.") {
                 Text(Self.daysLine(shown.workingDays))
             } control: {
-                dayButtons(shown.workingDays).disabled(hoursSaving)
+                dayButtons(shown.workingDays)
             }
             NotchSettingsChrome.hairline
             NotchSettingsRow("Quiet hours", help: "While they last, Harbor holds notifications and pop-ups until "
@@ -356,7 +356,6 @@ struct NotchSettingsSchedule: View {
                     edit { $0.quiet = on ? UserHours.defaultQuiet : UserHours.Window(start: 0, end: 0) }
                 }))
                 .toggleStyle(NotchSwitch())
-                .disabled(hoursSaving)
             }
             if !shown.quietIsOff {
                 NotchSettingsRow("Quiet from", help: "When quiet hours start and end. They may run past midnight.") {
@@ -365,7 +364,6 @@ struct NotchSettingsSchedule: View {
                     span(shown.quiet, name: "Quiet hours", start: 0...1410, end: 0...1410) { window in
                         edit { $0.quiet = window }
                     }
-                    .disabled(hoursSaving)
                 }
             }
             NotchSettingsChrome.hairline
@@ -384,7 +382,20 @@ struct NotchSettingsSchedule: View {
                 NotchSettingsChrome.note(Self.saveLine(draft, saving: false), tone: .warn)
             }
             if let error = hoursError {
-                NotchSettingsChrome.note(error, tone: .bad)
+                HStack(spacing: 8) {
+                    Text(error).font(.harbor(.footnote)).foregroundStyle(Theme.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    NotchSettingsChrome.pill("Retry", primary: true) { saveHours() }
+                        .disabled(hoursSaving)
+                    NotchSettingsChrome.pill("Revert") {
+                        debounceTask?.cancel()
+                        hoursEdit = nil
+                        hoursError = nil
+                    }
+                    .disabled(hoursSaving)
+                }
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
             }
         } else {
             NotchSettingsRow("Working hours", help: "Your working and quiet hours, as Harbor's service holds them.") {
@@ -479,17 +490,23 @@ struct NotchSettingsSchedule: View {
     /// The Mac's clock, as Day reads it, for every time shown here.
     private static var h24: Bool { HarborClock.uses24Hour(.autoupdatingCurrent) }
 
-    /// Applies a change and auto-saves immediately when valid (unified save model).
+    /// Applies a change and debounces auto-save (350 ms) so rapid stepper clicks coalesce.
     private func edit(_ change: (inout UserHours) -> Void) {
         guard var draft = hoursEdit ?? hours else { return }
         change(&draft)
         hoursError = nil
+        debounceTask?.cancel()
         if let saved = hours, Self.sameHours(draft, saved) {
             hoursEdit = nil
             return
         }
         hoursEdit = draft
-        if draft.canSave { saveHours() }
+        guard draft.canSave else { return }
+        debounceTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            saveHours()
+        }
     }
 
     /// What Save sends: the Brief's times are saved on their own.
@@ -498,18 +515,23 @@ struct NotchSettingsSchedule: View {
     }
 
     private func saveHours() {
-        guard refreshes, let draft = hoursEdit, draft.canSave, !hoursSaving else { return }
+        guard refreshes, let draft = hoursEdit, draft.canSave else { return }
+        debounceTask?.cancel()
         hoursSaving = true
         hoursError = nil
         saveGeneration += 1
+        let generation = saveGeneration
         Task {
             let reply = await HarborClient().saveUserHours(draft)
+            guard generation == saveGeneration else { return }
             hoursSaving = false
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true
                 settings.rememberUserHours(saved)
-                hoursEdit = nil
+                if let latest = hoursEdit, Self.sameHours(latest, draft) {
+                    hoursEdit = nil
+                }
             } else {
                 hoursError = reply.error ?? "Couldn't save your hours. They're still here; try again."
             }

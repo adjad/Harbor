@@ -71,7 +71,11 @@ struct NotchSettingsVoice: View {
                 ForEach([VoiceReplyMode.afterVoice, .always, .off], id: \.self) { mode in
                     NotchSettingsChrome.pill(mode == .afterVoice ? "Voice" : mode.title, primary: voiceReplies == mode) {
                         voiceRepliesRaw = mode.rawValue
-                        if mode == .off { model.speaker.stop() }
+                        if mode == .off {
+                            model.speaker.stop()
+                            voicePreview.stop()
+                            choosingVoice = false
+                        }
                     }
                     .accessibilityLabel(mode.title)
                     .accessibilityAddTraits(voiceReplies == mode ? [.isButton, .isSelected] : .isButton)

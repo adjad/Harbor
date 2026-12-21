@@ -187,7 +187,7 @@ struct QuickSettingsSearchEntry: Identifiable, Equatable {
 }
 
 enum QuickSettingsSearchIndex {
-    static let all: [QuickSettingsSearchEntry] = [
+    static var all: [QuickSettingsSearchEntry] { [
         // General
         .init(id: "login", title: "Open Harbor when you log in", detail: "Launch at login",
               breadcrumb: "General", keywords: "login startup boot launch",
@@ -210,6 +210,9 @@ enum QuickSettingsSearchIndex {
         .init(id: "about", title: "About Harbor & updates", detail: "Version, automatic updates, help, GitHub issue, terms",
               breadcrumb: "General", keywords: "version update sparkle about help github bug privacy terms licenses acknowledgements",
               route: .init(section: .general)),
+        .init(id: "setup-memory", title: "Setup & Memory links", detail: "Re-open onboarding, Memory, and Research",
+              breadcrumb: "Privacy › System", keywords: "setup onboarding permissions memory research about you",
+              route: .init(section: .privacy, openTroubleshooting: true)),
 
         // Schedule
         .init(id: "daily-summary", title: "Daily summary", detail: "Morning and evening recap times",
@@ -263,7 +266,8 @@ enum QuickSettingsSearchIndex {
               route: .init(section: .accounts, accountsPage: .google, openGoogleAdvanced: true)),
         .init(id: "apps", title: BuildFeatures.whatsApp ? "WhatsApp, Slack & Discord" : "Slack & Discord",
               detail: "Connect messaging apps and pick chats Harbor reads",
-              breadcrumb: "Accounts", keywords: "whatsapp slack discord chat token full disk access messaging apps",
+              breadcrumb: "Accounts",
+              keywords: (BuildFeatures.whatsApp ? "whatsapp " : "") + "slack discord chat token full disk access messaging apps",
               route: .init(section: .accounts, accountsPage: .overview)),
         .init(id: "delegate", title: "People can ask Harbor", detail: "Slack/Discord free-time assistant bot",
               breadcrumb: "Accounts › Assistant bot", keywords: "delegate bot free time people ask meeting away channel",
@@ -306,7 +310,7 @@ enum QuickSettingsSearchIndex {
         .init(id: "reset-harbor", title: "Reset Harbor", detail: "Clear local state and return to first-time setup",
               breadcrumb: "Privacy › System", keywords: "reset harbor wipe start over",
               route: .init(section: .privacy, openTroubleshooting: true)),
-    ]
+    ] }
 
     static func search(_ query: String) -> [QuickSettingsSearchEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

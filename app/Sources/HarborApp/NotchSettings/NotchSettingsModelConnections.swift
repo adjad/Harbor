@@ -419,15 +419,17 @@ struct NotchSettingsCloud: View {
                                           ? "Leave blank to keep saved key" : "Stored only in Keychain",
                                           text: $settings.cloudAPIKey, label: "API key", secure: true)
             }
-            NotchSettingsChrome.hairline
-            NotchSettingsRow("Advanced provider options",
-                             help: "HTTPS endpoint, API prefix, and context window.") {
-                Text("Endpoint, API prefix & context window")
-            } control: {
-                NotchSettingsChrome.pill(showAdvanced || settings.cloudPreset == "custom" ? "Hide" : "Show") {
-                    showAdvanced.toggle()
+            if settings.cloudPreset != "custom" {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("Advanced provider options",
+                                 help: "HTTPS endpoint and context window.") {
+                    Text("Endpoint & context window")
+                } control: {
+                    NotchSettingsChrome.pill(showAdvanced ? "Hide" : "Show") {
+                        showAdvanced.toggle()
+                    }
+                    .accessibilityLabel(showAdvanced ? "Hide advanced provider options" : "Show advanced provider options")
                 }
-                .accessibilityLabel(showAdvanced ? "Hide advanced provider options" : "Show advanced provider options")
             }
             if showAdvanced || settings.cloudPreset == "custom" {
                 NotchSettingsChrome.hairline
