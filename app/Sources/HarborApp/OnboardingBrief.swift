@@ -5,9 +5,10 @@ import Foundation
 // the step shows today's Brief: events, reminders, Notes to-dos ("TODO: …",
 // "- [ ] …") and recent mail that needs a look. It is drawn from the same
 // `/assistant/today` reply the notch's Brief and Day read, which the service
-// builds from what the app's readers posted, with no model
-// (service/assistant/today_api.py: "No source writes, model calls, or
-// outbound effects"). The download carries on in a pill in the corner.
+// builds from what the app's readers posted, with no model call. It is not a
+// light read (it rebuilds the day's workspace and keeps a little state), so the
+// preview asks only while Your apps is on screen. The download carries on in a
+// pill in the corner.
 //
 // Foundation only, so tests/OnboardingBriefChecks.swift compiles it alone
 // (scripts/test_first_run_setup.sh).
@@ -86,16 +87,18 @@ struct OnboardingBriefDigest: Equatable {
         }
     }
 
-    /// Something real to show: at least one row, or the inbox line.
+    /// Something real to show: at least one row. The inbox line alone ("nothing new")
+    /// is drawn but doesn't count as the Brief having arrived.
     var hasContent: Bool {
-        !events.isEmpty || !reminders.isEmpty || !todos.isEmpty || !mail.isEmpty || mailLine != nil
+        !events.isEmpty || !reminders.isEmpty || !todos.isEmpty || !mail.isEmpty
     }
 
     /// A source still on its first read: the preview keeps asking quickly.
     var stillReading: Bool { reading.values.contains(.reading) }
 
-    /// How many rows each section shows before "Show all".
-    static let shownPerSection = 3
+    /// How many rows each section shows before "Show all": two, so Full Disk Access
+    /// and the rest of Your apps stay in reach below it.
+    static let shownPerSection = 2
 
     /// The rows on screen for one section, and how many more "Show all" opens.
     static func shown(_ rows: [Row], all: Bool) -> (rows: [Row], more: Int) {
@@ -252,6 +255,21 @@ struct OnboardingBriefDigest: Equatable {
 
 /// When the preview shows and how often it asks for today.
 enum OnboardingBriefPace {
+    /// The loader runs only where the Brief is drawn (Your apps), only once a source
+    /// it reads is allowed, and never in a render fixture, which must not reach the
+    /// service (or show anything real).
+    static func polls(onYourApps: Bool, anySourceAllowed: Bool, qaFixture: Bool) -> Bool {
+        onYourApps && anySourceAllowed && !qaFixture
+    }
+
+    /// A grant the person just made: a source that macOS had answered as not set
+    /// or not allowed, now allowed. The first read of the window (from "checking")
+    /// is not a grant, so a reopened window never times a grant that didn't happen.
+    /// States are FirstRunPermissions.State's names.
+    static func isNewGrant(before: String?, after: String) -> Bool {
+        after == "allowed" && (before == "notAsked" || before == "notAllowed")
+    }
+
     /// Shown once any source it reads is allowed: Calendar, Reminders, or Mail
     /// (Automation, or Full Disk Access for the on-disk read).
     static func shows(calendar: Bool, reminders: Bool, mail: Bool, fullDiskAccess: Bool) -> Bool {

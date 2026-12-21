@@ -2018,8 +2018,9 @@ struct FirstRunSetupView: View {
 #if HARBOR_NOTCH_QA
             if let fixture = qaBrief { brief.qaShow(fixture) }
 #endif
-            // A Mac that already allowed a source (a reopened window) shows its Brief at once.
-            if !briefFixed && !briefSources.isEmpty { brief.start() }
+            // A Mac that already allowed a source (a reopened window) reads its Brief once
+            // that is known (briefStates' first read), without counting it as a grant.
+            syncBriefLoader()
             // The model outlives the window: each opening reads the profile afresh.
             if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
@@ -2029,6 +2030,7 @@ struct FirstRunSetupView: View {
         }
         .onReceive(permissions.$states) { states in if !states.isEmpty { permissionsChanged(states) } }
         .onChange(of: step) { _, next in
+            syncBriefLoader()
             if next == .permissions || next == .access { permissions.start() } else { permissions.stop() }
             if next == .permissions, !qaFixture { launchAtLogin.read() }
             if next == .tour { Task { await permissions.refresh() } }
@@ -2055,15 +2057,18 @@ struct FirstRunSetupView: View {
         }
         // The first minute: a new grant of a source the Brief reads asks for today at
         // once, then every 1.5 s for a while, so the Brief is up within seconds.
-        .onChange(of: briefSources) { before, now in
-            guard !briefFixed else { return }
-            if !now.subtracting(before).isEmpty {
+        .onChange(of: briefStates) { before, now in
+            let granted = now.contains { item, state in
+                OnboardingBriefPace.isNewGrant(before: before[item].map { "\($0)" }, after: "\(state)")
+            }
+            if granted && briefPolls {
                 OnboardingTimeline.record("brief source allowed")
                 brief.noteGrant()
-            } else if now.isEmpty {
-                brief.stop()
+            } else {
+                syncBriefLoader()
             }
         }
+
         .sheet(item: $skipChoice) { choice in
             OnboardingSkipDownloadSheet(choice: choice, refreshes: !qaFixture, openDetailedSetup: {
                 skipChoice = nil
@@ -2087,6 +2092,22 @@ struct FirstRunSetupView: View {
             .filter { permissions.state($0) == .allowed })
     }
 
+    /// What macOS says about each source the Brief reads (not yet read: absent).
+    private var briefStates: [FirstRunPermissions.Item: FirstRunPermissions.State] {
+        permissions.states.filter { [.calendar, .reminders, .mail, .fullDiskAccess].contains($0.key) }
+    }
+
+    /// The loader reads only on Your apps, once a source is allowed, and never in a
+    /// render fixture (which must not reach the service on this Mac).
+    private var briefPolls: Bool {
+        OnboardingBriefPace.polls(onYourApps: step == .permissions, anySourceAllowed: !briefSources.isEmpty,
+                                  qaFixture: qaFixture)
+    }
+
+    private func syncBriefLoader() {
+        if briefPolls { brief.start() } else { brief.stop() }
+    }
+
     /// The preview shows a QA fixture and never reads.
     private var briefFixed: Bool {
 #if HARBOR_NOTCH_QA
@@ -2097,7 +2118,7 @@ struct FirstRunSetupView: View {
     }
 
     private var showsBrief: Bool {
-        briefFixed || OnboardingBriefPace.shows(calendar: briefSources.contains(.calendar),
+        briefFixed || !qaFixture && OnboardingBriefPace.shows(calendar: briefSources.contains(.calendar),
                                                 reminders: briefSources.contains(.reminders),
                                                 mail: briefSources.contains(.mail),
                                                 fullDiskAccess: briefSources.contains(.fullDiskAccess))
@@ -2201,7 +2222,6 @@ struct FirstRunSetupView: View {
                     TimelineView(.periodic(from: .now, by: 5)) { tick in
                         if let pill = downloadPill(stalled: progressWatch.stalled(at: tick.date)) {
                             OnboardingDownloadPill(pill: pill) { downloadDetails }
-                                .accessibilityValue(progress)
                         }
                     }
                     .fixedSize()
@@ -2756,15 +2776,42 @@ struct FirstRunSetupView: View {
                     downloadButton("Download", model: model)
                 }
             }
-        case .downloading(_, let label, let fraction, _, let total, _):
-            // Not a download screen (item 5A): one line, while the pill in the corner keeps
-            // the numbers and Stop, and the next steps (and the Brief) don't wait for it.
-            OnboardingCard(icon: "arrow.down.circle", title: label + String(format: " · %.1f GB", total),
-                           detail: FirstRunBrain.downloadingInCorner) {
-                Text("\(Int(fraction * 100))%").font(.system(size: 13, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
-                    .accessibilityLabel("Model download")
-                    .accessibilityValue("\(Int(fraction * 100)) percent")
+        case .downloading(let model, let label, let fraction, let done, let total, let left):
+            // Not a download screen (item 5A): the card and one quiet line, no progress bar;
+            // the pill in the corner keeps the ring on every step, and the next steps (and
+            // the Brief) don't wait. A stall, a sleeping Mac and Stop still say so here.
+            VStack(alignment: .leading, spacing: 0) {
+                OnboardingCard(icon: "arrow.down.circle", title: label + String(format: " · %.1f GB", total),
+                               detail: FirstRunBrain.downloadingInCorner) {
+                    Text("\(Int(fraction * 100))%").font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                        .accessibilityLabel("Model download")
+                        .accessibilityValue("\(Int(fraction * 100)) percent")
+                }
+                if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
+                    Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted).padding(.bottom, 2)
+                }
+                HStack {
+                    TimelineView(.periodic(from: .now, by: 5)) { context in
+                        if progressWatch.stalled(at: context.date) {
+                            Text(String(format: "%.1f of %.1f GB", done, total) + " · No progress — check your connection")
+                                .foregroundStyle(Theme.warn)
+                        } else {
+                            Text(String(format: "%.1f of %.1f GB", done, total)
+                                 + (FirstRunBrain.timeLeft(left).map { " · \($0)" } ?? ""))
+                        }
+                    }
+                    Spacer()
+                    // A cancel, not a pause: the transfer ends, and Resume starts it again.
+                    Button("Stop") {
+                        OnboardingTimeline.record("download stopped")
+                        Task { await setup.download(model, cancel: true) }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Theme.textMuted)
+                    .disabled(setup.busy != nil)
+                    .help("Stops the download. Resume starts it again.")
+                }
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted).padding(.top, 6)
             }
         case .failed(let model, let label, let message, let paused):
             OnboardingCard(icon: "arrow.clockwise.circle", title: (paused ? "Download stopped" : "Download failed") + " · " + label,
@@ -2925,13 +2972,6 @@ struct FirstRunSetupView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 12)
-            // Item 5A: once Calendar, Reminders or Mail is allowed, today's Brief right here,
-            // read without the model while it downloads.
-            if showsBrief {
-                OnboardingBriefPreview(loader: brief, modelArriving: !brain.isReady)
-                    .padding(.bottom, 12)
-                    .transition(.opacity)
-            }
             if OnboardingCalendarSyncCard.isShown(calendarAllowed: permissions.state(.calendar) == .allowed) {
                 calendarSyncCard
             }
@@ -2946,6 +2986,13 @@ struct FirstRunSetupView: View {
             } else if permissions.state(.fullDiskAccess) != .allowed {
                 OnboardingNote(icon: "envelope", text: OnboardingAccessPage.appleMailOnlyShort)
                     .padding(.horizontal, 4).padding(.bottom, 12)
+            }
+            // Item 5A: once Calendar, Reminders or Mail is allowed, today's Brief right here,
+            // read without the model while it downloads. Under Full Disk Access, so that row
+            // (which Mail and Notes need) stays in view above it.
+            if showsBrief {
+                OnboardingBriefPreview(loader: brief, modelArriving: brain.isArriving)
+                    .padding(.bottom, 12)
             }
             launchAtLoginRow
             HStack(spacing: 10) {

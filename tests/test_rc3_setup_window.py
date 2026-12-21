@@ -153,7 +153,7 @@ def test_a_download_frozen_before_the_window_opened_is_still_timed():
     # One place observes, so the two paths can't drift apart.
     assert setup.count("progressWatch.observe(") == 1 and setup.count("progressWatch.reset()") == 1
     # Both cards still read the same watch.
-    assert setup.count("progressWatch.stalled(at: context.date)") == 2
+    assert setup.count("progressWatch.stalled(at: context.date)") == 3
     # Item 5A: the corner pill reads the same watch, so a stall shows on every step.
     assert setup.count("progressWatch.stalled(at: tick.date)") == 1
     notch = _read("NotchSetupDownload.swift")

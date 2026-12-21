@@ -6,7 +6,8 @@ import SwiftUI
 // way past the download.
 
 /// Reads `/assistant/today` for the preview: quickly just after a grant, slowly
-/// once everything is read. Only GETs, on loopback; never a model, never a write.
+/// once everything is read. Only GETs, on loopback, with no model call; the window
+/// runs it only while Your apps is on screen (OnboardingBriefPace.polls).
 @MainActor
 final class OnboardingBriefLoader: ObservableObject {
     @Published private(set) var digest: OnboardingBriefDigest?
@@ -145,7 +146,8 @@ struct OnboardingBriefPreview: View {
         let rows = digest.rows(source)
         let state = digest.reading[source]
         let line = source == .mail ? digest.mailLine : nil
-        if !rows.isEmpty || line != nil || state == .reading {
+        let fix: String? = { if case .blocked(let fix) = state { return fix ?? "Harbor can't read this yet." }; return nil }()
+        if !rows.isEmpty || line != nil || state == .reading || (fix != nil && rows.isEmpty) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Image(systemName: source.icon).font(.system(size: 11, weight: .semibold))
@@ -156,6 +158,12 @@ struct OnboardingBriefPreview: View {
                         ProgressView().controlSize(.mini)
                         Text("Reading…").font(.system(size: 11)).foregroundStyle(Theme.textMuted)
                     }
+                }
+                if let fix, rows.isEmpty {
+                    // A source Harbor can't read is said, with the service's own fix, never
+                    // shown as "nothing due".
+                    Label(fix, systemImage: "exclamationmark.circle").font(.system(size: 12))
+                        .foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
                 }
                 if let line {
                     Text(line).font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)

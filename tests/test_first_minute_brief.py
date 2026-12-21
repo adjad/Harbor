@@ -86,3 +86,28 @@ def test_before_any_grant_today_answers_and_says_what_it_is_still_reading(world)
         assert plan["sources"][name]["ready"] is False
     coverage = {row["source"]: row for row in plan["workspace"]["source_coverage"]}
     assert {"notes", "email"} <= set(coverage)
+
+
+def _setup_source() -> str:
+    return (Path(__file__).parents[1] / "app/Sources/HarborApp/FirstRunSetupView.swift").read_text()
+
+
+def test_the_window_reads_today_only_on_your_apps_and_never_in_a_render_fixture():
+    """Review of PR 303: a render fixture with Calendar allowed must not reach the service on this
+    Mac (it would draw the owner's real day), and the heavy read stops off Your apps."""
+    setup = _setup_source()
+    polls = setup[setup.index("private var briefPolls: Bool {"):]
+    polls = polls[:polls.index("\n    }\n")]
+    assert "onYourApps: step == .permissions" in polls and "qaFixture: qaFixture" in polls
+    sync = setup[setup.index("private func syncBriefLoader() {"):]
+    assert "if briefPolls { brief.start() } else { brief.stop() }" in sync[:200]
+    # Every start goes through the rule: no bare brief.start() elsewhere, a grant only while polling.
+    assert setup.count("brief.start()") == 1
+    assert "if granted && briefPolls {" in setup
+    step_change = setup[setup.index(".onChange(of: step) { _, next in"):]
+    assert "syncBriefLoader()" in step_change[:120]
+    # A fixture without its own Brief never shows one; the lede only claims a download that runs.
+    assert "briefFixed || !qaFixture && OnboardingBriefPace.shows(" in setup
+    assert "modelArriving: brain.isArriving" in setup
+    # The first read of a reopened window is not a grant.
+    assert "OnboardingBriefPace.isNewGrant(before:" in setup

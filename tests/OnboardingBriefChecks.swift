@@ -114,8 +114,11 @@ struct OnboardingBriefChecks {
         check(d.stillReading, "A source on its first read keeps the preview asking")
         let rows = (0..<5).map { OnboardingBriefDigest.Row(id: "\($0)", lead: nil, title: "Row \($0)", sortKey: Double($0)) }
         let shown = OnboardingBriefDigest.shown(rows, all: false)
-        check(shown.rows.count == 3 && shown.more == 2 && OnboardingBriefDigest.shown(rows, all: true).more == 0,
-              "Three rows a section, then Show all")
+        check(shown.rows.count == 2 && shown.more == 3 && OnboardingBriefDigest.shown(rows, all: true).more == 0,
+              "Two rows a section, then Show all")
+        var lineOnly = OnboardingBriefDigest()
+        lineOnly.mailLine = "Nothing new"
+        check(!lineOnly.hasContent, "The inbox line alone is not the Brief arriving")
         let long = OnboardingBriefDigest.short(String(repeating: "word ", count: 60), 40)
         check(long.count <= 41 && long.hasSuffix("…") && !long.contains("  "), "Long text is cut on a word: \(long)")
     }
@@ -128,6 +131,15 @@ struct OnboardingBriefChecks {
               && P.shows(calendar: false, reminders: false, mail: false, fullDiskAccess: true)
               && !P.shows(calendar: false, reminders: false, mail: false, fullDiskAccess: false),
               "The preview shows once any source it reads is allowed, and not before")
+        check(P.polls(onYourApps: true, anySourceAllowed: true, qaFixture: false)
+              && !P.polls(onYourApps: false, anySourceAllowed: true, qaFixture: false)
+              && !P.polls(onYourApps: true, anySourceAllowed: false, qaFixture: false)
+              && !P.polls(onYourApps: true, anySourceAllowed: true, qaFixture: true),
+              "It reads only on Your apps, once a source is allowed, and never in a render fixture")
+        check(P.isNewGrant(before: "notAsked", after: "allowed") && P.isNewGrant(before: "notAllowed", after: "allowed")
+              && !P.isNewGrant(before: "checking", after: "allowed") && !P.isNewGrant(before: nil, after: "allowed")
+              && !P.isNewGrant(before: "allowed", after: "allowed") && !P.isNewGrant(before: "notAsked", after: "notAllowed"),
+              "Only a real change to allowed is a grant; the window's first read is not")
         check(P.next(sinceGrant: 0, digest: nil) == P.quick && P.next(sinceGrant: 19, digest: nil) == P.quick,
               "Just after a grant it asks every 1.5 s")
         var done = OnboardingBriefDigest()
