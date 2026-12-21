@@ -167,7 +167,7 @@ def test_edit_keeps_the_id_pins_it_and_blocks_the_old_wording(world):
 
 def test_edit_is_a_correction_not_a_forget(world, monkeypatch):
     facts, client, _ = world
-    quote = 'I work at Fabrikam, and my manager is Dana.'
+    quote = 'I work at Fabrikam. My manager is Dana.'
     fid = facts.add('I work at Fabrikam.', origin='automatic', evidence=chat_evidence(quote),
                     explanation='May replace: I work at Fabrikam.')['id']
     assert facts.get(fid)['predicate'] == 'employment'
@@ -246,6 +246,22 @@ def test_forget_keeps_a_memory_replaced_since_and_its_replacement(world):
     v = facts.get(gone)['updated_at']
     facts.delete(gone)
     assert client.delete(f'/memory/facts/{gone}', params={'expect_updated_at': v}).json() == {'ok': False}
+
+
+def test_a_version_that_is_not_a_number_never_matches(world):
+    facts, client, _ = world
+    fid = facts.add('I prefer green tea.', 'preference')['id']
+    assert client.delete(f'/memory/facts/{fid}', params={'expect_updated_at': 'nan'}).status_code == 409
+    assert facts.get(fid)['status'] == 'active'
+
+
+def test_may_and_bill_are_not_dates(world):
+    facts, _, _ = world
+    bill = facts.add('My manager is Bill.', 'person')['id']
+    maybe = facts.add('I may move to Berlin.', 'project')['id']
+    due = facts.add('My passport renewal is May 4.')['id']
+    groups = by_group(O.overview(facts))
+    assert bill in groups['people'] and maybe in groups['work'] and due in groups['commitments']
 
 
 def test_storage_route_is_the_banner(world):
