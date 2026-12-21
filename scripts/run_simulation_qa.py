@@ -1216,6 +1216,9 @@ ADDITIONAL_FULL_TESTS = {
     # Live streaming for read-only Ask turns, inline think/claim gates, and live status labels:
     # scripted chunked clients and synthetic tools only; no model, Keychain, or network.
     "tests/test_readonly_ask_streaming.py",
+    # Local ambient shortcuts (Reply, Summarize, Proofread) & pre-meeting micro-moment API:
+    # mocked local chat calls only; no model, Keychain, or network.
+    "tests/test_ambient_api.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
