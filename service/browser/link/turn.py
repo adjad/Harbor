@@ -63,7 +63,7 @@ def available() -> bool:
 @contextmanager
 def opened(by_person: bool) -> Iterator[None]:
     """One /agent request. Work it leaves behind holds a turn that is closed."""
-    if not (by_person and available()):
+    if not (by_person and (hostplatform.IS_LINUX or available())):
         yield
         return
     turn = Turn()
