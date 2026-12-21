@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Models › Advanced: the folders the built-in engine lists models from and the GPU power
-/// limits. Sampling is on the Models page itself (NotchSettingsSampling). Nothing shows as a value until the
+/// Models › Engine & tuning: combines model folders, GPU power limits,
+/// sampling overrides (Temperature, Top-p, Top-k), auto-unload idle models,
+/// and Model memory in one cohesive page. Nothing shows as a value until the
 /// service has confirmed it, and every control waits while a save is in flight.
 struct NotchSettingsModelsAdvanced: View {
     @ObservedObject var settings: SettingsLoader
@@ -10,6 +11,8 @@ struct NotchSettingsModelsAdvanced: View {
     let refreshes: Bool
     /// Back to the Models overview, where the model for each kind of work is chosen.
     let openOverview: (() -> Void)?
+    /// Passed through to Model memory when hosted inside Settings.
+    let model: OverlayModel?
     @StateObject private var advanced: AdvancedSettingsModel
     /// This page's first read has come back, answered or not.
     @State private var checked = false
@@ -22,10 +25,11 @@ struct NotchSettingsModelsAdvanced: View {
 
     /// `advanced` is the render fixtures' seeded model; the app always starts a fresh one.
     init(settings: SettingsLoader, refreshes: Bool, openOverview: (() -> Void)? = nil,
-         advanced: AdvancedSettingsModel? = nil) {
+         model: OverlayModel? = nil, advanced: AdvancedSettingsModel? = nil) {
         _settings = ObservedObject(wrappedValue: settings)
         self.refreshes = refreshes
         self.openOverview = openOverview
+        self.model = model
         _advanced = StateObject(wrappedValue: advanced ?? AdvancedSettingsModel())
     }
 
@@ -44,6 +48,13 @@ struct NotchSettingsModelsAdvanced: View {
                 }
                 .disabled(advanced.busy)
             }
+            NotchSettingsChrome.groupTitle("Sampling")
+            NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes, advanced: advanced) }
+            if let model {
+                NotchSettingsChrome.groupTitle("Idle & memory")
+                NotchSettingsPower(model: model, settings: settings, refreshes: refreshes,
+                                   preset: NotchSettingsPreset(), part: .more)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task {
@@ -56,11 +67,11 @@ struct NotchSettingsModelsAdvanced: View {
     // MARK: Status
 
     @ViewBuilder private var statusCard: some View {
-        NotchSettingsRow("Advanced",
-                         help: "Model folders and GPU power limits for Harbor's engine on this Mac.",
+        NotchSettingsRow("Engine & tuning",
+                         help: "Model folders, GPU power limits, sampling overrides, idle unloading, and Model memory.",
                          detailLines: nil) {
             if advanced.state != nil {
-                Text("Model folders and GPU power limits for Harbor's engine on this Mac.")
+                Text("Folders, GPU limits, sampling overrides, idle unloading, and memory.")
             } else {
                 NotchSettingsChrome.status(advanced.loading || (refreshes && !checked) ? "Checking…" : "Not confirmed",
                                            symbol: "questionmark.circle")
@@ -77,7 +88,7 @@ struct NotchSettingsModelsAdvanced: View {
                     }
                 }
                 .disabled(!refreshes)
-                .accessibilityLabel("Check Advanced settings")
+                .accessibilityLabel("Check Engine & tuning settings")
                 .help("Ask Harbor for its model folders and GPU power limits")
             }
         }
@@ -85,17 +96,6 @@ struct NotchSettingsModelsAdvanced: View {
             NotchSettingsChrome.note("Saving · waiting for confirmation…")
         }
         problemNote(nil)
-        NotchSettingsChrome.hairline
-        NotchSettingsRow("Model for each kind of work",
-                         help: "The model for everyday use and for coding is chosen on the Models page.",
-                         detailLines: nil) {
-            Text("Chosen on the Models page, with the engine.")
-        } control: {
-            if let openOverview {
-                NotchSettingsChrome.pill("Models", action: openOverview)
-                    .accessibilityLabel("Open the Models page")
-            }
-        }
     }
 
     /// The last refusal, in the card it belongs to (`nil`: the status card).

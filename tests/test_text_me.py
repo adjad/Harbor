@@ -833,7 +833,7 @@ def test_urgent_notice_step_offers_what_it_published(home, monkeypatch):
 
 def test_settings_row_is_in_the_brief_section_and_talks_to_the_api():
     view = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsTextMe.swift").read_text()
-    brief = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsBrief.swift").read_text()
+    brief = (ROOT / "app/Sources/HarborApp/NotchSettings/NotchSettingsSchedule.swift").read_text()
     assert "NotchSettingsTextMe(refreshes: refreshes)" in brief
     for title in ('"Text me"', '"Send texts to"', '"Send a test text"'):
         assert title in view

@@ -352,7 +352,7 @@ enum HarborResetChecks {
         check(model.contains("guard !NotchCommand.isReset(s) else { return }"), "a starter can never open the card")
 
         for name in ["AppDelegate.swift", "OverlayView.swift", "HarborClient.swift", "QuickSettingsView.swift",
-                     "NotchSettings/NotchSettingsAdvanced.swift", "NotchCommand.swift"] {
+                     "NotchSettings/NotchSettingsPrivacy.swift", "NotchCommand.swift"] {
             check(!source("app/Sources/HarborApp/" + name).contains("confirmReset()"),
                   "only the card calls confirmReset (\(name))")
         }

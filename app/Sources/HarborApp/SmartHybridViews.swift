@@ -40,6 +40,8 @@ struct SmartHybridModeCard: View {
     @ObservedObject var settings: SettingsLoader
     let refreshes: Bool
     let openCloudPage: () -> Void
+    /// When embedded inside Models' 3-way mode switcher, omit duplicate radio buttons.
+    var embedded: Bool = false
 
     @State private var chosenMode: Mode = .localOnly
     @State private var selectedPresetID: String = "openrouter"
@@ -70,62 +72,70 @@ struct SmartHybridModeCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Inference mode")
-                        .font(.harbor(.reading, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                    Text("Local-first by default. Optionally enable Smart Hybrid for complex coding or research.")
-                        .font(.harbor(.footnote))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
+            if embedded {
                 if isSmartHybridActive {
-                    NotchSettingsChrome.status(
-                        LayaRouterDisplay.label(for: settings.superModelRouterStatus),
-                        symbol: LayaRouterDisplay.symbol(for: settings.superModelRouterStatus),
-                        tone: LayaRouterDisplay.tone(for: settings.superModelRouterStatus))
+                    activeHybridFooter
                 } else {
-                    NotchSettingsChrome.status("100% Local", symbol: "lock.fill", tone: .good)
+                    quickConnectForm
                 }
-            }
-            .padding(.horizontal, NotchSettingsChrome.inset)
-            .padding(.vertical, 11)
-
-            NotchSettingsChrome.hairline
-
-            modeOption(
-                mode: .localOnly,
-                title: "100% Local (Default)",
-                detail: "Everything runs on-device via Gemma. Nothing ever leaves this Mac.",
-                selected: chosenMode == .localOnly
-            ) {
-                chosenMode = .localOnly
-                showKeyForm = false
-                if isSmartHybridActive && refreshes {
-                    settings.disableSmartHybridKeepLocal()
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Inference mode")
+                            .font(.harbor(.reading, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Local-first by default. Optionally enable Smart Hybrid for complex coding or research.")
+                            .font(.harbor(.footnote))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if isSmartHybridActive {
+                        NotchSettingsChrome.status(
+                            LayaRouterDisplay.label(for: settings.superModelRouterStatus),
+                            symbol: LayaRouterDisplay.symbol(for: settings.superModelRouterStatus),
+                            tone: LayaRouterDisplay.tone(for: settings.superModelRouterStatus))
+                    } else {
+                        NotchSettingsChrome.status("100% Local", symbol: "lock.fill", tone: .good)
+                    }
                 }
-            }
+                .padding(.horizontal, NotchSettingsChrome.inset)
+                .padding(.vertical, 11)
 
-            NotchSettingsChrome.hairline
-
-            modeOption(
-                mode: .smartHybrid,
-                title: "Smart Hybrid (Recommended if you have an API key)",
-                detail: "Personal and private questions stay strictly on-device via Harbor's local privacy gate. Complex general, coding, and research prompts route to your chosen cloud model with automatic PII masking.",
-                selected: chosenMode == .smartHybrid
-            ) {
-                chosenMode = .smartHybrid
-                showKeyForm = true
-            }
-
-            if chosenMode == .smartHybrid && (showKeyForm || !isSmartHybridActive) {
                 NotchSettingsChrome.hairline
-                quickConnectForm
-            } else if isSmartHybridActive {
+
+                modeOption(
+                    mode: .localOnly,
+                    title: "100% Local (Default)",
+                    detail: "Everything runs on-device via Gemma. Nothing ever leaves this Mac.",
+                    selected: chosenMode == .localOnly
+                ) {
+                    chosenMode = .localOnly
+                    showKeyForm = false
+                    if isSmartHybridActive && refreshes {
+                        settings.disableSmartHybridKeepLocal()
+                    }
+                }
+
                 NotchSettingsChrome.hairline
-                activeHybridFooter
+
+                modeOption(
+                    mode: .smartHybrid,
+                    title: "Smart Hybrid (Recommended if you have an API key)",
+                    detail: "Personal and private questions stay strictly on-device via Harbor's local privacy gate. Complex general, coding, and research prompts route to your chosen cloud model with automatic PII masking.",
+                    selected: chosenMode == .smartHybrid
+                ) {
+                    chosenMode = .smartHybrid
+                    showKeyForm = true
+                }
+
+                if chosenMode == .smartHybrid && (showKeyForm || !isSmartHybridActive) {
+                    NotchSettingsChrome.hairline
+                    quickConnectForm
+                } else if isSmartHybridActive {
+                    NotchSettingsChrome.hairline
+                    activeHybridFooter
+                }
             }
         }
         .onAppear { syncFromSettings() }

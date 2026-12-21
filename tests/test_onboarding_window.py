@@ -57,8 +57,8 @@ def test_prompts_only_follow_a_click():
     # The calendar sync asks for full Calendar access only when the person says Yes: the setup
     # card's Yes and the switch in the notch's Settings › Brief are the only callers.
     callers = {name for name, text in _sources().items() if "DayCalendarWriter.ensureFullAccess()" in text}
-    assert callers == {"FirstRunSetupView.swift", "NotchSettings/NotchSettingsBrief.swift"}, callers
-    brief = _sources()["NotchSettings/NotchSettingsBrief.swift"]
+    assert callers == {"FirstRunSetupView.swift", "NotchSettings/NotchSettingsSchedule.swift"}, callers
+    brief = _sources()["NotchSettings/NotchSettingsSchedule.swift"]
     assert brief.count("DayCalendarWriter.ensureFullAccess()") == 1
     turn = _body(brief, "private func turnCalendar(_ on: Bool)")
     assert "DayCalendarWriter.ensureFullAccess()" in turn

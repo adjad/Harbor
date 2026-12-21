@@ -396,6 +396,7 @@ extension Notification.Name {
     /// Posted after the settings section to show was saved (QuickSettingsSection.save),
     /// so settings already on screen move to it: a deep link to "Models" or "Google".
     static let harborSettingsSectionChanged = Notification.Name("harborSettingsSectionChanged")
+    static let harborSettingsNavigate = Notification.Name("harborSettingsNavigate")
 }
 
 /// Restarts Harbor's service from a settings page (BackendManager.restart, as the

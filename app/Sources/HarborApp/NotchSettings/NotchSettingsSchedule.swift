@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The Brief and Day tabs' settings: when the Daily Summary goes out, when the
-/// Brief updates, the working and quiet hours both plan around, whether
-/// Harbor's plan goes on a calendar, and what Harbor texts to your phone.
-struct NotchSettingsBrief: View {
+/// Schedule (formerly Brief): Daily Summary times, Brief refresh schedule (with the
+/// 24-hour grid hidden unless Custom times is chosen), working and quiet hours
+/// (unified auto-save), calendar sync, and a compact row opening Text me alerts.
+struct NotchSettingsSchedule: View {
     /// The host passes every section the same things; the Brief rows read only
     /// the settings loader and the service.
     let model: OverlayModel
@@ -27,10 +27,13 @@ struct NotchSettingsBrief: View {
     @State private var hoursSaving = false
     @State private var hoursChecking = false
     @State private var hoursError: String?
+    @State private var debounceTask: Task<Void, Never>?
     /// Bumped when either save starts. The kept hours show from the first frame,
     /// so a save can start before the open-time read lands; that read is older
     /// than the save and is dropped when this moved while it was out.
     @State private var saveGeneration = 0
+    @State private var briefTimesGeneration = 0
+    @State private var hoursGeneration = 0
     /// Whether this open has heard from the service. The kept hours are only shown
     /// until then: a change made from them could send back values another surface
     /// (About you, an Ask tool) has replaced since, so the controls wait for the read.
@@ -46,6 +49,7 @@ struct NotchSettingsBrief: View {
     /// Bumped by every calendar change made here, so a list read that started
     /// before one is dropped instead of putting the older state back.
     @State private var calendarEdits = 0
+    @State private var page: NotchSchedulePage
 
     @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
@@ -59,6 +63,7 @@ struct NotchSettingsBrief: View {
         let kept = refreshes ? Self.keptCalendars : nil
         _calendarChoices = State(initialValue: kept?.choices ?? [])
         _calendarSelection = State(initialValue: kept?.selection ?? "")
+        _page = State(initialValue: preset.schedulePage)
     }
 
     /// The writable calendars and the chosen one as last read here, for the app's
@@ -67,22 +72,37 @@ struct NotchSettingsBrief: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.card {
-                dailySummaryRow
-                NotchSettingsChrome.hairline
-                briefUpdatesRow.disabled(!confirmedThisOpen)
+            switch page {
+            case .overview:
+                NotchSettingsChrome.card {
+                    dailySummaryRow
+                    NotchSettingsChrome.hairline
+                    briefUpdatesRow.disabled(!confirmedThisOpen)
+                }
+                NotchSettingsChrome.groupTitle("Your hours")
+                NotchSettingsChrome.card { yourHoursRows.disabled(!confirmedThisOpen && hours != nil) }
+                NotchSettingsChrome.groupTitle("Calendar & alerts")
+                NotchSettingsChrome.card {
+                    calendarRows
+                    NotchSettingsChrome.hairline
+                    textMeLinkRow
+                }
+            case .textMe:
+                NotchSettingsChrome.backButton("Schedule") { page = .overview }
+                NotchSettingsChrome.card { NotchSettingsTextMe(refreshes: refreshes) }
             }
-            NotchSettingsChrome.groupTitle("Your hours")
-            NotchSettingsChrome.card { yourHoursRows.disabled(!confirmedThisOpen && hours != nil) }
-            NotchSettingsChrome.groupTitle("Day")
-            NotchSettingsChrome.card { calendarRows }
-            NotchSettingsChrome.groupTitle("Text me")
-            NotchSettingsChrome.card { NotchSettingsTextMe(refreshes: refreshes) }
         }
         .onChange(of: settings.briefTimesPending) { _, pending in if pending { picking = nil } }
         .onReceive(NotificationCenter.default.publisher(for: DayCalendarSyncSettings.changed)) { _ in
             guard refreshes else { return }
             calendarOn = DayCalendarSyncSettings.isEnabled()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsNavigate)) { note in
+            guard let route = note.object as? QuickSettingsRoute, route.section == .schedule else { return }
+            page = route.schedulePage
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
+            page = .overview
         }
         // Every confirmed read or save is kept for the next open.
         .onChange(of: hours) { _, confirmed in
@@ -206,7 +226,7 @@ struct NotchSettingsBrief: View {
         if let error = briefTimesError {
             NotchSettingsChrome.note(error, tone: .bad)
         }
-        if let hours {
+        if let hours, hours.briefTimes != nil {
             briefHourGrid(hours)
             if let chosen, chosen.count >= hours.maxBriefTimes {
                 Text("Up to \(hours.maxBriefTimes) a day. Turn one off to choose another.")
@@ -215,6 +235,16 @@ struct NotchSettingsBrief: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
             }
+        }
+    }
+
+    private var textMeLinkRow: some View {
+        NotchSettingsRow("Text me alerts",
+                         help: "Send reminders, deadlines, meetings, and urgent alerts to your phone via Messages.") {
+            Text("Send urgent alerts and reminders via Messages")
+        } control: {
+            NotchSettingsChrome.pill("Manage") { page = .textMe }
+                .accessibilityLabel("Manage Text me alerts")
         }
     }
 
@@ -277,14 +307,16 @@ struct NotchSettingsBrief: View {
         briefTimesSaving = true
         briefTimesError = nil
         saveGeneration += 1
+        briefTimesGeneration += 1
+        let generation = saveGeneration
+        let myBriefGen = briefTimesGeneration
         Task {
             let reply = await HarborClient().saveBriefTimes(minutes)
-            briefTimesSaving = false
+            if myBriefGen == briefTimesGeneration { briefTimesSaving = false }
+            guard generation == saveGeneration else { return }
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true
-                // Also kept here, not only by onChange(of: hours): the section
-                // may have closed before the save came back.
                 settings.rememberUserHours(saved)
             } else {
                 briefTimesError = reply.error
@@ -311,13 +343,12 @@ struct NotchSettingsBrief: View {
                 span(shown.working, name: "Working hours", start: 0...1410, end: 30...1440) { window in
                     edit { $0.working = window }
                 }
-                .disabled(hoursSaving)
             }
             NotchSettingsChrome.hairline
             NotchSettingsRow("Working days", help: "The days your working hours apply to.") {
                 Text(Self.daysLine(shown.workingDays))
             } control: {
-                dayButtons(shown.workingDays).disabled(hoursSaving)
+                dayButtons(shown.workingDays)
             }
             NotchSettingsChrome.hairline
             NotchSettingsRow("Quiet hours", help: "While they last, Harbor holds notifications and pop-ups until "
@@ -329,7 +360,6 @@ struct NotchSettingsBrief: View {
                     edit { $0.quiet = on ? UserHours.defaultQuiet : UserHours.Window(start: 0, end: 0) }
                 }))
                 .toggleStyle(NotchSwitch())
-                .disabled(hoursSaving)
             }
             if !shown.quietIsOff {
                 NotchSettingsRow("Quiet from", help: "When quiet hours start and end. They may run past midnight.") {
@@ -338,7 +368,6 @@ struct NotchSettingsBrief: View {
                     span(shown.quiet, name: "Quiet hours", start: 0...1410, end: 0...1410) { window in
                         edit { $0.quiet = window }
                     }
-                    .disabled(hoursSaving)
                 }
             }
             NotchSettingsChrome.hairline
@@ -349,28 +378,27 @@ struct NotchSettingsBrief: View {
                 Toggle("Offer to move an event that's outside my working hours",
                        isOn: Binding(get: { shown.offerMoves }, set: { on in edit { $0.offerMoves = on } }))
                     .toggleStyle(NotchSwitch())
-                    .disabled(hoursSaving)
             }
-            if let draft = hoursEdit {
-                NotchSettingsChrome.hairline
-                NotchSettingsRow("Save your hours", help: "Nothing changes until you save.", detailLines: nil) {
-                    Text(Self.saveLine(draft, saving: hoursSaving))
-                        .foregroundStyle(draft.canSave ? Theme.textSecondary : Theme.warn)
-                } control: {
-                    HStack(spacing: 6) {
-                        if hoursSaving { NotchSettingsChrome.spinner }
-                        NotchSettingsChrome.pill("Save", primary: true) { saveHours() }
-                            .disabled(!draft.canSave || hoursSaving)
-                        NotchSettingsChrome.pill("Cancel") {
-                            hoursEdit = nil
-                            hoursError = nil
-                        }
-                        .disabled(hoursSaving)
-                    }
-                }
+            if hoursSaving {
+                NotchSettingsChrome.note("Saving your hours…")
+            } else if let draft = hoursEdit, !draft.canSave {
+                NotchSettingsChrome.note(Self.saveLine(draft, saving: false), tone: .warn)
             }
             if let error = hoursError {
-                NotchSettingsChrome.note(error, tone: .bad)
+                HStack(spacing: 8) {
+                    Text(error).font(.harbor(.footnote)).foregroundStyle(Theme.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    NotchSettingsChrome.pill("Retry", primary: true) { saveHours() }
+                        .disabled(hoursSaving)
+                    NotchSettingsChrome.pill("Revert") {
+                        debounceTask?.cancel()
+                        hoursEdit = nil
+                        hoursError = nil
+                    }
+                    .disabled(hoursSaving)
+                }
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 10)
             }
         } else {
             NotchSettingsRow("Working hours", help: "Your working and quiet hours, as Harbor's service holds them.") {
@@ -465,13 +493,23 @@ struct NotchSettingsBrief: View {
     /// The Mac's clock, as Day reads it, for every time shown here.
     private static var h24: Bool { HarborClock.uses24Hour(.autoupdatingCurrent) }
 
-    /// Applies a change to the hours being edited. Undoing every change leaves
-    /// nothing to save.
+    /// Applies a change and debounces auto-save (350 ms) so rapid stepper clicks coalesce.
     private func edit(_ change: (inout UserHours) -> Void) {
         guard var draft = hoursEdit ?? hours else { return }
         change(&draft)
         hoursError = nil
-        if let saved = hours, Self.sameHours(draft, saved) { hoursEdit = nil } else { hoursEdit = draft }
+        debounceTask?.cancel()
+        if let saved = hours, Self.sameHours(draft, saved) {
+            hoursEdit = nil
+            return
+        }
+        hoursEdit = draft
+        guard draft.canSave else { return }
+        debounceTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            saveHours()
+        }
     }
 
     /// What Save sends: the Brief's times are saved on their own.
@@ -480,18 +518,25 @@ struct NotchSettingsBrief: View {
     }
 
     private func saveHours() {
-        guard refreshes, let draft = hoursEdit, draft.canSave, !hoursSaving else { return }
+        guard refreshes, let draft = hoursEdit, draft.canSave else { return }
+        debounceTask?.cancel()
         hoursSaving = true
         hoursError = nil
         saveGeneration += 1
+        hoursGeneration += 1
+        let generation = saveGeneration
+        let myHoursGen = hoursGeneration
         Task {
             let reply = await HarborClient().saveUserHours(draft)
-            hoursSaving = false
+            if myHoursGen == hoursGeneration { hoursSaving = false }
+            guard generation == saveGeneration else { return }
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true
                 settings.rememberUserHours(saved)
-                hoursEdit = nil
+                if let latest = hoursEdit, Self.sameHours(latest, draft) {
+                    hoursEdit = nil
+                }
             } else {
                 hoursError = reply.error ?? "Couldn't save your hours. They're still here; try again."
             }

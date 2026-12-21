@@ -24,7 +24,7 @@ struct NotchSettingsGoogle: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @StateObject private var google: GoogleAccountModel
-    @State private var advanced = false
+    @State private var advanced: Bool
     @State private var ownClient = false
     /// Account notes the user chose "Not now" for (UserDefaults, per account).
     @State private var dismissedNotes: [String: String] = [:]
@@ -32,7 +32,8 @@ struct NotchSettingsGoogle: View {
     @State private var erasing: String?
 
     @MainActor
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         initiallyOpenAdvanced: Bool = false) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
@@ -43,6 +44,7 @@ struct NotchSettingsGoogle: View {
             object = NotchGoogleAccounts.shared
         }
         _google = StateObject(wrappedValue: object)
+        _advanced = State(initialValue: initiallyOpenAdvanced)
         // Read now, not only in onChange(initial:), which runs after the first
         // frame: a note the person put away showed for a frame and then went,
         // shrinking the panel every time Privacy opened.
@@ -58,7 +60,7 @@ struct NotchSettingsGoogle: View {
 
     /// A fixture's account state and sign-in stage, shown the way a real sign-in shows them.
     @MainActor
-    private static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
+    static func seeded(from fixture: NotchGoogleModel) -> GoogleAccountModel {
         let seeded = GoogleAccountModel()
         seeded.status = fixture.status
         seeded.loaded = fixture.loaded

@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Settings › Models: the engine, the model for each kind of work, Save power and
-/// Save memory, Gemini for
-/// everything, and the way into the Local app, Cloud, Setup guide and Advanced pages. Each
-/// page opens in place of the overview with a way back, and the page last shown
-/// is saved, so a Text size change or a deep link lands where it should.
+/// Settings › Models: a single unified mode chooser (`Local only`, `Smart Hybrid`,
+/// `Full Cloud`), the built-in engine status, model assignments (with direct Manage
+/// links when owned by Cloud or a Local app), Power & memory, and links into Local app,
+/// Advanced cloud routing, Engine & tuning (folders, GPU, sampling, idle unload), and
+/// Setup guide.
 struct NotchSettingsModels: View {
     /// Held, not observed: nothing here reads the notch model's changing state, so a
     /// streamed token or a sync tick no longer redraws this section.
@@ -16,6 +16,7 @@ struct NotchSettingsModels: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @State private var page: NotchModelsPage
+    @State private var modeChoice: InferenceChoice = .local
     /// Gemini handles everything is being turned on for the first time: its
     /// disclosure is asked in place of the row.
     @State private var confirmingGemini = false
@@ -27,6 +28,18 @@ struct NotchSettingsModels: View {
     /// on skip the question. Turning it off never asks. ".v2" since the disclosure
     /// gained the free-key sentence: a yes to the older wording is asked again once.
     @AppStorage("HarborGeminiEverythingConsented.v2") private var geminiEverythingConsented = false
+
+    private enum InferenceChoice: String, CaseIterable {
+        case local, hybrid, fullCloud
+
+        var title: String {
+            switch self {
+            case .local: return "Local only"
+            case .hybrid: return "Smart Hybrid"
+            case .fullCloud: return "Full Cloud"
+            }
+        }
+    }
 
     /// What leaves the Mac while Gemini handles everything, said before it is turned on.
     static let geminiEverythingDisclosure =
@@ -69,7 +82,7 @@ struct NotchSettingsModels: View {
             case .advanced:
                 NotchSettingsChrome.backButton("Models") { page = .overview }
                 NotchSettingsModelsAdvanced(settings: settings, refreshes: refreshes,
-                                            openOverview: { page = .overview })
+                                            openOverview: { page = .overview }, model: model)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,6 +90,14 @@ struct NotchSettingsModels: View {
         .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
             page = NotchModelsPage.saved()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsNavigate)) { note in
+            guard let route = note.object as? QuickSettingsRoute, route.section == .models else { return }
+            page = route.modelsPage
+        }
+        .onAppear { syncModeChoice() }
+        .onChange(of: settings.geminiEverythingEnabled) { _, _ in syncModeChoice() }
+        .onChange(of: settings.superModelEnabled) { _, _ in syncModeChoice() }
+        .onChange(of: settings.cloudConnected) { _, _ in syncModeChoice() }
         .task {
             guard refreshes else { return }
             await settings.refreshGeminiEverything()
@@ -84,16 +105,34 @@ struct NotchSettingsModels: View {
                 await settings.refreshCloud()
             }
             geminiChecked = true
+            syncModeChoice()
+        }
+    }
+
+    private func syncModeChoice() {
+        if settings.geminiEverythingEnabled {
+            modeChoice = .fullCloud
+        } else if settings.cloudConnected && settings.superModelEnabled {
+            modeChoice = .hybrid
+        } else {
+            modeChoice = .local
         }
     }
 
     // MARK: Overview
 
     @ViewBuilder private var overview: some View {
-        NotchSettingsChrome.groupTitle("Smart Hybrid Mode")
+        NotchSettingsChrome.groupTitle("How Harbor answers")
         NotchSettingsChrome.card {
-            SmartHybridModeCard(settings: settings, refreshes: refreshes,
-                                openCloudPage: { page = .cloud })
+            modeSwitcherRow
+            if modeChoice == .hybrid {
+                NotchSettingsChrome.hairline
+                SmartHybridModeCard(settings: settings, refreshes: refreshes,
+                                    openCloudPage: { page = .cloud }, embedded: true)
+            } else if modeChoice == .fullCloud {
+                NotchSettingsChrome.hairline
+                geminiRow
+            }
         }
 
         NotchSettingsChrome.card {
@@ -103,10 +142,8 @@ struct NotchSettingsModels: View {
 
         NotchSettingsChrome.groupTitle("A model for each kind of work")
         NotchSettingsChrome.card {
-            NotchSettingsChrome.note("Pick a model for everyday use and one for coding")
-                .padding(.top, 11)
-            ForEach(ModelUseGroups.all) { group in
-                NotchSettingsChrome.hairline
+            ForEach(Array(ModelUseGroups.all.enumerated()), id: \.element.id) { index, group in
+                if index > 0 { NotchSettingsChrome.hairline }
                 groupRow(group)
             }
             if settings.saving {
@@ -117,19 +154,17 @@ struct NotchSettingsModels: View {
             }
         }
 
-        NotchSettingsChrome.groupTitle("Power")
+        NotchSettingsChrome.groupTitle("Power & memory")
         NotchSettingsPower(model: model, settings: settings, refreshes: refreshes, preset: NotchSettingsPreset(), part: .main)
 
-        NotchSettingsChrome.card { geminiRow }
-
-        NotchSettingsChrome.groupTitle("Connections")
+        NotchSettingsChrome.groupTitle("Connections & tuning")
         NotchSettingsChrome.card {
             connectionRow("Local app",
                           help: "Connect Ollama, LM Studio, llama.cpp or another OpenAI-compatible app running on this Mac.",
                           status: settings.localProviderDisplayStatus,
                           unknown: settings.localProviderStateUnknown) { page = .local }
             NotchSettingsChrome.hairline
-            connectionRow("Cloud",
+            connectionRow("Advanced cloud routing",
                           help: "Connect selected workloads while keeping routing and summaries local.",
                           status: settings.cloudStateUnknown ? "Status unknown" : settings.cloudStatus,
                           unknown: settings.cloudStateUnknown) { page = .cloud }
@@ -141,9 +176,9 @@ struct NotchSettingsModels: View {
                               unknown: false) { page = .setup }
             }
             NotchSettingsChrome.hairline
-            connectionRow("Advanced",
-                          help: "Where the built-in engine finds models, and how much GPU power Harbor's work may use.",
-                          status: "Model folders and GPU power limits",
+            connectionRow("Engine & tuning",
+                          help: "Model folders, GPU power limits, sampling overrides, idle unloading, and Model memory.",
+                          status: "Folders, GPU limits, sampling & RAM",
                           unknown: false) { page = .advanced }
         }
 
@@ -161,6 +196,72 @@ struct NotchSettingsModels: View {
             .help("Read the models, local app and cloud settings again")
         }
         .padding(.horizontal, 4)
+    }
+
+    private var modeSwitcherRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { modeChips }
+                VStack(alignment: .leading, spacing: 6) { modeChips }
+            }
+            Text(modeSummary)
+                .font(.harbor(.footnote))
+                .foregroundStyle(modeChoice == .fullCloud ? Theme.warn : Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if modeChoice == .local, let problem = settings.geminiEverythingProblem {
+                Text(problem)
+                    .font(.harbor(.footnote))
+                    .foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, NotchSettingsChrome.inset)
+        .padding(.vertical, 11)
+    }
+
+    private var modeChips: some View {
+        ForEach(InferenceChoice.allCases, id: \.self) { choice in
+            NotchSettingsChrome.choice(choice.title, chosen: modeChoice == choice) {
+                if choice == .local {
+                    if settings.cloudConnected && settings.superModelEnabled && refreshes {
+                        settings.disableSmartHybridKeepLocal()
+                    }
+                    if settings.geminiEverythingEnabled && refreshes {
+                        Task {
+                            await settings.setGeminiEverything(false)
+                            syncModeChoice()
+                        }
+                    } else {
+                        modeChoice = .local
+                    }
+                } else {
+                    modeChoice = choice
+                }
+            }
+            .accessibilityLabel(choice.title)
+        }
+    }
+
+    private var modeSummary: String {
+        switch modeChoice {
+        case .local:
+            if settings.cloudConnected && settings.superModelEnabled {
+                return "Switching Smart Hybrid off… once confirmed, chats stay on this Mac."
+            }
+            if !settings.savedCloudRoles.isEmpty {
+                let roles = settings.savedCloudRoles.sorted().joined(separator: ", ")
+                return "Default is on-device. Note: \(roles) \(settings.savedCloudRoles.count == 1 ? "is" : "are") still routed to Cloud (manage below)."
+            }
+            if settings.localProviderActive {
+                return "Default is local using your connected local app on this Mac."
+            }
+            return "Everything runs privately on this Mac using Harbor's built-in engine."
+        case .hybrid:
+            return "Personal queries stay local; complex non-sensitive work can use your cloud model."
+        case .fullCloud:
+            return "Sends all prompts and context to Google's Gemini API using your key."
+        }
     }
 
     /// The engine's "Set up engine and models" opens the guide here, not in a window.
@@ -194,13 +295,23 @@ struct NotchSettingsModels: View {
                 checkPill
             }
         } else if settings.groupOnLocalApp(group) {
-            NotchSettingsChrome.status(settings.localProviderActive
-                                       ? "Local · \(settings.savedModelLabel(for: group.primary))"
-                                       : "Local · paused by Super Model",
-                                       symbol: "desktopcomputer")
+            HStack(spacing: 8) {
+                NotchSettingsChrome.status(settings.localProviderActive
+                                           ? "Local · \(settings.savedModelLabel(for: group.primary))"
+                                           : "Local · paused by Super Model",
+                                           symbol: "desktopcomputer")
+                Spacer(minLength: 8)
+                NotchSettingsChrome.pill("Manage") { page = .local }
+                    .accessibilityLabel("Manage \(group.title) in Local app")
+            }
         } else if settings.savedCloudRoles.contains(group.primary) {
-            NotchSettingsChrome.status("Cloud · \(settings.savedModelLabel(for: group.primary))",
-                                       symbol: "cloud.fill")
+            HStack(spacing: 8) {
+                NotchSettingsChrome.status("Cloud · \(settings.savedModelLabel(for: group.primary))",
+                                           symbol: "cloud.fill")
+                Spacer(minLength: 8)
+                NotchSettingsChrome.pill("Manage") { page = .cloud }
+                    .accessibilityLabel("Manage \(group.title) in Cloud")
+            }
         } else if settings.roles.isEmpty {
             HStack(spacing: 8) {
                 NotchSettingsChrome.status("Model unknown", symbol: "questionmark.circle")
