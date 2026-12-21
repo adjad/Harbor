@@ -3856,9 +3856,11 @@ async def disconnect(account: str = "") -> dict:
             left = _left(_read_file())
     else:
         await asyncio.to_thread(keychain_sync)
-    erased = {email: erase_account_data(email, attachment_text=False) for email in sorted(forget)}
+    erased = {email: erase_account_data(email, attachment_text=False, archived_copies=False)
+              for email in sorted(forget)}
     for email, parts in erased.items():     # the store may wait up to 30 s for a lock: off the event loop
         parts["attachment_text"] = await asyncio.to_thread(_erase_attachment_text, email)
+        parts["archived_copies"] = await asyncio.to_thread(_erase_archived_copies, email)
         if _linux():        # the password store couldn't be asked: tried again while Harbor runs
             parts["saved_signin"] = ("failed: may be in the keyring used before" if _token_name(email) in _elsewhere
                                      else "failed: still in the password store" if _token_name(email) in left
@@ -3923,7 +3925,18 @@ def _erase_attachment_text(account: str) -> str:
         return f"failed: {type(exc).__name__}"
 
 
-def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
+def _erase_archived_copies(account: str) -> str:
+    """This account's rows in the older SQLite copies the storage move archived
+    (.migrated-legacy): Limited Use means they go too. Only its rows: an older copy that is
+    the only copy of a store keeps every other account's. Blocks (up to 30 s)."""
+    try:
+        from service.storage.consolidate import account_cleaners, erase_archives
+        return erase_archives(wipe=frozenset(), clean=account_cleaners(account)).summary()
+    except Exception as exc:  # noqa: BLE001
+        return f"failed: {type(exc).__name__}"
+
+
+def erase_account_data(account: str, *, attachment_text: bool = True, archived_copies: bool = True) -> dict:
     """Delete everything Harbor derived from one Google account. Synchronous and
     local; each part is attempted even if another fails, and the result says
     which succeeded, so "Disconnect & erase" can be verified.
@@ -3993,18 +4006,13 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
     if _linux():            # there mail memory reads Google accounts too; a Mac's reads only Mail's
         try:
             from service.providers.mail import memory
-            result["mail_memory"] = memory.erase(account)
+            result["mail_memory"] = memory.erase(account, archives=False)
         except Exception as exc:  # noqa: BLE001
             result["mail_memory"] = f"failed: {type(exc).__name__}"
     if attachment_text:     # `disconnect` passes False and erases it off the event loop
         result["attachment_text"] = _erase_attachment_text(account)
-    try:
-        # Old copies of the SQLite files the storage move archived (.migrated-legacy) can
-        # hold this account's mail-derived rows: Limited Use means they go too.
-        from service.storage.consolidate import MAIL_SCOPE, erase_archives
-        result["archived_copies"] = erase_archives(scope=MAIL_SCOPE).summary()
-    except Exception as exc:  # noqa: BLE001
-        result["archived_copies"] = f"failed: {type(exc).__name__}"
+    if archived_copies:     # `disconnect` passes False and erases them off the event loop
+        result["archived_copies"] = _erase_archived_copies(account)
     try:
         from service.google_calendar_source import _store
         _store().erase_held_for_account(account)

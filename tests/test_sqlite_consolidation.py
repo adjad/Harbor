@@ -517,7 +517,7 @@ def test_erase_archives_puts_back_an_archive_whose_copy_was_lost(tmp_path):
     conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source='facts'")
     conn.commit()
     conn.close()
-    result = C.erase_archives(home, scope={"sessions"})
+    result = C.erase_archives(home, wipe=frozenset(), clean={})
     assert result.ok and result.restored == ["facts.db"]
     assert _dump(home / "facts.db") == before["facts"]      # outside the erase: put back
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
@@ -538,6 +538,8 @@ def test_mail_erase_fact_forget_and_reset_erase_the_archive(tmp_path, monkeypatc
 
     home = tmp_path / "home"
     home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)                               # every source recorded: archives are duplicates
     monkeypatch.setenv("HARBOR_HOME", str(home))
     archive = home / paths.MIGRATED_LEGACY_DIR_NAME
 
@@ -545,7 +547,6 @@ def test_mail_erase_fact_forget_and_reset_erase_the_archive(tmp_path, monkeypatc
         folder = archive / "20260101T000000-1-abcdef" / "mail_memory"
         paths.private_mkdirs(folder)
         (folder / "mail_memory.db").write_bytes(MARK.encode() * 10)
-        return folder
 
     # Mail erase on an account disconnect (no live mail memory here: "erased 0").
     archived()
@@ -567,26 +568,56 @@ def test_mail_erase_fact_forget_and_reset_erase_the_archive(tmp_path, monkeypatc
     assert memory_api.delete_fact(1) == {"ok": True}
     assert not archive.exists()
 
-    # Reset: overwritten first (erase_archives), then the reset's own delete.
+    # Reset: overwritten first (everything may go whole), then the reset's own delete.
     archived()
     calls = []
     real_erase = C.erase_archives
-    monkeypatch.setattr(C, "erase_archives",
-                        lambda h=None, scope=C.ALL_SOURCES: calls.append((Path(h), scope)) or real_erase(h, scope))
+
+    def spy(h=None, **kw):
+        calls.append((Path(h), kw))
+        return real_erase(h, **kw)
+
+    monkeypatch.setattr(C, "erase_archives", spy)
     monkeypatch.setattr(harbor_reset, "checked_home", lambda h, u: Path(h))
     monkeypatch.setattr(harbor_reset, "_erase_engine", lambda *a, **k: None)
     monkeypatch.setattr(harbor_reset, "_erase_kept", lambda *a, **k: None)
-    harbor_reset.erase_home(home, tmp_path)
-    assert calls == [(home, C.ALL_SOURCES)]
-    assert not archive.exists()
+    out = harbor_reset.erase_home(home, tmp_path)
+    assert calls == [(home, {})]                  # the default: wipe every store
+    assert not archive.exists() and "archive_not_overwritten" not in out
 
 
-def test_gmail_account_erase_also_erases_the_archive():
-    import inspect
+def test_a_reset_reports_an_archive_it_could_not_overwrite(tmp_path, monkeypatch):
+    from service import harbor_reset
+
+    home = tmp_path / "home"
+    home.mkdir()
+    paths.private_mkdirs(home / paths.MIGRATED_LEGACY_DIR_NAME / "x")
+    monkeypatch.setattr(C, "erase_archives",
+                        lambda *a, **k: C.EraseResult(ok=False, reason="storage move in progress"))
+    monkeypatch.setattr(harbor_reset, "checked_home", lambda h, u: Path(h))
+    monkeypatch.setattr(harbor_reset, "_erase_engine", lambda *a, **k: None)
+    monkeypatch.setattr(harbor_reset, "_erase_kept", lambda *a, **k: None)
+    out = harbor_reset.erase_home(home, tmp_path)
+    assert out["archive_not_overwritten"] == "storage move in progress"
+    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()     # still deleted
+
+
+def test_the_mail_erase_and_gmail_erase_report_a_failed_archive_erase(monkeypatch):
     from service import gmail_source
+    from service.providers.mail import memory as mail_memory
 
-    body = inspect.getsource(gmail_source.erase_account_data)
-    assert "erase_archives(scope=MAIL_SCOPE).summary()" in body and '"archived_copies"' in body
+    failed = C.EraseResult(ok=False, reason="storage move in progress")
+    seen = []
+    monkeypatch.setattr(C, "erase_archives", lambda *a, **k: seen.append(k) or failed)
+    monkeypatch.setattr(C, "locate", lambda *a, **k: Path("/nonexistent/absent.db"))
+    assert mail_memory.erase("a@example.invalid") == (
+        "erased 0; archived copies failed: storage move in progress; retried at next start")
+    assert gmail_source._erase_archived_copies("a@example.invalid") == (
+        "failed: storage move in progress; retried at next start")
+    # Both erase one account's rows only: nothing is wiped whole.
+    assert all(k["wipe"] == frozenset() and set(k["clean"]) >= {"mail_memory", "facts"} for k in seen)
+    assert mail_memory.erase("a@example.invalid", archives=False) == "erased 0"
+    assert len(seen) == 2
 
 
 def test_changed_copies_are_erased_after_thirty_days(tmp_path, monkeypatch):
@@ -707,13 +738,13 @@ def _lose_the_facts_record(home: Path) -> None:
     conn.close()
 
 
-def test_an_erase_removes_an_unrecorded_copy_in_its_scope_so_nothing_comes_back(tmp_path, monkeypatch):
+def test_a_full_erase_removes_an_unrecorded_copy_so_nothing_comes_back(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     _populate_legacy(home)
     C.migrate(home)
     _lose_the_facts_record(home)                 # the only copy of facts.db is the archive's
-    result = C.erase_archives(home, scope=C.FACTS_SCOPE)
+    result = C.erase_archives(home, wipe={"facts"})
     assert result.ok and result.removed == ["facts.db"] and result.restored == []
     assert not (home / "facts.db").exists()
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
@@ -722,7 +753,106 @@ def test_an_erase_removes_an_unrecorded_copy_in_its_scope_so_nothing_comes_back(
     report = C.migrate(home)                       # a later start has nothing to bring back
     assert "facts" not in report.copied and not (home / "facts.db").exists()
     assert _dump(home / paths.MEMORY_DB_NAME) == after_erase
-    assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
+
+
+def test_forgetting_one_fact_keeps_every_other_fact_in_an_unrecorded_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_facts_record(home)
+    archived = next((home / paths.MIGRATED_LEGACY_DIR_NAME).iterdir()) / "facts.db"
+    conn = sqlite3.connect(archived)
+    target = conn.execute("SELECT id FROM facts WHERE text LIKE ?", (f"%{MARK}%",)).fetchone()[0]
+    others = {r[0] for r in conn.execute("SELECT text FROM facts WHERE status='active' AND id<>?",
+                                         (target,))}
+    conn.close()
+    assert others
+    result = C.erase_archives(home, wipe=frozenset(), clean=C.forget_facts_cleaners([target]))
+    assert result.ok and result.cleaned == ["facts.db"] and result.removed == []
+    conn = sqlite3.connect(home / "facts.db")         # put back in use, with only that one gone
+    kept = {r[0] for r in conn.execute("SELECT text FROM facts WHERE status='active'")}
+    conn.close()
+    assert kept == others
+    assert MARK.encode() not in (home / "facts.db").read_bytes()   # secure-delete, not hidden
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    C.migrate(home)                                # the next move carries the forget along
+    assert MARK.encode() not in (home / "facts.db").read_bytes() if (home / "facts.db").exists() else True
+
+
+def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path):
+    from service.mail_memory.store import Store as MailStore
+    from service.memory.facts import FactStore
+    from service.mail_memory import profile_facts
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    a, b = "alice@example.invalid", "bob@example.invalid"
+    mail = MailStore(home / "mail_memory" / "mail_memory.db")
+    mail.upsert_index([{"rowid": i, "account": acct, "box": "INBOX", "ts": 1.0e9 + i,
+                        "subject": f"invented {acct}", "sender": "x@example.invalid",
+                        "sender_name": "X", "bulk": False, "category": -1, "conversation_id": 0,
+                        "sent_ts": 0, "rfc_message_id": f"<{i}@example.invalid>"}
+                       for i, acct in enumerate((a, b))], lambda _row: 1)
+    _close(mail)
+    facts = FactStore(home / "facts.db")
+    for acct, word in ((a, "Zorbapple"), (b, "Quillmint")):
+        facts.add(f"Works at {word}", "fact", origin="mail", evidence=[{
+            "source_type": profile_facts.SOURCE_TYPE, "source_id": profile_facts.source_id(acct, "m1"),
+            "quote": f"I work at {word}", "observed_at": 1.0}])
+    _close(facts)
+    cache = sqlite3.connect(home / "cache" / "attachment_text.db")
+    for n, acct in enumerate((a, b)):
+        digest = f"{n + 1:064x}"
+        cache.execute("INSERT INTO texts(digest,version,kind,text,cut,note,how,bytes,created,last_used) "
+                      "VALUES (?,1,'pdf',?,0,'','x',9,1,1)", (digest, f"attachment of {acct}"))
+        cache.execute("INSERT INTO owners(digest, account) VALUES (?,?)", (digest, acct))
+    cache.commit()
+    cache.close()
+    C.migrate(home)
+    for name, source in ((paths.MEMORY_DB_NAME, "facts"), (paths.MEMORY_DB_NAME, "mail_memory"),
+                         (paths.CACHE_DB_NAME, "attachment_text")):
+        conn = sqlite3.connect(home / name)      # every copy of these three lost
+        conn.execute(f"DELETE FROM {C.RECORD_TABLE} WHERE source=?", (source,))
+        conn.commit()
+        conn.close()
+    result = C.erase_archives(home, wipe=frozenset(), clean=C.account_cleaners(a))
+    assert result.ok, result.reason
+    assert sorted(result.cleaned) == ["cache/attachment_text.db", "facts.db", "mail_memory/mail_memory.db"]
+
+    def rows(path, sql):
+        conn = sqlite3.connect(path)
+        try:
+            return [r[0] for r in conn.execute(sql)]
+        finally:
+            conn.close()
+
+    assert rows(home / "mail_memory" / "mail_memory.db", "SELECT account FROM messages") == [b]
+    active = rows(home / "facts.db", "SELECT text FROM facts WHERE status='active'")
+    assert "Works at Quillmint" in active and "Works at Zorbapple" not in active
+    assert rows(home / "cache" / "attachment_text.db", "SELECT account FROM owners") == [b]
+    for item in ("mail_memory/mail_memory.db", "cache/attachment_text.db"):
+        assert a.encode() not in (home / item).read_bytes(), item
+    # facts.db keeps, as the live store does, only the suppression of A's source ids (so that
+    # mail is never learned again), never the fact's words.
+    assert b"Zorbapple" not in (home / "facts.db").read_bytes()
+    assert rows(home / "facts.db", "SELECT kind || ':' || value FROM memory_suppression "
+                                   "WHERE value LIKE '%alice%'") == [f"source:mail:{a}|m1"]
+
+
+def test_an_unreadable_pending_marker_erases_only_the_recorded_copies(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_facts_record(home)
+    (home / C.ERASE_PENDING_NAME).write_text("{not json")
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    with caplog.at_level("ERROR"):
+        C.migrate(home)
+    assert "could not be read" in caplog.text
+    assert (home / "facts.db").is_file()              # never wiped on a guess: put back
 
 
 def test_an_erase_that_cannot_finish_says_so_and_finishes_at_the_next_start(tmp_path, monkeypatch):
@@ -736,14 +866,14 @@ def test_an_erase_that_cannot_finish_says_so_and_finishes_at_the_next_start(tmp_
     holder = os.open(home / C.LOCK_NAME, os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)           # a storage move holds the folder
     try:
-        result = C.erase_archives(home, scope=C.FACTS_SCOPE)
+        result = C.erase_archives(home, wipe={"facts"})
     finally:
         fcntl.flock(holder, fcntl.LOCK_UN)
         os.close(holder)
     assert not result.ok and "in progress" in result.reason
     assert result.summary() == "failed: storage move in progress; retried at next start"
     assert (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()
-    assert C._pending_scope(home) == C.FACTS_SCOPE
+    assert C._pending_wipe(home) == frozenset({"facts"})
     monkeypatch.setattr(C, "_run_id", "a-later-start")
     C.migrate(home)                                # the next start finishes it first
     assert not (home / paths.MIGRATED_LEGACY_DIR_NAME).exists()

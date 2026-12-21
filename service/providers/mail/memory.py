@@ -170,13 +170,16 @@ def forget(address: str) -> None:
         _known.pop(rowid, None)
 
 
-def erase(address: str) -> str:
-    """Delete what mail memory kept and learned from one disconnected account. Blocks."""
+def erase(address: str, *, archives: bool = True) -> str:
+    """Delete what mail memory kept and learned from one disconnected account. Blocks.
+
+    With `archives`, the same erase reaches the older copies the storage move archived
+    (gmail_source.erase_account_data passes False: it erases them itself, for every store
+    an account's rows can be in)."""
     from service.mail_memory import profile_facts
     from service.mail_memory.store import store
-    from service.storage.consolidate import locate
+    from service.storage.consolidate import account_cleaners, erase_archives, locate
     from service.memory.facts import store as facts
-    from service.storage.consolidate import MAIL_SCOPE, erase_archives
     forget(address)
     _erased.add(address)
     if locate("mail_memory").exists():
@@ -185,8 +188,9 @@ def erase(address: str) -> str:
         done = f"erased {memory.erase_account(address)}"
     else:
         done = "erased 0"
-    # Old copies the storage move archived may still hold this account's rows.
-    archived = erase_archives(scope=MAIL_SCOPE)
+    if not archives:
+        return done
+    archived = erase_archives(wipe=frozenset(), clean=account_cleaners(address))
     return done if archived.ok else f"{done}; archived copies {archived.summary()}"
 
 

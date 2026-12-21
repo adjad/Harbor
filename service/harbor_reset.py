@@ -593,12 +593,17 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     device = root.lstat().st_dev
     out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": [], "emptied": [],
                                  "unreachable": []}
+    # Overwrite the storage move's archived SQLite copies before they are unlinked below.
+    # A failure is reported; the plain delete below still removes the files.
+    archive_erase = ""
     try:
-        # Overwrite the storage move's archived SQLite copies before they are unlinked below.
         from service.storage.consolidate import erase_archives
-        erase_archives(root)
-    except Exception:  # noqa: BLE001 — the plain delete below still removes them
-        pass
+        erased = erase_archives(root)
+        archive_erase = "" if erased.ok else erased.reason or "failed"
+    except Exception as exc:  # noqa: BLE001
+        archive_erase = type(exc).__name__
+    if archive_erase:
+        _log(f"archived SQLite copies not overwritten ({archive_erase}); deleted only")
     names = [entry.name for entry in os.scandir(root) if entry.name not in _keep()]
     _erase_names(root, names, device, trash_id, "", out)
     _empty_housekeeping(root, device, out)
@@ -617,7 +622,8 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     kept = sorted(name for name in os.listdir(root) if name in _keep())
     return {"removed": sorted(set(out["removed"])), "failed": sorted(set(out["failed"])), "kept": kept,
             "trashed": sorted(out["trashed"]), "stuck": sorted(set(out["stuck"])),
-            "emptied": sorted(out["emptied"]), "unreachable": sorted(out["unreachable"])}
+            "emptied": sorted(out["emptied"]), "unreachable": sorted(out["unreachable"]),
+            **({"archive_not_overwritten": archive_erase} if archive_erase else {})}
 
 
 CONFIG_NOT_TRIMMED = "Couldn't trim config.yaml."

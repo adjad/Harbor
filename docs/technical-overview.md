@@ -303,8 +303,10 @@ replaces and deletes its files as whole files.
 copied in one transaction, its row counts are checked, the copy is synced to disk, and only then
 is the old file moved to `~/.moe/.migrated-legacy/`. The next launch erases that folder once the
 new files check out. A forget, a mail-memory erase, an account disconnect or a reset erases it at
-once, overwriting the files first. An old file whose copy was lost is erased too when it belongs
-to what is being erased, so erased rows never come back. An erase that cannot finish (a move in
+once, overwriting the files first. An old file whose copy was lost is the only copy of its
+store: it is put back in use with the same erase applied to it (only the forgotten memory or the
+disconnected account's rows go), and only a reset wipes such a file whole, so erased rows never
+come back and nothing else is lost. An erase that cannot finish (a move in
 progress, a damaged new file) is reported as failed and finished at the next launch. If the copy is interrupted, nothing is lost: the old file
 stays in use until its copy is recorded, and the next launch finishes the move. About 1.2 GB of
 data moves in about 5.6 seconds on an M-series Mac (measured by the opt-in test
