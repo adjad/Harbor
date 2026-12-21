@@ -3328,13 +3328,13 @@ def _asked_on_this_mac(body: dict[str, Any], request: Request | None) -> bool:
     return app_key_problem("/agent", request.headers) is None
 
 
-def _no_browser_for_phone(body: dict[str, Any]) -> None:
-    """A turn marked as asked on the iPhone (`"origin": "phone"`) never counts as asked in
-    Harbor's own window, so it cannot use the paired browser. The Mac app's iCloud phone
-    relay forwards a phone's request with this launch's app key, so AppKeyGuard may have
-    opened a browser turn for it (service/local_http.py _from_the_app); close that turn
-    here, once the body says where the request came from."""
-    if body.get("origin") != "phone":
+def _browser_only_when_asked_here(on_this_mac: bool) -> None:
+    """The paired browser goes by the same per-turn signal as app control: only a turn
+    asked on this Mac (_asked_on_this_mac) may use it. AppKeyGuard opens a browser turn
+    from the headers alone (service/local_http.py _from_the_app), and the Mac app's
+    iCloud phone relay forwards a phone's /agent request with this launch's app key, marked
+    `"origin": "phone"` in the body; such a turn is closed here, before anything runs."""
+    if on_this_mac:
         return
     from service.browser.link import turn as browser_turn
     opened_turn = browser_turn._turn.get()
@@ -3369,7 +3369,8 @@ async def agent(body: dict[str, Any], request: Request = None):
     the cost (measured up to ~1.6MB of events for one real session) is only
     paid when the user actually wants an export.
     """
-    _no_browser_for_phone(body)
+    on_this_mac = _asked_on_this_mac(body, request)
+    _browser_only_when_asked_here(on_this_mac)
     prompt = body.get("prompt")
     if not isinstance(prompt, str):
         # A missing or non-text prompt used to crash redact_credentials with a 500.
@@ -3414,7 +3415,6 @@ async def agent(body: dict[str, Any], request: Request = None):
                   else "[screen capture attached]" if body.get("image_source") == "screen"
                   else "[image attached]")
         stored_prompt = f"{prompt}\n{marker}" if prompt.strip() else marker
-    on_this_mac = _asked_on_this_mac(body, request)
     test_mode = bool(body.get("test_mode"))
     force_cloud = bool(body.get("force_cloud"))
     cloud_consent_confirmed = bool(body.get("cloud_consent_confirmed"))
