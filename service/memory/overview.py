@@ -112,12 +112,12 @@ def group_of(row: dict, mail_only: bool) -> str:
 
 
 def _mail_only(row: dict) -> bool:
-    # facts.mail_only's rule on the already-read row: origin 'mail' always; a
-    # 'historical' row unless something other than mail supports it.
+    # Exactly facts.mail_only, on the row overview_rows already read: origin 'mail'
+    # always; a 'historical' row unless something other than mail supports it (one
+    # whose evidence is all gone, after its account left, stays mail-only).
     if row.get('origin') == 'mail':
         return True
-    return row.get('origin') == 'historical' and bool(row.get('source_types')) and \
-        not (set(row['source_types']) - {'mail', 'email'})
+    return row.get('origin') == 'historical' and not (set(row.get('source_types') or ()) - {'mail'})
 
 
 def _matches(query: str, text: str) -> bool:
@@ -171,7 +171,7 @@ def storage() -> dict:
         host = ''
     line = LOCAL_LINE if not host else (
         f'Stored locally on your Mac · Sent with your questions to {host} while Cloud “Everything” is on. '
-        'Facts learned from mail never leave this Mac')
+        'Facts learned from mail never go to a cloud model')
     return {'local': True, 'cloud': bool(host), 'sent_to': host, 'vault': vault_on(), 'line': line}
 
 

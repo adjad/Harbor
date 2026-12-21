@@ -464,8 +464,12 @@ class FactStore:
         """The user's own rewrite of an active memory, in place: the id stays, so the
         Memory window and the Markdown mirror keep pointing at it. The fact becomes
         the user's (pinned, reviewed), so no background extractor replaces it; its
-        origin stays, so a fact learned from mail stays local. The old wording is
-        blocked for extractors, and the search index forgets it (secure-delete)."""
+        origin stays, so a fact learned from mail stays local. The old wording, and the
+        quotes it was learned from, are blocked for extractors (whole-sentence keys, not
+        fragments: the new wording may contain the old), and the search index forgets
+        it (secure-delete). The evidence rows stay, as the record of where it came from:
+        Forget is what removes them. A rewording that no longer names a slot ("Employer:
+        X" for "I work at X") keeps the slot it had."""
         text = _clean(text or '')
         if not text or len(text) > 1000:
             raise ValueError('A memory needs 1-1000 characters')
@@ -484,13 +488,18 @@ class FactStore:
                 if other:
                     raise ValueError('That memory is already saved')
                 self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('fact', row['fact_key']))
+                for quote in [row['text'], *(e['quote'] for e in row['evidence'])]:
+                    if _norm(quote) and _key(quote) != key:
+                        self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('quote', _key(quote)))
                 # Typing the old words again later is the user's own save, as with add().
                 self._db.execute("DELETE FROM memory_suppression WHERE kind='fact' AND value=?", (key,))
             if self._fts:
                 secure_delete_fts(self._db, 'memory_fact_fts')
             subject, predicate = claim_slot(text)
+            if not subject:
+                subject, predicate = row['subject'], row['predicate']
             self._db.execute('''UPDATE facts SET text=?,category=?,fact_key=?,subject=?,predicate=?,
-                object='',pinned=1,reviewed=1,updated_at=? WHERE id=?''',
+                pinned=1,reviewed=1,updated_at=? WHERE id=?''',
                 (text, category, key, subject, predicate, time.time(), fid))
             return self.get(fid)
 

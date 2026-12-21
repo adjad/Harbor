@@ -100,6 +100,18 @@ def test_learned_from_mail_follows_mail_facts_allowed(world):
     assert by_group(O.overview(facts, mail_facts=False))['mail'] == []
 
 
+def test_a_historical_mail_fact_with_no_evidence_left_stays_hidden(world):
+    facts, _, _ = world
+    fid = facts.add('I work at Fabrikam.', origin='historical', evidence=mail_evidence(1))['id']
+    facts.review(fid, 'confirm')
+    # Its mail account leaves: the confirmed row stays, its evidence goes.
+    facts.forget_source('mail', prefix='acct-test:')
+    row = facts.get(fid)
+    assert row['status'] == 'active' and row['evidence'] == [] and facts.mail_only(fid)
+    assert all(f['id'] != fid for g in O.overview(facts, mail_facts=False)['groups'] for f in g['facts'])
+    assert by_group(O.overview(facts, mail_facts=True))['mail'] == [fid]
+
+
 def test_overview_pages_within_a_group(world):
     facts, client, _ = world
     made = [facts.add(f'I prefer tea number {i}.', 'preference')['id'] for i in range(7)]
@@ -151,6 +163,21 @@ def test_edit_keeps_the_id_pins_it_and_blocks_the_old_wording(world):
     assert client.patch(f'/memory/facts/{fid}', json={'text': ''}).status_code == 422
     other = facts.add('I prefer oolong.', 'preference')['id']
     assert client.patch(f'/memory/facts/{other}', json={'text': 'My locker code word is plumtree.'}).status_code == 409
+
+
+def test_edit_blocks_the_sentence_it_was_learned_from_and_keeps_its_slot(world):
+    facts, client, _ = world
+    quote = 'I work at Fabrikam, it is a short walk.'
+    fid = facts.add('I work at Fabrikam.', origin='automatic', evidence=chat_evidence(quote))['id']
+    assert facts.get(fid)['predicate'] == 'employment'
+    client.patch(f'/memory/facts/{fid}', json={'text': 'Employer: Fabrikam Labs.'})
+    row = facts.get(fid)
+    assert (row['subject'], row['predicate']) == ('user', 'employment')
+    # Captured again from the same chat turn, in any wording: not learned a second time.
+    again = facts.add(quote, origin='automatic', evidence=chat_evidence(quote, 's-test', 0))
+    assert again['suppressed']
+    # The user's own save of the old words is still allowed.
+    assert facts.add('I work at Fabrikam.')['id']
 
 
 def test_background_extractors_never_overwrite_a_pinned_fact(world):
