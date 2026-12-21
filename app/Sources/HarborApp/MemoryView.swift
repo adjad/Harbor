@@ -413,6 +413,9 @@ struct MemoryOverviewFact: Decodable, Identifiable, Equatable {
     let created_at: Double
     let confidence: Double
     let pinned: Bool
+    var updated_at: Double?
+    /// Learned only from mail: never sent to a cloud model.
+    var local_only: Bool?
 }
 
 struct MemoryOverviewGroup: Decodable, Identifiable, Equatable {
@@ -437,17 +440,27 @@ struct MemoryOverviewResponse: Decodable {
     let storage: MemoryStorage
 }
 
+extension Notification.Name {
+    /// A forget reached the service (or was refused because the memory changed).
+    static let harborMemoryForgetSettled = Notification.Name("harborMemoryForgetSettled")
+}
+
 /// Forget with a 5-second undo. The card goes at once; the DELETE (which secure-deletes the
 /// words and records the suppression) is sent only when the 5 seconds pass, so Undo needs no
 /// server call. Kept for the app's lifetime: switching tabs or closing the window doesn't
-/// cancel or hurry a forget. While one waits, quitting waits for it (PendingConfigWrites,
-/// bounded); one still waiting when Harbor ends is saved and sent at the next launch.
+/// cancel or hurry a forget.
+///
+/// Each forget carries the version of the memory the user saw (`updated_at`): the service
+/// keeps a memory that was edited or saved again since (409), so a late retry can never
+/// forget newer words. A send that fails stays hidden and is retried, with backoff, for as
+/// long as Harbor runs; waiting and failed forgets are saved (ids, versions and times only,
+/// never text) and sent at the next launch. Quitting during the 5 seconds leaves the words
+/// on disk until then, unless the app calls `sendAllNow()` as it quits.
 @MainActor
 final class MemoryForgetQueue: ObservableObject {
     static let shared = MemoryForgetQueue()
     static let undoSeconds = 5
-    /// Waiting forgets, id -> deadline: only ids and times, never a memory's text.
-    static let savedKey = "memoryPendingForgets"
+    static let savedKey = "memoryPendingForgets"   // [id: ["due": time, "version": updated_at]]
 
     struct Pending: Identifiable, Equatable {
         let id: Int
@@ -455,16 +468,13 @@ final class MemoryForgetQueue: ObservableObject {
         let deadline: Date
     }
 
+    private struct Job { var due: Double; var version: Double?; var attempts = 0 }
+
     @Published private(set) var pending: [Pending] = []
     @Published var error = ""
-    /// Called after each forget reaches the service, so a list can read itself again.
-    var onCommitted: (() -> Void)?
+    private var jobs: [Int: Job] = [:]
     private var timers: [Int: Task<Void, Never>] = [:]
-    private var deadlines: [Int: Double] = [:]
     private var sending = Set<Int>()
-    private var failed = Set<Int>()
-    private var held = false
-    private var holdChain: Task<Void, Never>?
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -472,87 +482,116 @@ final class MemoryForgetQueue: ObservableObject {
         resumeSaved()
     }
 
-    /// Hidden from the lists: waiting for its undo window, or on its way to the service.
-    func isPending(_ id: Int) -> Bool { timers[id] != nil || sending.contains(id) }
+    /// Hidden from the lists: waiting for its undo window, on its way, or being retried.
+    func isPending(_ id: Int) -> Bool { jobs[id] != nil }
 
-    func forget(id: Int, text: String) {
-        guard !isPending(id) else { return }
+    func forget(id: Int, text: String, version: Double?) {
+        guard jobs[id] == nil else { return }
         let deadline = Date().addingTimeInterval(TimeInterval(Self.undoSeconds))
         pending.append(Pending(id: id, text: text, deadline: deadline))
-        schedule(id, deadline: deadline)
+        jobs[id] = Job(due: deadline.timeIntervalSince1970, version: version)
+        schedule(id)
     }
 
     /// Undo works only while the 5 seconds run; once the DELETE is on its way it's gone.
     @discardableResult
     func undo(_ id: Int) -> Bool {
-        guard let timer = timers.removeValue(forKey: id) else { return false }
+        guard pending.contains(where: { $0.id == id }), !sending.contains(id),
+              let timer = timers.removeValue(forKey: id) else { return false }
         timer.cancel()
-        deadlines.removeValue(forKey: id)
+        jobs.removeValue(forKey: id)
         pending.removeAll { $0.id == id }
         save()
-        updateHold()
         return true
     }
 
-    private func schedule(_ id: Int, deadline: Date) {
-        let wait = max(0, deadline.timeIntervalSinceNow)
-        deadlines[id] = deadline.timeIntervalSince1970
+    /// Sends every waiting forget at once (Harbor is quitting): past Undo, but the words
+    /// leave the disk now instead of at the next launch.
+    func sendAllNow() async {
+        let ids = Array(jobs.keys).filter { !sending.contains($0) }
+        for id in ids { timers.removeValue(forKey: id)?.cancel() }
+        await withTaskGroup(of: Void.self) { group in
+            for id in ids { group.addTask { await self.commit(id) } }
+        }
+    }
+
+    private func schedule(_ id: Int) {
+        guard let job = jobs[id] else { return }
+        timers[id]?.cancel()
+        let wait = max(0, job.due - Date().timeIntervalSince1970)
         timers[id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(wait)) } catch { return }
             await self?.commit(id)
         }
         save()
-        updateHold()
     }
 
     private func commit(_ id: Int) async {
-        guard timers.removeValue(forKey: id) != nil else { return }   // undone meanwhile
-        deadlines.removeValue(forKey: id)
+        guard var job = jobs[id], !sending.contains(id) else { return }
+        timers.removeValue(forKey: id)
         sending.insert(id)
         pending.removeAll { $0.id == id }                              // no Undo from here on
-        await PendingConfigWrites.shared.begin()
-        var sent = false
-        do {
-            _ = try await MemoryModel().request("/memory/facts/\(id)", method: "DELETE")
-            sent = true
-            // The chats it came from may still be held for the debug log: drop them all.
-            NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil)
-        } catch { self.error = error.localizedDescription }
-        await PendingConfigWrites.shared.end()
+        let outcome = await send(id, version: job.version)
         sending.remove(id)
-        if sent { failed.remove(id) } else { failed.insert(id) }   // a failed send is tried again at the next launch
-        save()
-        updateHold()
-        onCommitted?()
-    }
-
-    /// Hold PendingConfigWrites while anything waits, so quitting gives it time to land.
-    /// One chain keeps begin and end in order.
-    private func updateHold() {
-        let want = !timers.isEmpty
-        guard want != held else { return }
-        held = want
-        let previous = holdChain
-        holdChain = Task {
-            await previous?.value
-            if want { await PendingConfigWrites.shared.begin() } else { await PendingConfigWrites.shared.end() }
+        switch outcome {
+        case .done, .kept:
+            jobs.removeValue(forKey: id)
+            if outcome == .kept { error = "That memory changed since you chose Forget, so it was kept." }
+            else { NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil) }
+            save()
+            NotificationCenter.default.post(name: .harborMemoryForgetSettled, object: nil)
+        case .failed(let why):
+            // Still hidden, and retried: 10 s, 30 s, 1 min, then every 5 min.
+            error = why
+            job.attempts += 1
+            job.due = Date().timeIntervalSince1970 + [10, 30, 60, 300][min(job.attempts - 1, 3)]
+            jobs[id] = job
+            schedule(id)
         }
     }
 
-    /// What must survive a quit: every forget still waiting, on its way, or that failed.
+    private enum Outcome: Equatable { case done, kept, failed(String) }
+
+    private func send(_ id: Int, version: Double?) async -> Outcome {
+        var components = URLComponents()
+        components.path = "/memory/facts/\(id)"
+        if let version { components.queryItems = [URLQueryItem(name: "expect_updated_at", value: String(version))] }
+        guard let url = URL(string: components.string ?? "", relativeTo: HarborClient.baseURL) else { return .failed("Memory request failed.") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 15
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(code) { return .done }
+            if code == 409 { return .kept }
+            return .failed("Harbor couldn't forget that memory yet; it will try again.")
+        } catch {
+            return .failed("Harbor couldn't forget that memory yet; it will try again.")
+        }
+    }
+
+    /// What must survive a quit: every forget not yet settled.
     private func save() {
-        var saved: [String: Double] = [:]
-        for (id, deadline) in deadlines { saved[String(id)] = deadline }
-        for id in sending.union(failed) { saved[String(id)] = 0 }
+        var saved: [String: [String: Double]] = [:]
+        for (id, job) in jobs {
+            var entry = ["due": job.due]
+            if let version = job.version { entry["version"] = version }
+            saved[String(id)] = entry
+        }
         if saved.isEmpty { defaults.removeObject(forKey: Self.savedKey) } else { defaults.set(saved, forKey: Self.savedKey) }
     }
 
-    /// Forgets saved by a Harbor that ended before sending them: sent when their time is up.
+    /// Forgets saved by a Harbor that ended before they settled: sent when their time is up.
     private func resumeSaved() {
-        let saved = (defaults.dictionary(forKey: Self.savedKey) as? [String: Double]) ?? [:]
-        for (key, deadline) in saved {
-            guard let id = Int(key), id > 0, timers[id] == nil else { continue }
-            schedule(id, deadline: Date(timeIntervalSince1970: deadline))
+        guard let saved = defaults.dictionary(forKey: Self.savedKey) as? [String: [String: Double]] else {
+            defaults.removeObject(forKey: Self.savedKey)
+            return
+        }
+        for (key, entry) in saved {
+            guard let id = Int(key), id > 0, jobs[id] == nil else { continue }
+            jobs[id] = Job(due: entry["due"] ?? 0, version: entry["version"])
+            schedule(id)
         }
     }
 }
@@ -607,10 +646,13 @@ final class MemoryOverviewModel: ObservableObject {
 
     func more(_ group: MemoryOverviewGroup) async {
         guard let offset = group.next_offset else { return }
+        let requested = revision
+        let wantedQuery = query
         do {
             let page = try JSONDecoder().decode(MemoryOverviewResponse.self, from: await client.request(
                 Self.path([("query", query), ("group", group.key), ("offset", String(offset)), ("limit", String(Self.pageSize))])))
-            guard let next = page.groups.first, let index = overview?.groups.firstIndex(where: { $0.key == group.key }) else { return }
+            guard requested == revision, wantedQuery == query, wantedQuery == shownQuery,
+                  let next = page.groups.first, let index = overview?.groups.firstIndex(where: { $0.key == group.key }) else { return }
             let have = Set(overview!.groups[index].facts.map(\.id))
             overview!.groups[index].facts += next.facts.filter { !have.contains($0.id) }
             overview!.groups[index].next_offset = next.next_offset
@@ -661,9 +703,9 @@ struct MemoryStorageBanner: View {
         .accessibilityElement(children: .combine)
         .task {
             while !Task.isCancelled {
-                if let data = try? await MemoryModel().request("/memory/overview?limit=1"),
-                   let response = try? JSONDecoder().decode(MemoryOverviewResponse.self, from: data) {
-                    storage = response.storage
+                if let data = try? await MemoryModel().request("/memory/storage"),
+                   let response = try? JSONDecoder().decode(MemoryStorage.self, from: data) {
+                    storage = response
                 }
                 if case .active = HarborVault.status(.standard) { vaultOn = true } else { vaultOn = storage?.vault ?? false }
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
@@ -706,8 +748,6 @@ struct MemoryOverviewView: View {
         }
         .font(.harbor(.body, on: .window))
         .task {
-            weak let overview = model
-            forgets.onCommitted = { Task { await overview?.refresh() } }
             while !Task.isCancelled {
                 if editing == nil { await model.refresh() }
                 do { try await Task.sleep(for: .seconds(10)) } catch { break }
@@ -717,6 +757,9 @@ struct MemoryOverviewView: View {
             model.query = query
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             await model.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborMemoryForgetSettled)) { _ in
+            Task { await model.refresh() }
         }
     }
 
@@ -765,11 +808,11 @@ struct MemoryOverviewView: View {
                 Text(fact.text).textSelection(.enabled)
                     .onTapGesture(count: 2) { beginEdit(fact) }
                 Spacer(minLength: 8)
-                ChatPill(text: fact.source_label, tinted: fact.source_type == "mail")
-                    .help(fact.source_type == "mail" ? "Learned from your mail; stays on this Mac." : "Where Harbor learned this.")
+                ChatPill(text: fact.source_label, tinted: fact.local_only == true)
+                    .help(fact.local_only == true ? "Learned from your mail; never sent to a cloud model." : "Where Harbor learned this.")
                 Button { beginEdit(fact) } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Edit").accessibilityLabel("Edit memory")
-                Button(role: .destructive) { forgets.forget(id: fact.id, text: fact.text) } label: { Text("Forget") }
+                Button(role: .destructive) { forgets.forget(id: fact.id, text: fact.text, version: fact.updated_at) } label: { Text("Forget") }
                     .buttonStyle(.borderless).accessibilityLabel("Forget memory")
             }
         }

@@ -86,6 +86,12 @@ def overview(query: str = '', group: str | None = None, offset: int = 0, limit: 
         raise HTTPException(422, str(exc)) from exc
 
 
+@router.get('/storage')
+def storage():
+    """The Memory window's banner: where memories are kept and where they go. Cheap."""
+    return memory_overview.storage()
+
+
 @router.get('/facts/{fid}')
 def get_fact(fid: int):
     row = facts.get(fid)
@@ -119,13 +125,17 @@ def edit_fact(fid: int, body: EditInput):
 
 
 @router.delete('/facts/{fid}')
-def delete_fact(fid: int):
+def delete_fact(fid: int, expect_updated_at: float | None = None):
+    # The app's Forget sends the version it showed: a memory edited or saved again since
+    # (a Forget that failed and is retried later) is kept, not forgotten.
     # Forget: the words leave the search index (secure-delete) and the file, and the
     # fact, its sources and quotes are suppressed so no later sync learns it again.
-    ok = facts.delete(fid)
-    if ok:
+    result = facts.delete_unchanged(fid, expect_updated_at)
+    if result == 'changed':
+        raise HTTPException(409, 'That memory changed since you chose Forget, so it was kept')
+    if result:
         markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
-    return {'ok': ok}
+    return {'ok': result}
 
 
 @router.post('/facts/{fid}/pin')
@@ -233,3 +243,9 @@ def cancel_investigation(jid: int):
         raise HTTPException(409, 'Investigation is not pending')
     worker.connections.set_status(jid, 'cancelled')
     return {'ok': True}
+
+
+# "Mirror memory to Markdown folder": the service imports this router once at start; the
+# loop runs only if the user turned the mirror on. (Scripts that import the fact store
+# don't import this module, so they never start a second loop.)
+markdown_mirror.autostart(facts)
