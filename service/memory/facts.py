@@ -708,6 +708,15 @@ class FactStore:
 store = FactStore()
 
 
+def _start_markdown_mirror():
+    # "Mirror memory to Markdown folder" runs only when the user turned it on.
+    from service.memory import markdown_mirror
+    markdown_mirror.autostart(store)
+
+
+_start_markdown_mirror()
+
+
 def memory_context_block(max_chars=_CONTEXT_CHARS, query='', *, mail_facts=False):
     if not query.strip():
         return ''

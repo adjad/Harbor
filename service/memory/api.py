@@ -9,6 +9,7 @@ from service.memory.store import store as sessions
 from service.memory.capture import MemoryWorker
 from service.memory.retrieval import retrieve, render_context
 from service.memory import overview as memory_overview
+from service.memory import markdown_mirror
 
 router = APIRouter(prefix='/memory', tags=['memory'])
 worker = MemoryWorker(sessions, facts)
@@ -33,6 +34,13 @@ class CaptureInput(BaseModel):
 class EditInput(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     category: Literal['fact', 'preference', 'person', 'project', 'routine'] | None = None
+
+
+class MirrorInput(BaseModel):
+    enabled: bool | None = None
+    folder: str | None = Field(default=None, max_length=1024)
+    two_way: bool | None = None
+    acknowledge_plaintext: bool = False
 
 
 class PinInput(BaseModel):
@@ -89,9 +97,11 @@ def get_fact(fid: int):
 @router.post('/facts')
 def add_fact(body: FactInput):
     try:
-        return {'ok': True, **facts.add(body.text, body.category, pinned=body.pinned)}
+        result = {'ok': True, **facts.add(body.text, body.category, pinned=body.pinned)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    markdown_mirror.after_change(facts)
+    return result
 
 
 @router.patch('/facts/{fid}')
@@ -104,6 +114,7 @@ def edit_fact(fid: int, body: EditInput):
         raise HTTPException(409 if 'already saved' in str(exc) else 422, str(exc)) from exc
     if row is None:
         raise HTTPException(404, 'Memory is unavailable')
+    markdown_mirror.after_change(facts)
     return {'ok': True, 'fact': row}
 
 
@@ -111,20 +122,55 @@ def edit_fact(fid: int, body: EditInput):
 def delete_fact(fid: int):
     # Forget: the words leave the search index (secure-delete) and the file, and the
     # fact, its sources and quotes are suppressed so no later sync learns it again.
-    return {'ok': facts.delete(fid)}
+    ok = facts.delete(fid)
+    if ok:
+        markdown_mirror.after_change(facts)   # the words leave the Markdown folder too
+    return {'ok': ok}
 
 
 @router.post('/facts/{fid}/pin')
 def pin_fact(fid: int, body: PinInput):
-    return {'ok': facts.set_pinned(fid, body.pinned)}
+    ok = facts.set_pinned(fid, body.pinned)
+    markdown_mirror.after_change(facts)
+    return {'ok': ok}
 
 
 @router.post('/facts/{fid}/review')
 def review_fact(fid: int, body: ReviewInput):
     try:
-        return {'ok': True, 'fact': facts.review(fid, body.decision, text=body.text, supersedes_id=body.supersedes_id)}
+        result = {'ok': True, 'fact': facts.review(fid, body.decision, text=body.text, supersedes_id=body.supersedes_id)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    markdown_mirror.after_change(facts)
+    return result
+
+
+@router.get('/mirror')
+def mirror_status():
+    """Mirror memory to Markdown folder: the setting, the vault warning, the last sync."""
+    return markdown_mirror.status(facts)
+
+
+@router.put('/mirror')
+def mirror_configure(body: MirrorInput):
+    try:
+        state = markdown_mirror.configure(facts, enabled=body.enabled, folder=body.folder,
+                                          two_way=body.two_way, acknowledge_plaintext=body.acknowledge_plaintext)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if state['enabled']:
+        markdown_mirror.sync(facts)
+    return markdown_mirror.status(facts)
+
+
+@router.post('/mirror/sync')
+def mirror_sync():
+    result = markdown_mirror.sync(facts)
+    if not result['ok'] and result['error'] == 'The Markdown mirror is off':
+        raise HTTPException(409, result['error'])
+    return {**result, 'status': markdown_mirror.status(facts)}
 
 
 @router.get('/sources/{sid}/{idx}')
