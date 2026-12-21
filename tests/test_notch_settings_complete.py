@@ -45,7 +45,7 @@ def _cases() -> list[str]:
 
 def test_every_section_is_built_and_has_its_own_file():
     cases = _cases()
-    assert cases == ["general", "brief", "models", "phone", "apps", "privacy", "advanced"]
+    assert cases == ["general", "schedule", "models", "accounts", "privacy"]
     switch = _body(_read("QuickSettingsView.swift"), "@ViewBuilder private var sectionBody: some View")
     handled = re.findall(r"case \.(\w+):\s*\n\s*(NotchSettings\w+)\(", switch)
     assert [case for case, _ in handled] == cases, handled
@@ -73,9 +73,10 @@ ROW_TITLES = [
     "Save power", "Save memory", "Auto-unload idle models", "Model memory",
     "Disconnect & erase…",
     "Full access", "Browser history", "Contacts", "Read new attachments in the background",
-    "Learn my routines", "Learn from my use", "Mac permissions",
+    "Learn my routines", "Local request log (90 days)", "Mac permissions",
     "Reply details", "Human-sounding replies", "Mark mail drafted by Harbor", "Chat debug log",
-    # Models › Advanced, from the window's Settings › Models › Advanced.
+    "Reset settings to defaults",
+    # Models › Engine & tuning (formerly Models › Advanced).
     "Model folders", "Add a folder", "Use the usual folders", "Show in Finder", "Remove",
     "Sampling", "Temperature", "Top-p", "Top-k", "Save sampling", "Use model defaults",
     "GPU power limits", "On battery", "Background", "Save limits",
@@ -104,14 +105,14 @@ def test_every_setting_the_window_had_is_in_a_notch_section():
 
 
 def test_models_advanced_is_a_page_of_the_models_section():
-    """The window's Settings › Models › Advanced lives on as a Models page, reached from
-    the Connections card, with the window view and its folder picker gone."""
+    """The window's Settings › Models › Advanced lives on as Models › Engine & tuning,
+    combining model folders, GPU power limits, sampling, idle unloading, and Model memory."""
     models = _section_sources()["NotchSettingsModels.swift"]
     switch = _body(models, "switch shown")
     assert re.search(r"case \.advanced:\s*\n\s*NotchSettingsChrome\.backButton\(\"Models\"\) \{ page = \.overview \}"
                      r"\s*\n\s*NotchSettingsModelsAdvanced\(settings: settings, refreshes: refreshes,", switch)
-    connections = models[models.index('NotchSettingsChrome.groupTitle("Connections")'):]
-    assert re.search(r'connectionRow\("Advanced",[^{]*\{ page = \.advanced \}', connections)
+    connections = models[models.index('NotchSettingsChrome.groupTitle("Connections & tuning")'):]
+    assert re.search(r'connectionRow\("Engine & tuning",[^{]*\{ page = \.advanced \}', connections)
     # The Open pill says which page it opens.
     assert '.accessibilityLabel("Open \\(title)")' in models
     page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
@@ -140,29 +141,22 @@ def test_models_advanced_is_a_page_of_the_models_section():
         assert "NSOpenPanel" not in text, name
     assert "NSOpenPanel" not in model
     # The Models section says what it holds.
-    assert "the model for each kind of work, Save power, Save memory" in _read("QuickSettingsText.swift")
-    assert "model folders and GPU power limits" in _read("QuickSettingsText.swift")
+    assert "GPU power limits" in _read("QuickSettingsText.swift")
 
 
-def test_sampling_sits_under_advanced_and_power_on_the_models_page():
-    """Sampling waits under Advanced › Models and memory; the Models page leads with the
-    model for each kind of work, then Save power and Save memory. Sampling still reads
-    and saves through the same model and rules."""
+def test_sampling_sits_in_engine_and_tuning_and_power_on_the_models_page():
+    """Engine & tuning unifies Sampling, idle unloading, Model memory, folders, and GPU limits."""
     models = _section_sources()["NotchSettingsModels.swift"]
     overview = models[models.index("@ViewBuilder private var overview: some View"):]
     assert "NotchSettingsSampling(" not in overview
     assert overview.index('groupTitle("A model for each kind of work")') \
         < overview.index("NotchSettingsPower(model: model, settings: settings, refreshes: refreshes,") \
-        < overview.index('groupTitle("Connections")')
-    advanced_section = _section_sources()["NotchSettingsAdvanced.swift"]
-    group = _body(advanced_section, "@ViewBuilder private func groupBody(")
-    models_group = group[group.index("case .models:"):group.index("case .privacy:")]
-    assert "NotchSettingsChrome.card { NotchSettingsSampling(refreshes: refreshes) }" in models_group
-    assert "part: .more" in models_group
+        < overview.index('groupTitle("Connections & tuning")')
     page = _section_sources()["NotchSettingsModelsAdvanced.swift"]
     advanced = _body(page, "struct NotchSettingsModelsAdvanced: View")
     sampling = _body(page, "struct NotchSettingsSampling: View")
-    assert "saveSampling" not in advanced and 'groupTitle("Sampling")' not in advanced
+    assert "NotchSettingsSampling(refreshes: refreshes)" in advanced
+    assert "part: .more" in advanced
     for call in ("advanced.saveSampling()", "advanced.resetSampling()", "AdvancedSettingsRules.temperature("):
         assert call in sampling, call
     task = sampling[sampling.index(".task {"):]
@@ -170,31 +164,29 @@ def test_sampling_sits_under_advanced_and_power_on_the_models_page():
     assert '"Checking…" : "Not confirmed"' in sampling
 
 
-def test_five_sections_lead_with_the_everyday_settings_and_the_rest_waits_under_advanced():
-    """General carries Voice; Privacy carries Google accounts and leads with what Harbor may
-    do; Advanced is a list of groups that start closed and holds everything else."""
+def test_five_sections_lead_with_the_everyday_settings_and_group_connections_and_privacy():
+    """General carries Voice & Replies sub-page; Accounts unifies Google, Apps, Delegate & Phone;
+    Privacy holds autonomy, sources, memory/security, Vault, and System & troubleshooting."""
     general = _section_sources()["NotchSettingsGeneral.swift"]
     body = _body(general, "var body: some View")
     assert body.index("launchAtLoginRow") < body.index("textSizeRow") < body.index("NotchSettingsVoice(") \
-        < body.index('groupTitle("Tabs")')
-    assert "setupRow" not in body and "memoryRow" not in body
+        < body.index('groupTitle("Tabs & replies")')
+    assert "repliesLinkRow" in body
+    accounts = _section_sources()["NotchSettingsAccounts.swift"]
+    for needle in ("NotchSettingsGoogle(", "NotchSettingsApps(", "NotchAppsDelegateSlot(", "NotchSettingsPhone("):
+        assert needle in accounts, needle
     privacy = _section_sources()["NotchSettingsPrivacy.swift"]
-    main = privacy[privacy.index("case .main:"):privacy.index("case .more:")]
-    assert main.index("fullAccessRow") < main.index("actForMeRow") < main.index("NotchSettingsGoogle(") \
-        < main.index("macPermissionsRows")
-    for hidden in ("standingRulesRows", "NotchSettingsPrivacySources(", "learningRows", "useLogRows", "NotchSettingsVault("):
-        assert hidden not in main, hidden
-    advanced = _section_sources()["NotchSettingsAdvanced.swift"]
-    assert "_open = State(initialValue: preset.advancedOpen)" in advanced
-    assert "var advancedOpen: Set<NotchAdvancedGroup> = []" in _read("QuickSettingsView.swift")
-    group = _body(advanced, "@ViewBuilder private func groupBody(")
-    for needle in ("NotchSettingsPrivacy(model: model, settings: settings, refreshes: refreshes, preset: preset, part: .more)",
-                   "NotchSettingsSetupLinks()", "replyDetailsRow", "humanizerRow", "mailHistoryRow",
-                   "debugLogRow", "reportProblemRow", "resetRow"):
-        assert needle in group, needle
-    # A section saved or linked before the merge lands where its settings went.
+    assert "fullAccessRow" in privacy and "actForMeRow" in privacy
+    assert "standingRulesLinkRow" in privacy and "NotchSettingsPrivacySources(" in privacy
+    assert "learningRows" in privacy and "useLogRows" in privacy and "NotchSettingsVault(" in privacy
+    for needle in ("mailHistoryRow", "debugLogRow", "reportLastReplyRow", "resetDefaultsRow", "resetHarborRow"):
+        assert needle in privacy, needle
+    # Legacy section names redirect cleanly.
     text = _read("QuickSettingsText.swift")
-    assert '["voice": .general, "power": .models, "google": .privacy]' in text
+    for entry in ('"voice": .general', '"brief": .schedule', '"power": .models',
+                  '"apps": .accounts', '"phone": .accounts', '"google": .accounts',
+                  '"advanced": .privacy'):
+        assert entry in text, entry
 
 
 def test_a_change_that_needs_a_restart_offers_one_in_place():

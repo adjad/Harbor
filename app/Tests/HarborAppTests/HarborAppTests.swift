@@ -326,4 +326,61 @@ final class HarborAppTests: XCTestCase {
         let idleDevice = PairedPhoneDevice.parse(["id": "dev-3", "name": "Work iPhone"])
         XCTAssertEqual(idleDevice?.statusLine, "Paired · Not connected yet")
     }
+
+    func testStreamlinedSettingsSearchRedirectsAndResetLocalDefaults() {
+        // Five single-row tabs with backward-compatible legacy redirects.
+        XCTAssertEqual(QuickSettingsSection.allCases.map(\.title),
+                       ["General", "Schedule", "Models", "Accounts", "Privacy"])
+
+        let suiteName = "com.harbor.tests.settings-reset-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        for (legacy, expected): (String, QuickSettingsSection) in [
+            ("voice", .general), ("brief", .schedule), ("power", .models),
+            ("apps", .accounts), ("phone", .accounts), ("google", .accounts),
+            ("advanced", .privacy),
+        ] {
+            defaults.set(legacy, forKey: QuickSettingsSection.defaultsKey)
+            XCTAssertEqual(QuickSettingsSection.saved(in: defaults), expected, "legacy \(legacy)")
+        }
+
+        // Instant search routes collapsed items straight to their sub-page/disclosure.
+        XCTAssertTrue(QuickSettingsSearchIndex.search("gpu").contains {
+            $0.id == "engine-tuning" && $0.route.modelsPage == .advanced
+        })
+        XCTAssertTrue(QuickSettingsSearchIndex.search("reset defaults").contains {
+            $0.id == "reset-defaults" && $0.route.openTroubleshooting
+        })
+        XCTAssertTrue(QuickSettingsSearchIndex.search("slack").contains { $0.route.section == .accounts })
+        XCTAssertTrue(QuickSettingsSearchIndex.search("   ").isEmpty)
+
+        // Seed non-default toggleable preferences plus account/calendar IDs that MUST survive.
+        defaults.set(1.25, forKey: Theme.textSizeKey)
+        defaults.set(VoiceReplyMode.always.rawValue, forKey: VoiceReplyMode.defaultsKey)
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: ReadAloudVoice.defaultsKey)
+        defaults.set(1.3, forKey: ReadAloudVoice.rateKey)
+        defaults.set(["ideate"], forKey: SettingsDefaultsResetter.wildcardTabsKey)
+        defaults.set("sketch", forKey: SettingsDefaultsResetter.ideateKindKey)
+        defaults.set(true, forKey: BrowserHistoryReader.enabledKey)
+        defaults.set(false, forKey: ContactsReader.enabledKey)
+        defaults.set(true, forKey: DayCalendarSyncSettings.enabledKey)
+        defaults.set("cal-keep-me", forKey: "dayCalendarSync.calendarID")
+        defaults.set("keep-consent", forKey: "HarborCloudConsents")
+
+        let count = SettingsDefaultsResetter.resetLocalDefaults(in: defaults, postNotifications: false)
+        XCTAssertEqual(count, 9)
+        XCTAssertEqual(defaults.double(forKey: Theme.textSizeKey), 1.0)
+        XCTAssertEqual(defaults.string(forKey: VoiceReplyMode.defaultsKey), VoiceReplyMode.afterVoice.rawValue)
+        XCTAssertEqual(defaults.string(forKey: ReadAloudVoice.defaultsKey), "")
+        XCTAssertEqual(defaults.double(forKey: ReadAloudVoice.rateKey), 1.0)
+        XCTAssertNil(defaults.object(forKey: SettingsDefaultsResetter.wildcardTabsKey))
+        XCTAssertNil(defaults.object(forKey: SettingsDefaultsResetter.ideateKindKey))
+        XCTAssertFalse(defaults.bool(forKey: BrowserHistoryReader.enabledKey))
+        XCTAssertTrue(defaults.bool(forKey: ContactsReader.enabledKey))
+        XCTAssertFalse(defaults.bool(forKey: DayCalendarSyncSettings.enabledKey))
+        // Non-toggle account/data keys must stay untouched.
+        XCTAssertEqual(defaults.string(forKey: "dayCalendarSync.calendarID"), "cal-keep-me")
+        XCTAssertEqual(defaults.string(forKey: "HarborCloudConsents"), "keep-consent")
+    }
 }

@@ -32,10 +32,12 @@ struct NotchSettingsVoice: View {
         VStack(alignment: .leading, spacing: 12) {
             NotchSettingsChrome.card {
                 voiceRepliesRow
-                NotchSettingsChrome.hairline
-                voiceChoiceRow
-                NotchSettingsChrome.hairline
-                speakingRateRow
+                if voiceReplies != .off {
+                    NotchSettingsChrome.hairline
+                    voiceChoiceRow
+                    NotchSettingsChrome.hairline
+                    speakingRateRow
+                }
             }
         }
         // Kept from the last read when there is one (installedForOpening), so

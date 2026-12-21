@@ -16,6 +16,10 @@ struct NotchSettingsApps: View {
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    /// When set, shows only this platform (used by Accounts sub-pages).
+    let onlyPlatformID: String?
+    /// Whether to include the inline "People can ask Harbor" card.
+    let showDelegate: Bool
     @StateObject private var apps: PlatformsModel
     /// The platform whose Disconnect & erase is being asked about, in its card.
     @State private var erasing: String?
@@ -55,15 +59,19 @@ struct NotchSettingsApps: View {
     }
 
     @MainActor
-    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
+    init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
+         onlyPlatformID: String? = nil, showDelegate: Bool = true) {
         self.model = model
         self.settings = settings
         self.refreshes = refreshes
+        self.onlyPlatformID = onlyPlatformID
+        self.showDelegate = showDelegate
         _apps = StateObject(wrappedValue: preset.apps ?? PlatformsModel.shared)
         _picking = State(initialValue: preset.appsPicking)
     }
 
     var body: some View {
+        let visiblePlatforms = onlyPlatformID.map { id in apps.platforms.filter { $0.id == id } } ?? apps.platforms
         VStack(alignment: .leading, spacing: 12) {
             if !apps.loaded {
                 NotchSettingsChrome.card {
@@ -82,14 +90,16 @@ struct NotchSettingsApps: View {
                     }
                 }
             }
-            ForEach(apps.platforms) { platform in
-                NotchSettingsChrome.groupTitle(platform.label)
+            ForEach(visiblePlatforms) { platform in
+                if onlyPlatformID == nil {
+                    NotchSettingsChrome.groupTitle(platform.label)
+                }
                 NotchSettingsChrome.card { platformBlock(platform) }
             }
-            // MARK: Slot — "People can ask Harbor"
-            // The delegate builder's card lives in its own file
-            // (NotchSettings/NotchAppsDelegateSlot.swift) and is shown here, under the apps.
-            NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
+            if showDelegate {
+                // MARK: Slot — "People can ask Harbor"
+                NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)
+            }
         }
         .onAppear { apps.setVisible(true) }
         .onDisappear { apps.setVisible(false) }

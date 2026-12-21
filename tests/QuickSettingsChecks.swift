@@ -132,18 +132,16 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsText.dailySummaryHelp.contains("doesn't change when the Brief updates"),
           "the summary's times don't claim to set the Brief")
 
-    // One section at a time; a Text size change rebuilds the panel and must keep it.
-    // Every setting is in the notch: seven sections, in two balanced rows where one line
-    // won't fit, the rest under Advanced in groups that start closed.
+    // Five single-row sections (falling back to 3 + 2 on narrow panels).
     check(QuickSettingsSection.allCases.map(\.title)
-          == ["General", "Brief", "Models", "Phone", "Apps", "Privacy", "Advanced"], "the seven sections")
+          == ["General", "Schedule", "Models", "Accounts", "Privacy"], "the five sections")
     check(NotchAdvancedGroup.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty },
           "every Advanced group has a name and says what it holds")
     check(QuickSettingsSection.firstRow + QuickSettingsSection.secondRow == QuickSettingsSection.allCases,
           "the switcher's two rows hold every section once, in order")
-    check(QuickSettingsSection.firstRow.count == 4 && QuickSettingsSection.secondRow.count == 3,
-          "two balanced rows")
-    check(QuickSettingsSection.apps.contents.contains("WhatsApp"), "the Apps section says it holds WhatsApp")
+    check(QuickSettingsSection.firstRow.count == 3 && QuickSettingsSection.secondRow.count == 2,
+          "two balanced fallback rows")
+    check(QuickSettingsSection.accounts.contents.contains("WhatsApp"), "the Accounts section says it holds WhatsApp")
     // A build without WhatsApp (BuildFeatures.whatsApp, from Info.plist) never names it.
     check(BuildFeatures.decideWhatsApp(info: [:]), "a run without the pipeline's Info.plist keeps WhatsApp")
     check(!BuildFeatures.decideWhatsApp(info: ["HarborSourceCommit": "0000000"]),
@@ -155,13 +153,14 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(!BuildFeatures.decideWhatsApp(info: ["HarborWhatsAppEnabled": "yes"]), "only a real true turns WhatsApp on")
     let builtWithWhatsApp = BuildFeatures.whatsApp
     BuildFeatures.whatsApp = false
-    check(!QuickSettingsSection.apps.contents.contains("WhatsApp")
-          && QuickSettingsSection.apps.contents.hasPrefix("Slack and Discord: connect"),
-          "without WhatsApp the Apps section names only Slack and Discord")
+    check(!QuickSettingsSection.accounts.contents.contains("WhatsApp")
+          && QuickSettingsSection.accounts.contents.contains("Slack and Discord"),
+          "without WhatsApp the Accounts section names only Slack and Discord")
     BuildFeatures.whatsApp = builtWithWhatsApp
     check(QuickSettingsSection.general.contents.contains("Text size"), "the General section says it holds Text size")
     check(QuickSettingsSection.general.contents.contains("Speaking rate"), "the General section says it holds Voice")
-    check(QuickSettingsSection.privacy.contents.contains("Google accounts"), "the Privacy section says it holds Google")
+    check(QuickSettingsSection.accounts.contents.contains("Google accounts"), "the Accounts section says it holds Google")
+    check(QuickSettingsSection.privacy.contents.contains("Reset settings to defaults"), "the Privacy section says it holds Reset settings to defaults")
     check(QuickSettingsSection.allCases.allSatisfy { !$0.contents.isEmpty }, "every section says what it holds")
     let pageSuite = "harbor.notch-models-page-check"
     let pageDefaults = EphemeralDefaults()
@@ -183,13 +182,31 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "General until one is chosen")
     QuickSettingsSection.privacy.save(in: sectionDefaults)
     check(QuickSettingsSection.saved(in: sectionDefaults) == .privacy, "the last section comes back")
-    for (old, now) in [("voice", QuickSettingsSection.general), ("power", .models), ("google", .privacy)] {
+    for (old, now) in [
+        ("voice", QuickSettingsSection.general),
+        ("brief", .schedule),
+        ("power", .models),
+        ("apps", .accounts),
+        ("phone", .accounts),
+        ("google", .accounts),
+        ("advanced", .privacy),
+    ] {
         sectionDefaults.set(old, forKey: QuickSettingsSection.defaultsKey)
         check(QuickSettingsSection.saved(in: sectionDefaults) == now, "a saved \(old) section opens where it went")
     }
     sectionDefaults.set("gone", forKey: QuickSettingsSection.defaultsKey)
     check(QuickSettingsSection.saved(in: sectionDefaults) == .general, "an unknown section reads as General")
     sectionDefaults.removePersistentDomain(forName: sectionSuite)
+    // Instant search finds collapsed settings and routes them to the right sub-page.
+    check(QuickSettingsSearchIndex.search("gpu").contains { $0.id == "engine-tuning" && $0.route.modelsPage == .advanced },
+          "search finds GPU limits inside Models › Engine & tuning")
+    check(QuickSettingsSearchIndex.search("vault").contains { $0.id == "vault" && $0.route.section == .privacy },
+          "search finds Encrypted vault in Privacy")
+    check(QuickSettingsSearchIndex.search("reset defaults").contains { $0.id == "reset-defaults" && $0.route.openTroubleshooting },
+          "search finds Reset settings to defaults")
+    check(QuickSettingsSearchIndex.search("slack").contains { $0.route.section == .accounts },
+          "search finds Slack in Accounts")
+    check(QuickSettingsSearchIndex.search("   ").isEmpty, "blank search returns no results")
     check(QuickSettingsText.brief(pending: false, confirmed: false).contains("not confirmed"), "unconfirmed brief times")
     check(QuickSettingsText.brief(pending: true, confirmed: true).hasPrefix("Saving"), "brief times saving")
 

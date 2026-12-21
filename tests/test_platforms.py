@@ -795,7 +795,10 @@ def test_a_saved_token_can_be_connected_again_from_settings():
 
 def test_apps_section_is_in_the_switcher_with_a_slot_for_the_delegate_card():
     text = _swift("QuickSettingsText.swift")
-    assert "case .apps: return \"Apps\"" in text
+    assert 'case .accounts: return "Accounts"' in text
+    assert '"apps": .accounts' in text
+    accounts = _swift("NotchSettings/NotchSettingsAccounts.swift")
+    assert "NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)" in accounts
     view = _swift("NotchSettings/NotchSettingsApps.swift")
     assert "NotchAppsDelegateSlot(apps: apps, refreshes: refreshes)" in view
     assert "struct NotchAppsDelegateSlot: View" in _swift("NotchSettings/NotchAppsDelegateSlot.swift")

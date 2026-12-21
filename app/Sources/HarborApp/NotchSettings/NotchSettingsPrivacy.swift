@@ -1,29 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// Privacy and access. The Privacy section leads with what Harbor may do on its
-/// own, your Google accounts and what this Mac lets it reach; standing rules,
-/// what it reads, what it learns and the vault wait under Advanced (`part`). Every switch here widens or narrows
-/// that, so an unconfirmed state is never shown as off and Turn off stays in reach.
+/// What the chat debug log warns about, wherever it is offered or saved.
+enum DebugLogCopy {
+    static let privacyLine = "It includes your chats and what Harbor read for them, like mail and messages. "
+        + "Check it before sharing."
+}
+
+/// Privacy, security, data sources, and troubleshooting in one coherent tab:
+/// permissions & autonomy at the top, what Harbor reads, memory & Vault, and a
+/// single collapsed System & troubleshooting drawer (including "Reset settings
+/// to defaults", which preserves accounts, keys, Vault, and memories).
 struct NotchSettingsPrivacy: View {
-    /// Held, not observed: nothing here reads the notch model's changing state, so a
-    /// streamed token or a sync tick no longer redraws this section.
     let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
-    /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
     @ObservedObject private var acting = ActForMeModel.shared
-    /// The person flipped "Let Harbor act for me" on and has not confirmed yet.
+    @ObservedObject private var sync = SyncProgress.shared
     @State private var confirmingAct = false
-    /// The person flipped Full access on and has not confirmed yet.
     @State private var confirmingFullAccess = false
-    /// "Forget what Harbor learned…" was pressed and waits for its answer.
     @State private var confirmingForgetLearned = false
-    /// "Delete recorded history…" was pressed and waits for its answer.
     @State private var confirmingDeleteUseLog = false
+    @State private var confirmingResetDefaults = false
+    @State private var resettingDefaults = false
+    @State private var resetDefaultsNote: String?
+    @State private var page: NotchPrivacyPage
+    @State private var troubleshootingOpen: Bool
 
     let part: NotchSettingsPart
-    /// Passed on to the Google card.
     private let preset: NotchSettingsPreset
 
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset,
@@ -33,6 +37,8 @@ struct NotchSettingsPrivacy: View {
         self.refreshes = refreshes
         self.preset = preset
         self.part = part
+        _page = State(initialValue: preset.privacyPage)
+        _troubleshootingOpen = State(initialValue: preset.troubleshootingOpen || preset.advancedOpen.contains(.troubleshooting))
     }
 
     /// Said before Forget, word for word what the Settings window asked.
@@ -52,42 +58,195 @@ struct NotchSettingsPrivacy: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            switch part {
-            case .main:
-                NotchSettingsChrome.groupTitle("What Harbor may do")
-                NotchSettingsChrome.card {
-                    fullAccessRow
-                    NotchSettingsChrome.hairline
-                    actForMeRow
+            if part == .more {
+                moreContent
+            } else {
+                switch page {
+                case .overview:
+                    NotchSettingsChrome.groupTitle("Permissions & autonomy")
+                    NotchSettingsChrome.card {
+                        fullAccessRow
+                        NotchSettingsChrome.hairline
+                        actForMeRow
+                        NotchSettingsChrome.hairline
+                        standingRulesLinkRow
+                        NotchSettingsChrome.hairline
+                        macPermissionsRows
+                    }
+                    NotchSettingsChrome.groupTitle("What Harbor reads")
+                    NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
+                    NotchSettingsChrome.groupTitle("Memory & security")
+                    NotchSettingsChrome.card {
+                        learningRows
+                        NotchSettingsChrome.hairline
+                        useLogRows
+                    }
+                    NotchSettingsChrome.card { NotchSettingsVault() }
+                    NotchSettingsChrome.card { troubleshootingSection }
+                    NotchSettingsChrome.card { privacyPolicyRow }
+                case .standingRules:
+                    NotchSettingsChrome.backButton("Privacy") { page = .overview }
+                    NotchSettingsChrome.card { standingRulesRows }
                 }
-                // Titled "Google accounts" by the card itself once one is connected.
-                NotchSettingsGoogle(model: model, settings: settings, refreshes: refreshes, preset: preset)
-                NotchSettingsChrome.groupTitle("This Mac")
-                NotchSettingsChrome.card { macPermissionsRows }
-                NotchSettingsChrome.card { privacyPolicyRow }
-            case .more:
-                NotchSettingsChrome.card { standingRulesRows }
-                NotchSettingsChrome.groupTitle("What Harbor reads")
-                NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
-                NotchSettingsChrome.groupTitle("What Harbor learns")
-                NotchSettingsChrome.card {
-                    learningRows
-                    NotchSettingsChrome.hairline
-                    useLogRows
-                }
-                NotchSettingsChrome.card { NotchSettingsVault() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsNavigate)) { note in
+            guard let route = note.object as? QuickSettingsRoute, route.section == .privacy else { return }
+            page = route.privacyPage
+            if route.openTroubleshooting { troubleshootingOpen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .harborSettingsSectionChanged)) { _ in
+            page = .overview
         }
         .task {
             guard refreshes else { return }
-            switch part {
-            case .main:
-                // Acting for you is read by the host as settings open.
-                await acting.refresh()
-            case .more:
-                await settings.refreshStandingRules()
-                await settings.refreshUseLog()
+            await acting.refresh()
+            await settings.refreshStandingRules()
+            await settings.refreshUseLog()
+        }
+    }
+
+    @ViewBuilder private var moreContent: some View {
+        NotchSettingsChrome.card { standingRulesRows }
+        NotchSettingsChrome.groupTitle("What Harbor reads")
+        NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
+        NotchSettingsChrome.groupTitle("What Harbor learns")
+        NotchSettingsChrome.card {
+            learningRows
+            NotchSettingsChrome.hairline
+            useLogRows
+        }
+        NotchSettingsChrome.card { NotchSettingsVault() }
+    }
+
+    private var standingRulesLinkRow: some View {
+        let subtitle: String = {
+            if let rules = settings.standingRules {
+                return rules.isEmpty ? "No active rules" : "\(rules.count) active rule\(rules.count == 1 ? "" : "s")"
             }
+            return "Always allow or block rules"
+        }()
+        return NotchSettingsRow("Standing rules", help: StandingRule.caption) {
+            Text(subtitle)
+        } control: {
+            NotchSettingsChrome.pill("Manage") { page = .standingRules }
+                .accessibilityLabel("Manage standing rules")
+        }
+    }
+
+    @ViewBuilder private var troubleshootingSection: some View {
+        NotchSettingsRow("System & troubleshooting",
+                         help: "Mail history scan, chat debug log, report last reply, reset settings to defaults, and Reset Harbor.") {
+            Text("Mail scan, debug log, reset settings & Reset Harbor")
+        } control: {
+            NotchSettingsChrome.pill(troubleshootingOpen ? "Hide" : "Show") { troubleshootingOpen.toggle() }
+                .accessibilityLabel(troubleshootingOpen ? "Hide System & troubleshooting" : "Show System & troubleshooting")
+        }
+        if troubleshootingOpen {
+            NotchSettingsChrome.hairline
+            mailHistoryRow
+            NotchSettingsChrome.hairline
+            debugLogRow
+            NotchSettingsChrome.hairline
+            reportLastReplyRow
+            NotchSettingsChrome.hairline
+            resetDefaultsRow
+            NotchSettingsChrome.hairline
+            resetHarborRow
+        }
+    }
+
+    private var mailHistoryRow: some View {
+        NotchSettingsRow("Mail history (up to a year)",
+                         help: "Harbor reads past mail in the background so it can answer about older messages.") {
+            if sync.mailHistoryFraction != nil {
+                Text("Scanning…")
+            } else if let last = sync.mailHistoryLastSynced {
+                Text("Last synced \(last, style: .relative)")
+            } else {
+                Text("Not run yet this launch")
+            }
+        } control: {
+            if let fraction = sync.mailHistoryFraction {
+                HStack(spacing: 8) {
+                    NotchSettingsChrome.progress(fraction)
+                    Text("\(Int(fraction * 100))%").font(.harbor(.body)).monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Mail history scan, \(Int(fraction * 100)) percent")
+            }
+        }
+    }
+
+    private var debugLogRow: some View {
+        NotchSettingsRow("Chat debug log",
+                         help: "Saves a JSON log and a readable text copy to Downloads, then shows them in Finder.",
+                         detailLines: nil) {
+            Text("Saves every chat since Harbor opened to Downloads, with each turn's "
+                 + "model, route, timing, tool calls and errors. "
+                 + "Full model input and output needs Reply details on. "
+                 + DebugLogCopy.privacyLine)
+        } control: {
+            NotchSettingsChrome.pill("Export") {
+                NotificationCenter.default.post(name: .harborExportDebugLog, object: nil)
+            }
+            .accessibilityLabel("Export chat debug log")
+        }
+    }
+
+    private var reportLastReplyRow: some View {
+        NotchSettingsRow("Report last reply", help: "Opens a report about the last reply at the top of Ask.") {
+            Text(NotchCommand.report.summary)
+        } control: {
+            NotchSettingsChrome.pill("Report") { model.run(.report) }
+                .accessibilityLabel("Report last reply")
+        }
+    }
+
+    @ViewBuilder private var resetDefaultsRow: some View {
+        if confirmingResetDefaults {
+            NotchSettingsChrome.confirm(
+                SettingsDefaultsResetter.confirmTitle,
+                message: SettingsDefaultsResetter.confirmMessage,
+                confirmTitle: resettingDefaults ? "Resetting…" : "Reset to defaults",
+                destructive: false,
+                confirm: {
+                    guard !resettingDefaults else { return }
+                    resettingDefaults = true
+                    Task {
+                        let summary = await SettingsDefaultsResetter.resetAll(
+                            model: model, settings: settings, refreshes: refreshes)
+                        resettingDefaults = false
+                        confirmingResetDefaults = false
+                        resetDefaultsNote = summary.statusLine
+                    }
+                },
+                cancel: { confirmingResetDefaults = false })
+        } else {
+            NotchSettingsRow("Reset settings to defaults",
+                             help: "Puts toggleable preferences back to defaults without deleting accounts, keys, Vault, or memories.",
+                             detailLines: nil) {
+                Text("Resets toggles & preferences only. Keeps accounts, API keys, paired phones, Vault, and memories.")
+            } control: {
+                NotchSettingsChrome.pill("Reset defaults…") {
+                    resetDefaultsNote = nil
+                    confirmingResetDefaults = true
+                }
+                .accessibilityLabel("Reset settings to defaults")
+            }
+            if let note = resetDefaultsNote {
+                NotchSettingsChrome.note(note, tone: .good)
+            }
+        }
+    }
+
+    private var resetHarborRow: some View {
+        NotchSettingsRow("Reset Harbor", help: "Opens the Reset Harbor card in Ask, which asks before erasing anything.") {
+            Text(NotchCommand.resetharbor.summary)
+        } control: {
+            NotchSettingsChrome.dangerPill("Reset…") { model.run(.resetharbor) }
+                .accessibilityLabel("Reset Harbor")
         }
     }
 
@@ -164,13 +323,7 @@ struct NotchSettingsPrivacy: View {
                     Text("Harbor couldn't check this yet.")
                 }
             } control: {
-                if confirmingAct {
-                    HStack(spacing: 6) {
-                        NotchSettingsChrome.pill("Turn on", primary: true) { confirmingAct = false; acting.set(true) }
-                        NotchSettingsChrome.pill("Cancel") { confirmingAct = false }
-                    }
-                    .disabled(acting.pending)
-                } else if let state {
+                if let state {
                     Toggle(ActForMe.title, isOn: Binding(get: { state.enabled },
                                                         set: { on in if on { confirmingAct = true } else { acting.set(false) } }))
                         .toggleStyle(NotchSwitch())
@@ -357,7 +510,7 @@ struct NotchSettingsPrivacy: View {
         // Once a Google account has been linked the service keeps only a count (use_log.py),
         // so while paused the row says that and nothing about recording.
         let paused = settings.useLogEnabled && settings.useLogGooglePaused
-        NotchSettingsRow("Learn from my use",
+        NotchSettingsRow("Local request log (90 days)",
                          help: paused ? Self.useLogPausedExplanation : Self.useLogExplanation,
                          detailLines: nil) {
             VStack(alignment: .leading, spacing: 2) {
@@ -374,8 +527,8 @@ struct NotchSettingsPrivacy: View {
                 }
             }
         } control: {
-            Toggle("Learn from my use", isOn: Binding(get: { settings.useLogEnabled },
-                                                      set: { settings.setUseLogEnabled($0) }))
+            Toggle("Local request log (90 days)", isOn: Binding(get: { settings.useLogEnabled },
+                                                                 set: { settings.setUseLogEnabled($0) }))
                 .toggleStyle(NotchSwitch())
         }
         if confirmingDeleteUseLog {
@@ -439,7 +592,7 @@ enum UseLogCopy {
     static let keptDays = 90
 
     /// Where the switch is, for lines outside Settings that point at it.
-    static let place = "Settings \u{203A} Advanced \u{203A} Privacy and data"
+    static let place = "Settings \u{203A} Privacy"
 
     static let explanation = "Harbor keeps a private log of your requests and of what it looked up "
         + "to answer them, which can include other people's mail and messages. It stays on this Mac "

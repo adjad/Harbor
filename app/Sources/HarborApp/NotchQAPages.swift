@@ -174,32 +174,32 @@ enum NotchQAPages {
                     settings("settings-\(screen)-\(section.rawValue)", l, header: header, section: section)
                 }
                 settings("settings-\(screen)-general-new-user", l, header: header, section: .general, known: false)
-                settings("settings-\(screen)-brief-hours", l, header: header, section: .brief, picking: .morning)
-                settings("settings-\(screen)-brief-chosen", l, header: header, section: .brief, chosenTimes: [540, 780, 1020])
-                settings("settings-\(screen)-brief-chosen-hours", l, header: header, section: .brief, picking: .morning,
+                settings("settings-\(screen)-brief-hours", l, header: header, section: .schedule, picking: .morning)
+                settings("settings-\(screen)-brief-chosen", l, header: header, section: .schedule, chosenTimes: [540, 780, 1020])
+                settings("settings-\(screen)-brief-chosen-hours", l, header: header, section: .schedule, picking: .morning,
                          chosenTimes: [540, 780, 1020])
                 settings("settings-\(screen)-voice-list", l, header: header, section: .general, choosingVoice: true)
                 settings("settings-\(screen)-models-cloud", l, header: header, section: .models, modelsPage: .cloud)
                 settings("settings-\(screen)-models-local", l, header: header, section: .models, modelsPage: .local)
                 settings("settings-\(screen)-models-advanced", l, header: header, section: .models, modelsPage: .advanced)
                 modelsAdvancedConfirmed("settings-\(screen)-models-advanced-confirmed", l, header: header)
-                settings("settings-\(screen)-google-new-user", l, header: header, section: .privacy, known: false)
-                settings("settings-\(screen)-advanced-open", l, header: header, section: .advanced,
+                settings("settings-\(screen)-google-new-user", l, header: header, section: .accounts, known: false)
+                settings("settings-\(screen)-advanced-open", l, header: header, section: .privacy,
                          advancedOpen: Set(NotchAdvancedGroup.allCases))
-                settings("settings-\(screen)-apps-new-user", l, header: header, section: .apps, known: false)
-                settings("settings-\(screen)-apps-chats", l, header: header, section: .apps, appsPicking: "slack")
+                settings("settings-\(screen)-apps-new-user", l, header: header, section: .accounts, known: false)
+                settings("settings-\(screen)-apps-chats", l, header: header, section: .accounts, appsPicking: "slack")
                 settings("settings-\(screen)-privacy-unconfirmed", l, header: header, section: .privacy, known: false)
             }
             // The panel's 320 pt floor.
             let small = layout(1352, 878)
             permissions("permissions-320-shot", small, header: header, focus: nil, states: shot, width: 320)
             settings("settings-320-general", small, header: header, section: .general, width: 320)
-            settings("settings-320-brief-chosen", small, header: header, section: .brief, chosenTimes: [540, 780, 1020], width: 320)
+            settings("settings-320-brief-chosen", small, header: header, section: .schedule, chosenTimes: [540, 780, 1020], width: 320)
             settings("settings-320-voice-list", small, header: header, section: .general, choosingVoice: true, width: 320)
-            for section in [QuickSettingsSection.models, .apps, .privacy, .advanced] {
+            for section in [QuickSettingsSection.models, .accounts, .privacy] {
                 settings("settings-320-\(section.rawValue)", small, header: header, section: section, width: 320)
             }
-            settings("settings-320-apps-chats", small, header: header, section: .apps, appsPicking: "slack", width: 320)
+            settings("settings-320-apps-chats", small, header: header, section: .accounts, appsPicking: "slack", width: 320)
             settings("settings-320-models-cloud", small, header: header, section: .models, modelsPage: .cloud, width: 320)
             settings("settings-320-models-local", small, header: header, section: .models, modelsPage: .local, width: 320)
             settings("settings-320-models-advanced", small, header: header, section: .models, modelsPage: .advanced, width: 320)
