@@ -728,7 +728,7 @@ UNGATED_CHANGES = {
     # service/memory/api.py
     "POST /memory/backfill", "POST /memory/backfill/cancel", "POST /memory/capture",
     "POST /memory/facts", "DELETE /memory/facts/{fid}", "PATCH /memory/facts/{fid}",
-    "POST /memory/facts/{fid}/pin",
+    "POST /memory/facts/{fid}/pin", "PUT /memory/mirror", "POST /memory/mirror/sync",
     "POST /memory/facts/{fid}/review", "POST /memory/investigations",
     "POST /memory/investigations/{jid}/cancel", "POST /memory/retry",
     # service/memory/profile_api.py
