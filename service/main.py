@@ -3328,6 +3328,20 @@ def _asked_on_this_mac(body: dict[str, Any], request: Request | None) -> bool:
     return app_key_problem("/agent", request.headers) is None
 
 
+def _no_browser_for_phone(body: dict[str, Any]) -> None:
+    """A turn marked as asked on the iPhone (`"origin": "phone"`) never counts as asked in
+    Harbor's own window, so it cannot use the paired browser. The Mac app's iCloud phone
+    relay forwards a phone's request with this launch's app key, so AppKeyGuard may have
+    opened a browser turn for it (service/local_http.py _from_the_app); close that turn
+    here, once the body says where the request came from."""
+    if body.get("origin") != "phone":
+        return
+    from service.browser.link import turn as browser_turn
+    opened_turn = browser_turn._turn.get()
+    if opened_turn is not None:
+        opened_turn.open = False
+
+
 @app.post("/agent")
 async def agent(body: dict[str, Any], request: Request = None):
     """Route the request and run it, streaming events over SSE.
@@ -3355,6 +3369,7 @@ async def agent(body: dict[str, Any], request: Request = None):
     the cost (measured up to ~1.6MB of events for one real session) is only
     paid when the user actually wants an export.
     """
+    _no_browser_for_phone(body)
     prompt = body.get("prompt")
     if not isinstance(prompt, str):
         # A missing or non-text prompt used to crash redact_credentials with a 500.
