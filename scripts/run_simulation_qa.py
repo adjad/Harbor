@@ -625,6 +625,10 @@ ADDITIONAL_FULL_TESTS = {
     # is dropped; owed-reply questions read the mail when the day plan's waiting
     # list is incomplete: fake model client, synthetic tools; no model or network.
     "tests/test_ask_pending_work.py",
+    # 0.2.4 known-issue fixes: one-digit hour ISO datetimes, relative day/time
+    # alignment, unasked suggested-reply endings, reminder second-clause splitting,
+    # and missed Day block next-open-slot offers: pure unit tests, no model or network.
+    "tests/test_known_issues_024.py",
     # Ask claims with no tool call, a bare "yes" to a create offer, and the
     # stored reply of a draft turn: fake model clients, synthetic tools, the
     # synthetic /agent entrypoint over a scratch SessionStore; no model or network.

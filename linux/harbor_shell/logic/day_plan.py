@@ -348,6 +348,11 @@ class TodayBlock:
     # A time Harbor held for the person on its own ("Let Harbor act for me"): it stays on the Day plan
     # in Harbor and is never written to the calendar.
     harbor_hold: Optional[bool] = None
+    # A held flexible block whose time passed without starting, plus the next open slot today
+    # the planner suggests moving it to (optional; absent from older services).
+    missed: Optional[bool] = None
+    suggested_reschedule_start: Optional[float] = None
+    suggested_reschedule_end: Optional[float] = None
 
     @classmethod
     def from_value(cls, value: Any) -> TodayBlock:
@@ -365,7 +370,10 @@ class TodayBlock:
             calendar_writable=opt(o, "calendar_writable", _BOOL), cancel_blocked=opt(o, "cancel_blocked", _STR),
             move_blocked=opt(o, "move_blocked", _STR), slides=school_slides(o.get("slides")),
             covers_text=lenient(o, "covers_text", _STR), added=lenient(o, "added", _BOOL),
-            event_source_id=lenient(o, "event_source_id", _STR), harbor_hold=lenient(o, "harbor_hold", _BOOL))
+            event_source_id=lenient(o, "event_source_id", _STR), harbor_hold=lenient(o, "harbor_hold", _BOOL),
+            missed=lenient(o, "missed", _BOOL),
+            suggested_reschedule_start=lenient(o, "suggested_reschedule_start", _DOUBLE),
+            suggested_reschedule_end=lenient(o, "suggested_reschedule_end", _DOUBLE))
 
     @property
     def evidence_label(self) -> str:

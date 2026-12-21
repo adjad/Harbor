@@ -40,8 +40,8 @@ def _access_fixes(unavailable: list[dict]) -> str:
 
 def _calendar_local_start(when_iso: str) -> tuple[datetime, datetime]:
     """Validate a proposed local wall time against what EventKit will show."""
-    start = datetime.fromisoformat(when_iso)
-    from service.tasks.temporal import unambiguous_local_time
+    from service.tasks.temporal import normalize_iso_datetime, unambiguous_local_time
+    start = datetime.fromisoformat(normalize_iso_datetime(when_iso))
     if start.second or start.microsecond:
         raise ValueError("sub-minute Calendar start is not shown in approval")
     if not unambiguous_local_time(start):
@@ -798,8 +798,9 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
     reminder bridge receives its epoch, not Calendar-style local components.
     """
     from math import isfinite
-    from service.tasks.temporal import unambiguous_local_time
+    from service.tasks.temporal import normalize_iso_datetime, unambiguous_local_time
 
+    when_iso = normalize_iso_datetime(when_iso)
     # Preserve datetime.fromisoformat's clock formats (including a space
     # separator), while refusing every date-only form it accepts as midnight.
     try:
@@ -924,8 +925,9 @@ async def _add_google_task(title: str, when_iso: str, task_list: str, notes: str
                         question="What should the task say?")
     due_date = None
     if isinstance(when_iso, str) and when_iso.strip():
+        from service.tasks.temporal import normalize_iso_datetime
         try:
-            due = datetime.fromisoformat(when_iso.strip())
+            due = datetime.fromisoformat(normalize_iso_datetime(when_iso.strip()))
         except ValueError:
             return not_done(f"(bad when_iso {when_iso!r} — use a date such as 2026-07-13; nothing was added.)",
                             question="I couldn't read that date, so I didn't add the task. What date should I use?")
@@ -1053,6 +1055,8 @@ async def update_reminder(title: str = "", when_iso: str = "", day: str = "",
     date_only = bool(current.get('all_day')) and (not when_iso or valid_due_date(when_iso))
     old_when = float(current["when_ts"])
     if when_iso:
+        from service.tasks.temporal import normalize_iso_datetime
+        when_iso = normalize_iso_datetime(when_iso)
         if valid_due_date(when_iso) and not date_only:
             return not_done('(error: a timed update requires a clock; nothing was changed.)')
         try:
@@ -1174,8 +1178,9 @@ async def _update_google_task(title: str, when_iso: str, day: str, new_title: st
     row = hits[0]
     due = ...  # Ellipsis: keep the current date
     if when_iso:
+        from service.tasks.temporal import normalize_iso_datetime
         try:
-            target = datetime.fromisoformat(when_iso)
+            target = datetime.fromisoformat(normalize_iso_datetime(when_iso))
         except ValueError:
             return not_done(f"(error: bad when_iso {when_iso!r} — use e.g. 2026-08-27)")
         if target.tzinfo is not None:
@@ -1233,6 +1238,8 @@ async def _update_undated_reminder(row: dict, when_iso: str, day: str, new_title
         return not_done(f"(error: “{row['title']}” is a reminder with no due date, and Harbor can "
                         "only change it by giving it a due date or time; pass when_iso. Nothing "
                         "was changed.)")
+    from service.tasks.temporal import normalize_iso_datetime
+    when_iso = normalize_iso_datetime(when_iso)
     date_only = valid_due_date(when_iso)
     try:
         target = datetime.fromisoformat(when_iso)

@@ -1669,7 +1669,14 @@ struct NotchDayView: View {
             }
             switch item.style {
             case .suggested:
-                NotchChrome.small("Keep") { keep(item, laterBy: 0) }.disabled(today.busy)
+                if let newStart = missedOffer(for: item) {
+                    let label = NotchChrome.dayClock(newStart, zone: today.timezone, locale: today.clockLocale)
+                    NotchChrome.small("Move to \(label)") { keep(item, at: newStart) }.disabled(today.busy)
+                        .help("Move this missed block to the next open slot at \(label)")
+                        .accessibilityLabel("Move \(item.label) to \(label)")
+                } else {
+                    NotchChrome.small("Keep") { keep(item, laterBy: 0) }.disabled(today.busy)
+                }
             case .usual:
                 NotchChrome.small("Not today") { notToday(item) }.disabled(today.busy || item.patternID == nil)
                     .help(item.kind == "behavior_away" ? "Ignore this possible time away for today"
@@ -1714,7 +1721,16 @@ struct NotchDayView: View {
                           ?? "Delete this reminder from \(DayReminderCancel.store(reason: reminder.reason, backend: reminder.backend))")
                     .accessibilityLabel("Cancel \(reminder.title)")
                 }
-            case .calendar, .task:
+            case .task:
+                if let newStart = missedOffer(for: item), let task = task(for: item) {
+                    let label = NotchChrome.dayClock(newStart, zone: today.timezone, locale: today.clockLocale)
+                    NotchChrome.small("Move to \(label)") {
+                        Task { await today.edit(task, values: ["pinned_start": newStart]) }
+                    }.disabled(today.busy)
+                        .help("Move this missed block to the next open slot at \(label)")
+                        .accessibilityLabel("Move \(item.label) to \(label)")
+                }
+            case .calendar:
                 EmptyView()
             }
             moreMenu(item)
@@ -1856,9 +1872,19 @@ struct NotchDayView: View {
     }
 
     /// Keep a suggestion: it becomes your task, pinned at its time (or later).
-    private func keep(_ item: DayItem, laterBy minutes: Int) {
+    /// Next open slot offered by the planner for a missed flexible block, or nil.
+    private func missedOffer(for item: DayItem) -> Double? {
+        guard let id = item.blockID,
+              let block = plan?.displayBlocks.first(where: { $0.id == id }),
+              block.missed == true,
+              let start = block.suggested_reschedule_start,
+              start > today.now.timeIntervalSince1970 else { return nil }
+        return start
+    }
+
+    private func keep(_ item: DayItem, laterBy minutes: Int = 0, at exactStart: Double? = nil) {
         let source = need(for: item)
-        let start = max(item.start + Double(minutes * 60), NotchChrome.nextFiveMinutes(after: today.now))
+        let start = exactStart ?? max(item.start + Double(minutes * 60), NotchChrome.nextFiveMinutes(after: today.now))
         let length = max(5, Int(((item.end - item.start) / 60).rounded()))
         let now = today.now.timeIntervalSince1970
         Task {

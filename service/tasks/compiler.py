@@ -31,7 +31,25 @@ _COMPOUND_EFFECT = re.compile(
     re.I)
 _CLAUSE_JOIN = re.compile(
     r"[,;]\s*(?:(?:and|then|also|but)\s+)?|[.!?]\s+|"
-    r"\s+(?:and(?:\s+then)?|then|also|but|or)\s+", re.I)
+    r"\s+(?:and(?:\s+(?:then|also))?|then|also|but|or)\s+", re.I)
+# An unmistakable second Harbor/assistant command after "and" in a long
+# reminder request ("Remind me tomorrow at 5pm to buy milk and check my email").
+# Ordinary user tasks ("buy milk and pick up dry cleaning") stay one reminder.
+_SECOND_CLAUSE_ACTION = re.compile(
+    r"^(?:(?:please|can\s+you|could\s+you|would\s+you)\s+)?"
+    r"(?:remind\s+me\b|tell\s+me\b|show\s+me\b|let\s+me\s+know\b|ask\s+me\b"
+    r"|what(?:'s|\s+is|\s+are)\s+(?:on\s+my|my|the\s+weather)\b"
+    r"|check\s+(?:my\s+(?:e-?mail|inbox|mail|calendar|schedule|messages?|texts?|reminders?|notes?)"
+    r"|the\s+weather|if\s+i\s+have)\b"
+    r"|(?:send|draft|forward|reply\s+to)\s+(?:an?\s+)?(?:e-?mail|message|text|imessage)\b"
+    r"|(?:send|text|message|imessage|e-?mail)\s+[A-Z][\w'’-]*\b"
+    r"|(?:schedule|add|create|set(?:\s+up)?|cancel|delete|remove|clear|reschedule)\s+"
+    r"(?:an?\s+|the\s+|my\s+)?(?:reminder|alarm|timer|event|meeting|note|calendar)\b"
+    r"|(?:turn\s+(?:on|off)|enable|disable|mute|unmute|toggle)\s+"
+    r"|(?:open|launch|quit|close)\s+(?:my\s+)?(?:mail|calendar|messages|notes|reminders|safari|chrome|settings)\b"
+    r"|(?:search\s+(?:for|the\s+web|my)|look\s+up)\b)",
+    re.I,
+)
 # Only a proven noun-list grammar may consume an unquoted conjunction as
 # reminder content. Unknown coordination is ambiguous and belongs to the
 # model, not a verb denylist that eventually misses another device action.
@@ -154,13 +172,18 @@ def _request_clauses(text: str) -> tuple[str, ...]:
     for match in _CLAUSE_JOIN.finditer("".join(join_mask)):
         if match.start() < courtesy_end:
             continue
-        # A schedule BEFORE the infinitive scopes coordinated future content.
-        # A later day/alert clause closes that content again. Without this
-        # bracket, unquoted coordination is ambiguous (apart from noun lists).
+        # A schedule BEFORE the infinitive scopes coordinated future content
+        # ("Remind me tomorrow at 5pm to buy milk and pick up dry cleaning").
+        # A later day/alert clause, explicit additive/sequential join ("and
+        # also", "and then", "then", "also", "but"), immediate scope, or a
+        # clear second assistant action ("and check my email", "and send Sam a
+        # text") closes the reminder title so it never swallows a second clause.
         if (header_alert and not reminder_subject_labelled(parts) and match.start() >= content_start
                 and masked[match.start()].isspace()
+                and match.group().strip().casefold() in ("and", "or")
                 and not _ALERT_DAY.search(masked[content_start:match.start()])
-                and not _IMMEDIATE_SCOPE.search(masked[match.end():])):
+                and not _IMMEDIATE_SCOPE.search(masked[match.end():])
+                and not _SECOND_CLAUSE_ACTION.match(masked[match.end():].lstrip())):
             continue
         if match.group().strip().casefold() == "or":
             if (match.start() < content_start

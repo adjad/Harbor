@@ -32,6 +32,22 @@ _NAMED_DATE = re.compile(
     re.I,
 )
 _ISO_DATE = re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})\b")
+_ONE_DIGIT_HOUR_ISO = re.compile(
+    r"^(?P<head>\d{4}-\d{2}-\d{2}[Tt ])(?P<hour>\d)"
+    r"(?P<tail>:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)$"
+)
+
+
+def normalize_iso_datetime(value: str) -> str:
+    """Zero-pad a valid one-digit hour in an ISO datetime ('2026-12-22T9:00' ->
+    '2026-12-22T09:00'). Invalid shapes (such as '9:5' or '25:00') stay untouched
+    so datetime.fromisoformat still refuses them."""
+    if not isinstance(value, str):
+        return value
+    match = _ONE_DIGIT_HOUR_ISO.match(value.strip())
+    if match:
+        return f"{match.group('head')}0{match.group('hour')}{match.group('tail')}"
+    return value
 _WEEKDAY_NAMES = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 # A day this resolver does not compute. It must ask (or fall through) rather
 # than settle on a nearby day it does know: "the day after tomorrow" is not
