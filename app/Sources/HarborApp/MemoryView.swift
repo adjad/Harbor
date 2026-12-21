@@ -224,6 +224,7 @@ struct MemoryView: View {
                 }.padding(.top, 6)
             }
             }
+            if scope == .facts { MemoryMirrorSettingsRow() }
             Text(model.status?.retention_policy ?? "Explicit, confirmed and pinned memories remain when a conversation is deleted. Use Forget to remove a memory and its correction history.")
                 .font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
         }
