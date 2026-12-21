@@ -165,9 +165,11 @@ LOCAL_LINE = 'Stored locally on your Mac · Never sent to cloud models'
 
 def storage() -> dict:
     """The banner: where memories live and whether any go to a cloud model now.
-    Memories ride questions to whatever model answers, so while Cloud "Everything"
-    is on (profile.sent_to names its host) the banner says so instead of claiming
-    "never"; facts learned from mail stay on this Mac either way."""
+    Memories ride a question only where profile.may_send_to allows (Harbor's own
+    model, the user's own Mac, or any model under Cloud "Everything"; never a role
+    bound to an optional cloud model), so while Cloud "Everything" is on
+    (profile.sent_to names its host) the banner says so instead of claiming "never";
+    facts learned from mail stay on this Mac either way."""
     try:
         from service.memory import profile
         host = profile.sent_to()

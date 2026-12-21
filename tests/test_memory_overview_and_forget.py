@@ -1,6 +1,8 @@
 """What Harbor knows about you (GET /memory/overview), editing (PATCH /memory/facts/{id})
 and Forget (DELETE). A temporary facts.db only: invented facts, no real mail, no model,
 no socket beyond FastAPI's in-process test client."""
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -351,3 +353,68 @@ def test_vault_on_reads_the_apps_record(monkeypatch):
     assert O.vault_on() is False
     monkeypatch.setattr(vault, 'read_state', lambda: (_ for _ in ()).throw(OSError('x')))
     assert O.vault_on() is False
+
+
+def _memory_for(main, endpoint, query):
+    # The plain-chat path's own expression (service/main.py), with the block stubbed.
+    return (main.memory_block(query=query, mail_facts=main._mail_facts_ride(endpoint))
+            if main._memory_rides(endpoint) else '')
+
+
+def _memory_rule(monkeypatch, *, everything_host=''):
+    import service.main as main
+    from service.memory import profile
+    monkeypatch.setattr(profile, '_everything_host', lambda: everything_host)
+    monkeypatch.setattr(main, 'memory_block', lambda query='', *, mail_facts=False:
+                        f'[memories for {query!r}, mail={mail_facts}]')
+    return main
+
+
+def test_an_optional_cloud_role_gets_no_remembered_facts(monkeypatch):
+    main = _memory_rule(monkeypatch)
+    cloud_role = SimpleNamespace(name='cloud', managed=False)
+    assert _memory_for(main, cloud_role, 'who is my sister') == ''
+    assert _memory_for(main, None, 'who is my sister') == ''           # unknown sends none
+
+
+def test_harbors_own_model_keeps_remembered_facts(monkeypatch):
+    main = _memory_rule(monkeypatch)
+    own = SimpleNamespace(name='local', managed=True)
+    assert _memory_for(main, own, 'who is my sister') == "[memories for 'who is my sister', mail=True]"
+
+
+def test_cloud_everything_keeps_remembered_facts_but_not_mail_ones(monkeypatch):
+    main = _memory_rule(monkeypatch, everything_host='cloud.example.test')
+    cloud_role = SimpleNamespace(name='cloud', managed=False)
+    assert _memory_for(main, cloud_role, 'q') == "[memories for 'q', mail=False]"
+
+
+def test_the_tool_path_gates_remembered_facts_like_the_profile():
+    import inspect
+    import service.agent.loop as loop
+    src = inspect.getsource(loop)
+    start = src.index('memory_hint = (prompt_blocks.memory_block(')
+    assert '_profile_rides' in src[start:start + 300]
+    import service.main as main
+    plain = inspect.getsource(main)
+    assert ('memory_block(query=prompt, mail_facts=_mail_facts_ride(target.endpoint))\n'
+            '                               if _memory_rides(target.endpoint) else "")') in plain
+
+
+def test_quitting_sends_waiting_forgets_and_launch_resumes_them():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / 'app' / 'Sources' / 'HarborApp'
+    delegate = (root / 'AppDelegate.swift').read_text()
+    shutdown = delegate[delegate.index('private func beginShutdown()'):]
+    shutdown = shutdown[:shutdown.index('private func prepareForUpdaterRelaunch()')]
+    assert 0 < shutdown.index('MemoryForgetQueue.shared.sendAllNow(') < shutdown.index(
+        'PendingConfigWrites.shared.waitUntilIdle()') < shutdown.index('backend.stopAndWait()')
+    relaunch = delegate[delegate.index('private func prepareForUpdaterRelaunch()'):]
+    assert relaunch.index('MemoryForgetQueue.shared.sendAllNow(') < relaunch.index('PendingConfigWrites.shared.waitUntilIdle(')
+    launch = delegate[delegate.index('    private func launch() {'):]
+    assert '_ = MemoryForgetQueue.shared' in launch[:launch.index('\n    }\n')]
+    queue = (root / 'MemoryView.swift').read_text()
+    send_all = queue[queue.index('func sendAllNow('):]
+    send_all = send_all[:send_all.index('\n    }\n')]
+    assert 'Task.sleep(for: .seconds(timeoutSeconds))' in send_all and 'group.cancelAll()' in send_all
+    assert 'save()' in send_all                                    # still saved if the bound cuts it short

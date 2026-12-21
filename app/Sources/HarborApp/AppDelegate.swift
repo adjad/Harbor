@@ -309,6 +309,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // cap URLCache tightly so HTTP response buffers don't bloat app RAM/disk.
         URLCache.shared = URLCache(memoryCapacity: 512 * 1024, diskCapacity: 0)
         installMemoryPressureHandler()
+        // Forgets saved by a Harbor that quit before they settled resume now, not only
+        // once the Memory page is opened.
+        _ = MemoryForgetQueue.shared
         LaunchTimeline.mark(.finishedLaunching)
         // Opened from Downloads (or macOS's temporary copy of a download): offer to
         // move into Applications first, before anything starts. Only the person's
@@ -3006,6 +3009,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // A meeting being recorded: stop the microphone and the call audio first, and let
             // the last window reach the service before it is stopped (bounded, about 6 s).
             await MeetingModel.shared.stopForQuit()
+            // A memory waiting out its 5-second Undo is forgotten now, while the service
+            // still runs; one not sent in time stays saved and resumes at the next launch.
+            await MemoryForgetQueue.shared.sendAllNow(timeoutSeconds: 3)
             // Let any just-fired Settings change (role/model) finish
             // persisting to ~/.moe/config.yaml before the backend that writes it
             // gets killed — see PendingConfigWrites' docstring for the race this
@@ -3041,6 +3047,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         todayModel.stopBackgroundRefresh()
         var done = false
         Task { @MainActor in
+            await MemoryForgetQueue.shared.sendAllNow(timeoutSeconds: 1)
             await PendingConfigWrites.shared.waitUntilIdle(timeoutMs: 1000)
             if !backend.portConflict {
                 await client.liftBundledGPUPowerCap()
