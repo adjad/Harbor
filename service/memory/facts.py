@@ -435,12 +435,13 @@ class FactStore:
             row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
             if not row or row['status'] == 'forgotten':
                 return False
-            # Replaced since (superseded, or back under review): forgetting it now would
-            # take its whole correction family, the newer words included. A version that
-            # isn't a number (NaN) never matches.
-            if row['status'] != 'active':
-                return 'changed'
-            if updated_at is not None and not abs(float(row['updated_at']) - float(updated_at)) <= 1e-3:
+            # With a version (the Memory window's Forget of an active memory): a memory
+            # replaced since (superseded, or back under review) is kept, since forgetting
+            # it now would take its whole correction family, the newer words included; so
+            # is one edited or saved again. A version that isn't a number never matches.
+            # Without one (Forget on a correction or a proposal in the lists) it goes.
+            if updated_at is not None and (row['status'] != 'active'
+                                           or not abs(float(row['updated_at']) - float(updated_at)) <= 1e-3):
                 return 'changed'
             return self.delete(fid)
 

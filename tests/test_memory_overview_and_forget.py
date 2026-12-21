@@ -246,6 +246,9 @@ def test_forget_keeps_a_memory_replaced_since_and_its_replacement(world):
     v = facts.get(gone)['updated_at']
     facts.delete(gone)
     assert client.delete(f'/memory/facts/{gone}', params={'expect_updated_at': v}).json() == {'ok': False}
+    # Forget on a correction in the Corrections list (no version) still forgets the family.
+    assert client.delete(f'/memory/facts/{old}').json() == {'ok': True}
+    assert facts.get(new)['status'] == 'forgotten'
 
 
 def test_a_version_that_is_not_a_number_never_matches(world):
