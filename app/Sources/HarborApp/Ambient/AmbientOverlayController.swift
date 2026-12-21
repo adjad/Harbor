@@ -18,6 +18,7 @@ final class AmbientOverlayController: ObservableObject {
     @Published var bullets: [String] = []
     @Published var takeaway = ""
     @Published var errorMessage = ""
+    @Published var elapsedMs: Int? = nil
 
     private var lastFocus: AmbientSelectionBridge.FocusSnapshot?
     private var lastInputText = ""
@@ -56,6 +57,7 @@ final class AmbientOverlayController: ObservableObject {
             }
             loading = false
             errorMessage = ""
+            elapsedMs = json["elapsed_ms"] as? Int
             header = (json["used_personal_style"] as? Bool) == true ? "Instant Reply · Your Style" : "Instant Reply · Local"
             bodyText = reply
         }
@@ -81,6 +83,7 @@ final class AmbientOverlayController: ObservableObject {
             }
             loading = false
             errorMessage = ""
+            elapsedMs = json["elapsed_ms"] as? Int
             header = "Local Summary"
             bullets = json["bullets"] as? [String] ?? []
             takeaway = json["takeaway"] as? String ?? ""
@@ -106,8 +109,17 @@ final class AmbientOverlayController: ObservableObject {
             }
             loading = false
             errorMessage = ""
+            elapsedMs = json["elapsed_ms"] as? Int
             header = (json["changed"] as? Bool) == true ? "Proofread · Ready to Paste" : "Proofread · Looks Good"
             bodyText = corrected
+        }
+    }
+
+    func regenerate() {
+        switch mode {
+        case .reply: triggerReply()
+        case .summarize: triggerSummarize()
+        case .proofread: triggerProofread()
         }
     }
 
@@ -140,6 +152,7 @@ final class AmbientOverlayController: ObservableObject {
         self.bullets = []
         self.takeaway = ""
         self.errorMessage = ""
+        self.elapsedMs = nil
         self.loading = true
         self.visible = true
         showPanel()
@@ -214,13 +227,21 @@ private struct AmbientPreviewCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(controller.header)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.harbor(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                if let ms = controller.elapsedMs {
+                    Text("\(ms) ms")
+                        .font(.harbor(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
                 Spacer()
                 Button("Esc") { controller.dismiss() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(.harbor(size: 11))
+                    .foregroundStyle(Theme.textMuted)
             }
             if controller.loading {
                 HStack(spacing: 8) {
@@ -262,6 +283,8 @@ private struct AmbientPreviewCard: View {
                             .keyboardShortcut(.return, modifiers: [])
                     }
                     Button("Copy") { controller.copyResult() }
+                    Button("Retry") { controller.regenerate() }
+                        .keyboardShortcut("r", modifiers: .command)
                     Spacer()
                     Button("Dismiss") { controller.dismiss() }
                         .keyboardShortcut(.escape, modifiers: [])

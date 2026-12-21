@@ -50,6 +50,8 @@ struct NotchBriefView: View {
     /// Clear and Mark done on the Top 3's Needs you rows.
     @NotchPageObserved private var needActions: NeedsYouActionsModel = NotchBriefView.needsYouActions
     static let needsYouActions = NeedsYouActionsModel(baseURL: HarborClient.baseURL)
+    /// Event-driven pre-meeting micro-moment (0–5 min before start).
+    @NotchPageObserved private var meetingMoment: MeetingMicroMomentModel = MeetingMicroMomentModel.shared
     /// The person's choice: the Brief in two columns (true) or one.
     static let wideKey = "HarborBriefWide"
 
@@ -126,7 +128,12 @@ struct NotchBriefView: View {
         // row goes if its retries run out; else every two minutes).
         // Brief opened: a stale mail cache is read now (MailReader; with Google off it may open Mail
         // hidden, MailRecache), so Brief isn't left with no mail just because Gmail is off.
-        .onNotchPageShown { NotificationCenter.default.post(name: MailReader.briefOpened, object: nil) }
+        .onNotchPageShown {
+            NotificationCenter.default.post(name: MailReader.briefOpened, object: nil)
+            #if !HARBOR_NOTCH_QA
+            Task { await meetingMoment.refresh() }
+            #endif
+        }
         // The Brief is always today, whatever day Day is showing (Day gets its day back).
         .onNotchPageShown { pinToToday() }
         .onNotchPageChange(of: today.followsToday) { pinToToday() }
@@ -162,6 +169,16 @@ struct NotchBriefView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading
+            if let moment = meetingMoment.current {
+                MeetingMicroMomentBanner(
+                    moment: moment,
+                    onStartMeet: {
+                        model.tab = .meet
+                        Task { await meetingMoment.dismissCurrent() }
+                    },
+                    onDismiss: { Task { await meetingMoment.dismissCurrent() } }
+                )
+            }
             if let notice = model.transientNotice { NotchChrome.notice(notice) }
             if !today.error.isEmpty { NotchChrome.notice(today.error) }
             if model.briefComposing {
