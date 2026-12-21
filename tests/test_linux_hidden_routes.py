@@ -773,6 +773,8 @@ UNGATED_CHANGES = {
     # service/ambient/api.py: local-only native JSON shortcuts (reply/summarize/proofread/dismiss).
     "POST /ambient/reply", "POST /ambient/summarize", "POST /ambient/proofread",
     "POST /ambient/meeting-moment/dismiss",
+    # service/browser/link/pairing_api.py: native-only browser extension pairing/removal.
+    "POST /browser/pairing/pair", "DELETE /browser/pairing/devices/{device_id}",
 }
 
 

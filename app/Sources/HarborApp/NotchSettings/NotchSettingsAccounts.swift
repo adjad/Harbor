@@ -53,6 +53,9 @@ struct NotchSettingsAccounts: View {
             case .phone:
                 NotchSettingsChrome.backButton("Accounts") { page = .overview }
                 NotchSettingsPhone(model: model, settings: settings, refreshes: refreshes, preset: preset)
+            case .browser:
+                NotchSettingsChrome.backButton("Accounts") { page = .overview }
+                NotchSettingsBrowser(refreshes: refreshes)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,6 +91,8 @@ struct NotchSettingsAccounts: View {
             delegateRow
             NotchSettingsChrome.hairline
             phoneRow
+            NotchSettingsChrome.hairline
+            browserRow
         }
     }
 
@@ -166,6 +171,16 @@ struct NotchSettingsAccounts: View {
         } control: {
             NotchSettingsChrome.pill("Manage") { page = .phone }
                 .accessibilityLabel("Manage iPhone companion")
+        }
+    }
+
+    private var browserRow: some View {
+        NotchSettingsRow("Browser extension",
+                         help: "Pair Chrome or Safari locally with a one-time code for approval-gated page reading and actions.") {
+            Text("Chrome & Safari pairing code, connected browsers")
+        } control: {
+            NotchSettingsChrome.pill("Manage") { page = .browser }
+                .accessibilityLabel("Manage Browser extension")
         }
     }
 }

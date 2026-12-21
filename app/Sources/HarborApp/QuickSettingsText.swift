@@ -157,6 +157,7 @@ enum NotchAccountsPage: Equatable {
     case platform(String)
     case delegate
     case phone
+    case browser
 }
 
 /// Sub-pages inside Privacy.
