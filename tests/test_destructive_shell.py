@@ -47,10 +47,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from service.safety import grants, policy  # noqa: E402
 from service.safety.policy import Tier, decide, is_destructive_shell  # noqa: E402
 
-# As conftest.py does for pytest: this script acts out a Mac whose run_shell sandbox
-# works. macOS refuses a sandbox inside another one, and Simulation QA runs it inside one.
-policy._macos_shell_guard_missing = lambda: False
-
 PASS, FAIL = 0, 0
 
 # The exact command from the incident.
@@ -153,6 +149,10 @@ def test_detector_is_exact() -> None:
 
 
 if __name__ == "__main__":
+    # Run as a script (Simulation QA), conftest.py's answer is missing: act out a Mac whose
+    # run_shell sandbox works, as it does. macOS refuses a sandbox inside another one. Only
+    # here, so a pytest run that collects this file never carries it into other files.
+    policy._macos_shell_guard_missing = lambda: False
     test_the_incident_command_now_confirms()
     test_every_destructive_shape_confirms_under_full_access()
     test_targeted_deletes_still_auto_run()
