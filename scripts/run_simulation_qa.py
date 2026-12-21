@@ -351,6 +351,8 @@ PROFILE_TESTS = {
         "tests/test_router_roster_models.py",
         # Pure guard functions and source scans moved out of router.py (5C.1).
         "tests/test_turn_guards.py",
+        # Every pre-split name of policy.py, main.py and loop.py still imports (5C.2).
+        "tests/test_split_5c2_names.py",
         "tests/test_fast_path_intent.py",
         "tests/test_reminder_compound_allowance.py",
         # Pure labelled-title compiler/planner fixtures; never executes tools.
