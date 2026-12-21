@@ -509,6 +509,31 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, h
             blocks.append(dict(id="task:" + t["id"], task_id=t["id"], title=t["title"], kind=t["kind"],
                                start=cursor, end=cursor + t["duration_minutes"] * 60, warnings=[],
                                **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
+    # Offer the next open slot today for each missed flexible block without moving it
+    # automatically: the block stays marked missed at its original time until the user
+    # clicks Move, marks it done, or replans.
+    if not gated and earliest < end:
+        task_by_id = {t["id"]: t for t in active}
+        reschedule_occupied = [(b["start"], b["end"]) for b in blocks
+                               if b.get("end") is not None and b["end"] > b["start"] and not b.get("missed")]
+        for b in sorted((blk for blk in blocks if blk.get("missed")), key=lambda blk: (blk["start"], blk["id"])):
+            t = task_by_id.get(b.get("task_id"))
+            duration = (b["end"] - b["start"]) if b.get("end") is not None else ((t["duration_minutes"] * 60) if t else 0)
+            if duration <= 0:
+                continue
+            due = t.get("due_ts") if t else None
+            limit = min(end, due if due is not None else end)
+            cursor = earliest
+            for occ_start, occ_end in sorted(reschedule_occupied):
+                if occ_end <= cursor:
+                    continue
+                if cursor + duration <= occ_start:
+                    break
+                cursor = max(cursor, occ_end)
+            if cursor + duration <= limit:
+                b["suggested_reschedule_start"] = cursor
+                b["suggested_reschedule_end"] = cursor + duration
+                reschedule_occupied.append((cursor, cursor + duration))
     # The Day shows a to-do without the time phrase its title carries; "title" stays the
     # raw title, the identity every match (kept tasks, Reminders, calendar sync) uses.
     for entry in (*blocks, *unscheduled):

@@ -658,9 +658,20 @@ def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
     kept in the audit log."""
     if name not in ("add_reminder", "add_calendar_event") or not isinstance(args, dict):
         return args
-    from service.schedule_title import explicit_clocks, strip_schedule_words
+    from service.schedule_title import align_schedule_when, explicit_clocks, strip_schedule_words
+    from service.tasks.temporal import normalize_iso_datetime
     when = args.get("when_iso")
     title = args.get("title")
+    if isinstance(when, str) and when.strip():
+        norm_when = normalize_iso_datetime(when)
+        if not args.get("all_day") and user_text:
+            aligned = align_schedule_when(norm_when, user_text)
+            if aligned != norm_when:
+                audit("when_iso_aligned", tool=name, original_when=when, when_iso=aligned)
+                norm_when = aligned
+        if norm_when != when:
+            args = {**args, "when_iso": norm_when}
+            when = norm_when
     if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip()) and not args.get("all_day"):
         # A date with no time. "Call dentist at 3pm" must not lose its 3 pm to an
         # all-day reminder: one explicit clock time in the title goes into

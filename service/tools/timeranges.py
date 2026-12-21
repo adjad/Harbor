@@ -701,8 +701,9 @@ def resolve_when(when: str, *, now: datetime | None = None
         dt = _checked_wall_time(_resolve_clock(hour, minute, m.group("ampm"), now))
         return dt, dt.strftime("%a %b %-d at %-I:%M %p")
 
+    from service.tasks.temporal import normalize_iso_datetime
     try:
-        dt = datetime.fromisoformat(when.strip())
+        dt = datetime.fromisoformat(normalize_iso_datetime(when.strip()))
     except ValueError:
         raise BadWhen(
             f"(couldn't understand the time {when!r}. Say it the way the "

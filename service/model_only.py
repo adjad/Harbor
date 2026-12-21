@@ -957,12 +957,57 @@ _LIST_LINE = re.compile(r"\s*(?:\d+[.)]|[-*•+])\s")
 # quoted mail ("> I'll review the contract tonight") or a letter ("Hi Dana,").
 _QUOTED_OR_LETTER = re.compile(r"^\s*>|^\s*[\"“]?(?:hi|hey|hello|dear|good\s+(?:morning|afternoon|evening))\b"
                                r"[^\n]{0,40},", re.I | re.M)
+# An unasked suggested/drafted reply block ("Suggested reply:\nThanks — I'll
+# check the venue today.", "Here's a reply you could send: I'll look into it."):
+# its closing sentence is wording for the user to send, not Harbor promising a
+# follow-up tool lookup — unless that sentence explicitly talks about Harbor
+# checking the user's own sources ("your inbox", "your texts").
+_SUGGESTED_REPLY_HEAD = re.compile(
+    r"^\s*(?:[*_#]+\s*)*"
+    r"(?:(?:suggested|possible|sample|quick|short|draft(?:ed)?)\s+"
+    r"(?:reply|response|message|text|note|e-?mail)"
+    r"|(?:here(?:'s|\s+is)\s+(?:a\s+)?(?:(?:suggested|possible|quick|short|draft(?:ed)?)\s+)?"
+    r"(?:reply|response|message|text|note|e-?mail)\b[^\n:]{0,40})"
+    r"|(?:you\s+(?:could|can|might)\s+(?:reply|respond|say|write|send|text)(?:\s+back)?\b[^\n:]{0,40}))"
+    r"\s*(?:[*_]+\s*)*:",
+    re.I,
+)
+_ASSISTANT_SOURCE_CHECK = re.compile(
+    r"\b(?:your|the\s+recent)\s+(?:inbox|e-?mails?|mail|texts?|messages?|calendar|schedule|reminders?|notes?)\b",
+    re.I,
+)
+
+
+def _inside_suggested_reply(text: str, pos: int) -> bool:
+    """True when `pos` lies inside a suggested reply block or fenced code block."""
+    # Inside an open/closed fenced block at the end of the reply.
+    if text[:pos].count("```") % 2 == 1:
+        return True
+    para_start = text.rfind("\n\n", 0, pos)
+    para_start = 0 if para_start == -1 else para_start + 2
+    para = text[para_start:pos]
+    # Check the opening line of this paragraph (e.g. "Suggested reply:\n..." or
+    # "Here's a reply you could send Dana: Thanks. ...").
+    first_line = para.split("\n", 1)[0]
+    if _SUGGESTED_REPLY_HEAD.match(first_line):
+        return True
+    # Or a standalone header paragraph immediately before this paragraph
+    # (e.g. "Suggested reply:\n\nThanks for checking in. I'll check the venue.").
+    if para_start >= 2:
+        prev_end = para_start - 2
+        prev_start = text.rfind("\n\n", 0, prev_end)
+        prev_start = 0 if prev_start == -1 else prev_start + 2
+        prev_para = text[prev_start:prev_end].strip()
+        if "\n" not in prev_para and prev_para.rstrip("*_ ").endswith(":") and _SUGGESTED_REPLY_HEAD.match(prev_para):
+            return True
+    return False
 
 
 def split_pending_work(text: str) -> tuple[str, str]:
     """(the reply without its closing "I'm also checking X now…" sentences,
     those sentences). The second is "" when the reply ends on anything else, or
-    holds quoted mail or a letter, whose "I'll check…" is someone's own words."""
+    holds quoted mail, a letter, or a suggested reply whose "I'll check…" is
+    wording for the user rather than Harbor promising more tool work."""
     text = text or ""
     if _QUOTED_OR_LETTER.search(text):
         return text, ""
@@ -973,9 +1018,13 @@ def split_pending_work(text: str) -> tuple[str, str]:
         if not sentence:            # a closing "**" or "_" around the last sentence
             cut = start
             continue
+        if sentence.startswith("```"):
+            break
         line = text[text.rfind("\n", 0, start) + 1:]
         if (_LIST_LINE.match(line) or _PENDING_NOT.search(sentence)
                 or not _PENDING_WORK.match(sentence)):
+            break
+        if _inside_suggested_reply(text, start) and not _ASSISTANT_SOURCE_CHECK.search(sentence):
             break
         cut, found = start, True
     if not found:

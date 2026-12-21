@@ -180,3 +180,82 @@ def explicit_clocks(*texts: str) -> set[tuple[int, int]]:
             if (hm := clock_of(m[1])) is not None:
                 found.add(hm)
     return found
+
+
+_ALIGN_REL_DAY = re.compile(r"\b(today|tonight|tomorrow|tommorow|tommorrow|tmrw|tmrow)\b", re.I)
+_ALIGN_OTHER_DATE = re.compile(
+    rf"\b(?:{_WEEKDAY}|{_MONTH}\s+\d{{1,2}}|\d{{1,2}}(?:st|nd|rd|th)?\s+of\s+{_MONTH})\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}\b|\bday\s+after\b|\bin\s+\d+\s+(?:min|hour|day|week)",
+    re.I,
+)
+_ALIGN_CLOCK_COUNT = re.compile(
+    r"(?<![\w:])(?:\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\.?"
+    r"|\bat\s+\d{1,2}(?![\w:])|noon|midnight)(?![\w:])",
+    re.I,
+)
+_ALIGN_DAY_BEFORE = re.compile(
+    r"\b(?P<day>today|tonight|tomorrow)\b"
+    r"(?:\s+(?:in\s+the\s+)?(?P<word>morning|afternoon|evening|night)\b)?"
+    r"(?:\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)"
+    r"|\s+(?P<direct>\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|noon|midnight))\b",
+    re.I,
+)
+_ALIGN_DAY_AFTER = re.compile(
+    r"(?:\bat\s+(?P<bare>\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)"
+    r"|\b(?P<clock>\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|noon|midnight))"
+    r"\s+(?:on\s+)?(?P<day>today|tonight|tomorrow)\b",
+    re.I,
+)
+_ALIGN_OFFSET_SUFFIX = re.compile(r"(?:[Zz]|[+-]\d{2}:?\d{2})$")
+
+
+def align_schedule_when(when_iso: str, user_text: str, *, now: datetime | None = None) -> str:
+    """Repair an LLM-computed when_iso when the user gave one unambiguous relative
+    day + clock phrase ('tonight at 9', 'tomorrow at 3pm', 'today at 5:30pm') and
+    the model slipped by a day or AM/PM. Multi-day, multi-clock, named-date, and
+    date-only inputs are left untouched."""
+    if not isinstance(when_iso, str) or not isinstance(user_text, str):
+        return when_iso
+    from service.tasks.temporal import normalize_iso_datetime
+    normalized = normalize_iso_datetime(when_iso)
+    parsed = _parse_when(normalized)
+    if parsed is None or parsed[1] is None:
+        return normalized
+    cleaned = re.sub(r"\b(?:tommorow|tommorrow|tmrw|tmrow)\b", "tomorrow",
+                     user_text.replace("’", "'"), flags=re.I)
+    cleaned = re.sub(r"(?<=\d)\s*([ap])\.\s?m\.?(?=\W|$)", r"\1m", cleaned, flags=re.I)
+    rel_days = _ALIGN_REL_DAY.findall(cleaned)
+    if len(rel_days) != 1 or _ALIGN_OTHER_DATE.search(cleaned):
+        return normalized
+    if len(_ALIGN_CLOCK_COUNT.findall(cleaned)) != 1:
+        return normalized
+    m = _ALIGN_DAY_BEFORE.search(cleaned) or _ALIGN_DAY_AFTER.search(cleaned)
+    if not m:
+        return normalized
+    day_word = m.group("day").lower()
+    if m.re is _ALIGN_DAY_BEFORE:
+        timeword = (m.group("word") or "").lower()
+        clock = (m.group("clock") or m.group("direct") or "").strip().lower()
+        phrase = f"{day_word} {timeword} at {clock}" if timeword else f"{day_word} at {clock}"
+    else:
+        clock = (m.group("bare") or m.group("clock") or "").strip().lower()
+        phrase = f"{day_word} at {clock}"
+    from service.tools.timeranges import BadWhen, resolve_when
+    ref = now or datetime.now()
+    try:
+        resolved, _ = resolve_when(phrase, now=ref)
+    except BadWhen:
+        return normalized
+    model_day, (model_h, model_m) = parsed
+    if model_day == resolved.date() and (model_h, model_m) == (resolved.hour, resolved.minute):
+        return normalized
+    # Only repair when the clock minute matches and the error is a date slip or
+    # 12-hour AM/PM flip on the user's explicit phrase.
+    if model_m != resolved.minute or (model_h % 12) != (resolved.hour % 12):
+        return normalized
+    # Keep explicit timezone offsets intact only when they already match local wall time;
+    # otherwise emit naive local wall time matching add_reminder / add_calendar_event.
+    suffix = ""
+    if om := _ALIGN_OFFSET_SUFFIX.search(normalized.strip()):
+        suffix = om.group(0)
+    return resolved.strftime("%Y-%m-%dT%H:%M") + suffix

@@ -77,6 +77,11 @@ struct TodayBlock: Decodable, Identifiable {
     /// A time Harbor held for the person on its own ("Let Harbor act for me"):
     /// it stays on the Day plan in Harbor and is never written to the calendar.
     var harbor_hold: Bool? = nil
+    /// A held flexible block whose time passed without starting, plus the next
+    /// open slot today the planner suggests moving it to (optional; absent from older services).
+    var missed: Bool? = nil
+    var suggested_reschedule_start: Double? = nil
+    var suggested_reschedule_end: Double? = nil
     // TodayBlock.calendarEvent (CheckInView.swift) turns these into a CheckInEvent;
     // it lives there because scripts/test_today_contract.sh compiles this file alone.
 
@@ -134,7 +139,7 @@ extension TodayBlock {
     private enum CodingKeys: String, CodingKey {
         case id, title, start, end, kind, task_id, warnings, pattern_id, evidence_id, members, source_id, all_day,
              invitee_count, organizer_is_user, calendar_writable, cancel_blocked, move_blocked, slides, covers_text,
-             added, event_source_id, harbor_hold
+             added, event_source_id, harbor_hold, missed, suggested_reschedule_start, suggested_reschedule_end
     }
 
     /// The fields it always had decode as before; a study block's slides and
@@ -163,6 +168,9 @@ extension TodayBlock {
         added = (try? c.decodeIfPresent(Bool.self, forKey: .added)) ?? nil
         event_source_id = (try? c.decodeIfPresent(String.self, forKey: .event_source_id)) ?? nil
         harbor_hold = (try? c.decodeIfPresent(Bool.self, forKey: .harbor_hold)) ?? nil
+        missed = (try? c.decodeIfPresent(Bool.self, forKey: .missed)) ?? nil
+        suggested_reschedule_start = (try? c.decodeIfPresent(Double.self, forKey: .suggested_reschedule_start)) ?? nil
+        suggested_reschedule_end = (try? c.decodeIfPresent(Double.self, forKey: .suggested_reschedule_end)) ?? nil
     }
 
     /// The facts "Add to calendar" decides by.
