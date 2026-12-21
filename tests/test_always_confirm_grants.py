@@ -671,7 +671,13 @@ def _referenced_tool_names(module):
     every module-level *_TOOLS table, as written in the source."""
     import ast
     import inspect
-    tree = ast.parse(inspect.getsource(module))
+    sources = [inspect.getsource(module)]
+    if module.__name__ == "service.safety.policy":
+        # 5C.2 moved part of policy.py into policy_*.py (policy re-exports them): scan them as policy.
+        import importlib
+        sources += [inspect.getsource(importlib.import_module(f"service.safety.policy_{part}"))
+                    for part in ("rules", "linux", "shell_reach", "plain_delete", "review")]
+    tree = ast.Module(body=[st for src in sources for st in ast.parse(src).body], type_ignores=[])
     names, unresolved = set(), set()
 
     def strings(node):
