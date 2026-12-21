@@ -143,6 +143,9 @@ def public_fact(row: dict, group: str) -> dict:
         'updated_at': row.get('updated_at'),
         'confidence': confidence(row),
         'pinned': bool(row['pinned']),
+        # Learned only from mail: never sent to a cloud model. A fact the user also said
+        # elsewhere can carry a Mail pill and still not be local-only.
+        'local_only': _mail_only(row),
     }
 
 

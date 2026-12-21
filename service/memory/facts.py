@@ -427,6 +427,16 @@ class FactStore:
                 self._db.execute("UPDATE facts SET text='',explanation='',subject='',predicate='',object='',status='forgotten',pinned=0 WHERE id=?", (current,))
             return True
 
+    def delete_unchanged(self, fid, updated_at=None):
+        """delete(fid), only if the memory is still the version the caller showed
+        (`updated_at`, when given): "changed" when it was edited or saved again since."""
+        with self._write():
+            if updated_at is not None:
+                row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
+                if row and row['status'] == 'active' and abs(float(row['updated_at']) - float(updated_at)) > 1e-3:
+                    return 'changed'
+            return self.delete(fid)
+
     def delete_only_match(self, query):
         """`forget`'s rule: delete when exactly ONE memory has every word of the query (with its
         correction history); when none or several do, delete nothing. Returns the matches."""
@@ -464,12 +474,14 @@ class FactStore:
         """The user's own rewrite of an active memory, in place: the id stays, so the
         Memory window and the Markdown mirror keep pointing at it. The fact becomes
         the user's (pinned, reviewed), so no background extractor replaces it; its
-        origin stays, so a fact learned from mail stays local. The old wording, and the
-        quotes it was learned from, are blocked for extractors (whole-sentence keys, not
-        fragments: the new wording may contain the old), and the search index forgets
-        it (secure-delete). The evidence rows stay, as the record of where it came from:
-        Forget is what removes them. A rewording that no longer names a slot ("Employer:
-        X" for "I work at X") keeps the slot it had."""
+        origin stays, so a fact learned from mail stays local. The old wording is blocked
+        for extractors (its fact key and whole-sentence key, not fragments: the new
+        wording may contain the old), and the search index forgets it (secure-delete).
+        Its sources are not blocked: an edit is a correction, not a forget. The old
+        explanation and object go, since they may repeat the old wording; the evidence
+        rows stay, as the record of where it came from, and Forget is what removes them.
+        A rewording that no longer names a slot ("Employer: X" for "I work at X") keeps
+        the slot it had."""
         text = _clean(text or '')
         if not text or len(text) > 1000:
             raise ValueError('A memory needs 1-1000 characters')
@@ -488,9 +500,10 @@ class FactStore:
                 if other:
                     raise ValueError('That memory is already saved')
                 self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('fact', row['fact_key']))
-                for quote in [row['text'], *(e['quote'] for e in row['evidence'])]:
-                    if _norm(quote) and _key(quote) != key:
-                        self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('quote', _key(quote)))
+                # The old wording only: a correction, not a forget. Its sources stay open,
+                # so a person or other fact from the same email or chat turn is still learned.
+                if _norm(row['text']):
+                    self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('quote', _key(row['text'])))
                 # Typing the old words again later is the user's own save, as with add().
                 self._db.execute("DELETE FROM memory_suppression WHERE kind='fact' AND value=?", (key,))
             if self._fts:
@@ -498,9 +511,12 @@ class FactStore:
             subject, predicate = claim_slot(text)
             if not subject:
                 subject, predicate = row['subject'], row['predicate']
+            # Mail memory reads its own marker in the explanation (profile_facts.learned_from_mail).
+            mail_marker = 'Learned from your mail'
+            explanation = mail_marker + '.' if row['explanation'].startswith(mail_marker) else ''
             self._db.execute('''UPDATE facts SET text=?,category=?,fact_key=?,subject=?,predicate=?,
-                pinned=1,reviewed=1,updated_at=? WHERE id=?''',
-                (text, category, key, subject, predicate, time.time(), fid))
+                object='',explanation=?,pinned=1,reviewed=1,updated_at=? WHERE id=?''',
+                (text, category, key, subject, predicate, explanation, time.time(), fid))
             return self.get(fid)
 
     def overview_rows(self):

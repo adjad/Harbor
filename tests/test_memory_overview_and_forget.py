@@ -165,19 +165,65 @@ def test_edit_keeps_the_id_pins_it_and_blocks_the_old_wording(world):
     assert client.patch(f'/memory/facts/{other}', json={'text': 'My locker code word is plumtree.'}).status_code == 409
 
 
-def test_edit_blocks_the_sentence_it_was_learned_from_and_keeps_its_slot(world):
+def test_edit_is_a_correction_not_a_forget(world, monkeypatch):
     facts, client, _ = world
-    quote = 'I work at Fabrikam, it is a short walk.'
-    fid = facts.add('I work at Fabrikam.', origin='automatic', evidence=chat_evidence(quote))['id']
+    quote = 'I work at Fabrikam, and my manager is Dana.'
+    fid = facts.add('I work at Fabrikam.', origin='automatic', evidence=chat_evidence(quote),
+                    explanation='May replace: I work at Fabrikam.')['id']
     assert facts.get(fid)['predicate'] == 'employment'
+    calls = []
+    real = facts_module.secure_delete_fts
+    monkeypatch.setattr(facts_module, 'secure_delete_fts', lambda db, t: (calls.append(t), real(db, t)))
     client.patch(f'/memory/facts/{fid}', json={'text': 'Employer: Fabrikam Labs.'})
+    assert calls == ['memory_fact_fts']                     # edit's own call, not only the store's
     row = facts.get(fid)
-    assert (row['subject'], row['predicate']) == ('user', 'employment')
-    # Captured again from the same chat turn, in any wording: not learned a second time.
-    again = facts.add(quote, origin='automatic', evidence=chat_evidence(quote, 's-test', 0))
-    assert again['suppressed']
+    assert (row['subject'], row['predicate']) == ('user', 'employment')     # the slot stays
+    assert row['explanation'] == '' and row['object'] == ''                 # no copy of the old wording
+    # The old wording is blocked for extractors...
+    assert facts.add('I work at Fabrikam.', origin='automatic',
+                     evidence=chat_evidence('I work at Fabrikam.', 's-two', 1))['suppressed']
+    # ...but its source is not: another fact from the same chat turn is still learned.
+    person = facts.add('My manager is Dana.', 'person', origin='automatic', evidence=chat_evidence(quote))
+    assert person['id'] and not person.get('suppressed')
     # The user's own save of the old words is still allowed.
     assert facts.add('I work at Fabrikam.')['id']
+
+
+def test_edit_keeps_mail_memorys_marker(world):
+    facts, client, _ = world
+    fid = facts.add('I work at Fabrikam.', origin='mail', subject='user', predicate='employment',
+                    evidence=mail_evidence(1), explanation='Learned from your mail. May replace: I work at Contoso.')['id']
+    client.patch(f'/memory/facts/{fid}', json={'text': 'I work at Fabrikam Labs.'})
+    assert facts.get(fid)['explanation'] == 'Learned from your mail.'
+
+
+def test_local_only_follows_mail_only_not_the_pill(world):
+    facts, client, _ = world
+    said = facts.add('I work at Contoso.')['id']
+    # The same words later seen in an email: a Mail pill, but said in Ask too, so not local-only.
+    facts.add('I work at Contoso.', origin='mail', evidence=mail_evidence(1, 'I work at Contoso.'))
+    mail = facts.add('I live in Lisbon.', origin='mail', subject='user', predicate='residence',
+                     evidence=[{**mail_evidence(1, 'I live in Lisbon.')[0], 'source_id': 'acct-test:l'}])['id']
+    rows = {f['id']: f for g in client.get('/memory/overview').json()['groups'] for f in g['facts']}
+    assert rows[said]['source_type'] == 'mail' and rows[said]['local_only'] is False
+    assert rows[mail]['local_only'] is True and facts.mail_only(mail)
+
+
+def test_forget_keeps_a_memory_changed_since_it_was_shown(world):
+    facts, client, _ = world
+    fid = facts.add('I prefer green tea.', 'preference')['id']
+    shown = facts.get(fid)['updated_at']
+    client.patch(f'/memory/facts/{fid}', json={'text': 'I prefer oolong tea.'})
+    late = client.delete(f'/memory/facts/{fid}', params={'expect_updated_at': shown})
+    assert late.status_code == 409 and facts.get(fid)['status'] == 'active'
+    now = facts.get(fid)['updated_at']
+    assert client.delete(f'/memory/facts/{fid}', params={'expect_updated_at': now}).json() == {'ok': True}
+    assert facts.get(fid)['status'] == 'forgotten'
+
+
+def test_storage_route_is_the_banner(world):
+    _, client, _ = world
+    assert client.get('/memory/storage').json()['line'] == 'Stored locally on your Mac · Never sent to cloud models'
 
 
 def test_background_extractors_never_overwrite_a_pinned_fact(world):
