@@ -17,6 +17,10 @@ struct NotchSettingsGeneral: View {
 
     /// The login item, read from macOS as the section is made (LaunchAtLogin's init).
     @StateObject private var launchAtLogin = LaunchAtLogin(readNow: true)
+    /// Ambient zero-prompt shortcut toggles (AmbientShortcutSettings).
+    @AppStorage(AmbientShortcutSettings.replyKey) private var ambientReplyEnabled: Bool = true
+    @AppStorage(AmbientShortcutSettings.summarizeKey) private var ambientSummarizeEnabled: Bool = true
+    @AppStorage(AmbientShortcutSettings.proofreadKey) private var ambientProofreadEnabled: Bool = true
     /// The panel's Text size scale (Theme.textScale reads the same key).
     @AppStorage(Theme.textSizeKey) private var textSize: Double = 1.0
     /// The wildcard tabs and the Ideate variant, as saved (WildcardTabs).
@@ -53,6 +57,14 @@ struct NotchSettingsGeneral: View {
                     textSizeRow
                     NotchSettingsChrome.hairline
                     askShortcutRow
+                }
+                NotchSettingsChrome.groupTitle("Ambient shortcuts")
+                NotchSettingsChrome.card {
+                    ambientReplyRow
+                    NotchSettingsChrome.hairline
+                    ambientSummarizeRow
+                    NotchSettingsChrome.hairline
+                    ambientProofreadRow
                 }
                 NotchSettingsChrome.groupTitle("Voice")
                 NotchSettingsVoice(model: model, settings: settings, refreshes: refreshes, preset: preset)
@@ -94,6 +106,39 @@ struct NotchSettingsGeneral: View {
         } control: {
             NotchSettingsChrome.pill("Manage") { page = .replies }
                 .accessibilityLabel("Manage Reply & drafting options")
+        }
+    }
+
+    private var ambientReplyRow: some View {
+        NotchSettingsRow("Instant Reply (Right \u{2318} \u{00D7} 2)",
+                         help: "Double-tap Right Command in Messages, Mail, Slack, or WhatsApp to draft a local reply and preview before pasting.",
+                         detailLines: nil) {
+            Text("Drafts in your voice 100% locally. Press Return to paste or Esc to dismiss.")
+        } control: {
+            Toggle("Instant Reply", isOn: $ambientReplyEnabled)
+                .toggleStyle(NotchSwitch())
+        }
+    }
+
+    private var ambientSummarizeRow: some View {
+        NotchSettingsRow("Local Summarize (\u{2318} \u{21E7} ,)",
+                         help: "Summarizes the selected text locally in 3 to 5 bullets without leaving your Mac.",
+                         detailLines: nil) {
+            Text("3 to 5 concise bullets and a takeaway from any selected text.")
+        } control: {
+            Toggle("Local Summarize", isOn: $ambientSummarizeEnabled)
+                .toggleStyle(NotchSwitch())
+        }
+    }
+
+    private var ambientProofreadRow: some View {
+        NotchSettingsRow("Local Proofread (\u{2318} \u{21E7} .)",
+                         help: "Fixes spelling and grammar locally while preserving your exact line breaks.",
+                         detailLines: nil) {
+            Text("Checks spelling and grammar locally; confirms before replacing your selection.")
+        } control: {
+            Toggle("Local Proofread", isOn: $ambientProofreadEnabled)
+                .toggleStyle(NotchSwitch())
         }
     }
 
