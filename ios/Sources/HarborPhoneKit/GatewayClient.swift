@@ -3,12 +3,33 @@ import Foundation
 import Security
 
 public struct GatewayHello: Decodable, Equatable, Sendable {
-    public struct Device: Decodable, Equatable, Sendable { public var id: String; public var name: String }
-    public struct Backend: Decodable, Equatable, Sendable { public var reachable: Bool }
+    public struct Device: Decodable, Equatable, Sendable {
+        public var id: String
+        public var name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+    public struct Backend: Decodable, Equatable, Sendable {
+        public var reachable: Bool
+
+        public init(reachable: Bool) {
+            self.reachable = reachable
+        }
+    }
     public var gatewayVersion: Int
     public var macName: String
     public var device: Device
     public var backend: Backend
+
+    public init(gatewayVersion: Int, macName: String, device: Device, backend: Backend) {
+        self.gatewayVersion = gatewayVersion
+        self.macName = macName
+        self.device = device
+        self.backend = backend
+    }
 
     enum CodingKeys: String, CodingKey {
         case gatewayVersion = "gateway_version", macName = "mac_name", device, backend
@@ -292,6 +313,21 @@ public actor GatewayClient {
     }
 
     // MARK: Requests
+
+    public nonisolated var hasDirectEndpoints: Bool {
+        !pairing.baseURLs.isEmpty || (pairing.tlsFingerprint.map(MacPairing.isValidTLSFingerprint) == true)
+    }
+
+    public func activeDirectTransport() -> ActiveMacTransport? {
+        guard let preferredBase else { return nil }
+        return preferredBase.scheme == "https" ? .localWiFi : .tailscale
+    }
+
+    /// Probes or reuses the verified direct endpoint and returns whether it is Local Wi-Fi or Tailscale.
+    public func ensureReachable() async throws -> ActiveMacTransport {
+        let base = try await reachableBase()
+        return base.scheme == "https" ? .localWiFi : .tailscale
+    }
 
     public func hello() async throws -> GatewayHello {
         let (data, _) = try await send(path: "phone/v1/hello", method: "GET", timeout: 8)

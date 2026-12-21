@@ -1149,3 +1149,336 @@ private let sampleFingerprint = String(repeating: "a1b2c3d4", count: 8)
     #expect(hosts.contains("192.168.1.99"))
     #expect(!hosts.contains("8.8.8.8"))
 }
+
+// MARK: Option 2 — iCloud Private DB E2E Crypto, Pairing v2, Relay Client & Smart Failover
+
+private let sampleICloudKey = "ERERERERERERERERERERERERERERERERERERERERERE" // 32 bytes of 0x11, base64url no-pad
+
+/// In-memory thread-safe mock CloudKit record store for deterministic iCloud relay testing.
+private actor MockRelayRecordStore: RelayRecordStore {
+    var ensuredZones: [String] = []
+    var savedRequests: [RelayRecord] = []
+    var deletedIDs: [String] = []
+    private var responses: [String: [RelayRecord]] = [:]
+    private let responder: (@Sendable (RelayRecord) throws -> [RelayRecord])?
+
+    init(responder: (@Sendable (RelayRecord) throws -> [RelayRecord])? = nil) {
+        self.responder = responder
+    }
+
+    func ensureZone(named zoneName: String) async throws {
+        if !ensuredZones.contains(zoneName) { ensuredZones.append(zoneName) }
+    }
+
+    func save(_ record: RelayRecord) async throws {
+        savedRequests.append(record)
+        if let responder {
+            let replies = try responder(record)
+            responses[record.requestId, default: []].append(contentsOf: replies)
+        }
+    }
+
+    func fetchResponses(
+        macId: String,
+        deviceId: String,
+        requestId: String,
+        afterSeq: Int
+    ) async throws -> [RelayRecord] {
+        (responses[requestId] ?? [])
+            .filter { $0.macId == macId && $0.deviceId == deviceId && $0.seq > afterSeq }
+            .sorted { $0.seq < $1.seq }
+    }
+
+    func delete(recordIDs: [String]) async {
+        deletedIDs.append(contentsOf: recordIDs)
+        let idSet = Set(recordIDs)
+        for key in responses.keys {
+            responses[key]?.removeAll { idSet.contains($0.recordID) }
+        }
+    }
+}
+
+@Test func icloudRelayCryptoRoundtripAndAADTamperRejection() throws {
+    #expect(ICloudRelayCrypto.isValidKey(sampleICloudKey))
+    #expect(!ICloudRelayCrypto.isValidKey("too-short"))
+    #expect(!ICloudRelayCrypto.isValidKey(String(repeating: "+", count: 43)))
+
+    let meta = ICloudRelayCrypto.EnvelopeMetadata(
+        macId: "mac-uuid-1",
+        deviceId: "dev01",
+        requestId: "req-100",
+        direction: .phoneToMac,
+        seq: 0
+    )
+    let plaintext = Data(#"{"kind":"hello"}"#.utf8)
+    let sealed = try ICloudRelayCrypto.seal(plaintext, masterKeyBase64URL: sampleICloudKey, metadata: meta)
+    #expect(sealed != plaintext)
+    let opened = try ICloudRelayCrypto.open(sealed, masterKeyBase64URL: sampleICloudKey, metadata: meta)
+    #expect(opened == plaintext)
+
+    // Exact cross-platform AAD format matching macOS PhoneICloudCrypto.
+    #expect(String(data: ICloudRelayCrypto.associatedData(for: meta), encoding: .utf8)
+            == "harbor-ck-v1|mac-uuid-1|dev01|req-100|phone_to_mac|0")
+
+    // Single tampered byte MUST fail decryption.
+    var tampered = sealed
+    tampered[tampered.count - 1] ^= 0x01
+    #expect(throws: ICloudRelayCryptoError.openFailed) {
+        try ICloudRelayCrypto.open(tampered, masterKeyBase64URL: sampleICloudKey, metadata: meta)
+    }
+
+    // Wrong direction, deviceId, seq, or master key MUST fail authentication.
+    #expect(throws: ICloudRelayCryptoError.openFailed) {
+        try ICloudRelayCrypto.open(
+            sealed,
+            masterKeyBase64URL: sampleICloudKey,
+            metadata: .init(macId: "mac-uuid-1", deviceId: "dev01", requestId: "req-100", direction: .macToPhone, seq: 0)
+        )
+    }
+    #expect(throws: ICloudRelayCryptoError.openFailed) {
+        try ICloudRelayCrypto.open(
+            sealed,
+            masterKeyBase64URL: sampleICloudKey,
+            metadata: .init(macId: "mac-uuid-1", deviceId: "other-dev", requestId: "req-100", direction: .phoneToMac, seq: 0)
+        )
+    }
+    #expect(throws: ICloudRelayCryptoError.openFailed) {
+        try ICloudRelayCrypto.open(
+            sealed,
+            masterKeyBase64URL: sampleICloudKey,
+            metadata: .init(macId: "mac-uuid-1", deviceId: "dev01", requestId: "req-100", direction: .phoneToMac, seq: 1)
+        )
+    }
+    #expect(throws: ICloudRelayCryptoError.openFailed) {
+        try ICloudRelayCrypto.open(
+            sealed,
+            masterKeyBase64URL: "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+            metadata: meta
+        )
+    }
+}
+
+@Test func pairingV2ParsesCombinedLanAndICloudAndICloudOnly() throws {
+    let combinedLink = "harbor-pair://v2?lan_ip=192.168.1.42&lan_host=harbor-mac.local&tls_fp=\(sampleFingerprint)&port=8799&token=\(token)&mac=Adi%27s%20Mac&device_id=dev01&ck_key=\(sampleICloudKey)&ck_container=iCloud.com.harbor.assistant&ck_mac_id=mac-uuid-1"
+    let combined = try MacPairing.parse(combinedLink)
+    #expect(combined.hasICloudRelay)
+    #expect(combined.icloudKey == sampleICloudKey)
+    #expect(combined.icloudContainer == "iCloud.com.harbor.assistant")
+    #expect(combined.icloudMacId == "mac-uuid-1")
+    #expect(combined.transportSummary == "Local Wi-Fi (Encrypted) + iCloud")
+
+    let icloudOnlyLink = "harbor-pair://v2?port=8799&token=\(token)&mac=Adi%27s%20Mac&device_id=dev01&ck_key=\(sampleICloudKey)&ck_container=iCloud.com.harbor.assistant&ck_mac_id=mac-uuid-1"
+    let icloudOnly = try MacPairing.parse(icloudOnlyLink)
+    #expect(icloudOnly.hasICloudRelay)
+    #expect(icloudOnly.baseURLs.isEmpty)
+    #expect(icloudOnly.transportSummary == "iCloud (End-to-End Encrypted)")
+    #expect(icloudOnly.addressDescription == "iCloud (End-to-End Encrypted)")
+
+    // Malformed ck_key or unsafe ck_container or missing ck_mac_id MUST be rejected.
+    #expect(throws: MacPairing.ParseError.missingToken) {
+        try MacPairing.parse("harbor-pair://v2?port=8799&token=\(token)&device_id=dev01&ck_key=bad&ck_mac_id=mac-1")
+    }
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?port=8799&token=\(token)&device_id=dev01&ck_key=\(sampleICloudKey)&ck_container=evil.container&ck_mac_id=mac-1")
+    }
+    #expect(throws: MacPairing.ParseError.unsafeAddress) {
+        try MacPairing.parse("harbor-pair://v2?port=8799&token=\(token)&device_id=dev01&ck_key=\(sampleICloudKey)")
+    }
+}
+
+@Test func icloudRelayClientEncryptedHelloAgentStreamAndApproveRoundtrip() async throws {
+    let macId = "mac-uuid-9"
+    let deviceId = "dev09"
+    let pairing = MacPairing(
+        host: nil,
+        ip: nil,
+        port: 8799,
+        macName: "Adi's Mac",
+        token: token,
+        deviceId: deviceId,
+        icloudKey: sampleICloudKey,
+        icloudContainer: ICloudRelayCrypto.defaultContainerID,
+        icloudMacId: macId
+    )
+
+    let seenApproveScope = Box<String?>(nil)
+    let store = MockRelayRecordStore { reqRecord in
+        let inMeta = ICloudRelayCrypto.EnvelopeMetadata(
+            macId: reqRecord.macId,
+            deviceId: reqRecord.deviceId,
+            requestId: reqRecord.requestId,
+            direction: .phoneToMac,
+            seq: reqRecord.seq
+        )
+        let plain = try ICloudRelayCrypto.open(reqRecord.ciphertext, masterKeyBase64URL: sampleICloudKey, metadata: inMeta)
+        let decoded = try JSONDecoder().decode(RelayRequestPayload.self, from: plain)
+
+        func sealReply(_ payload: RelayResponsePayload, seq: Int) throws -> RelayRecord {
+            let outMeta = ICloudRelayCrypto.EnvelopeMetadata(
+                macId: macId,
+                deviceId: deviceId,
+                requestId: reqRecord.requestId,
+                direction: .macToPhone,
+                seq: seq
+            )
+            let cipher = try ICloudRelayCrypto.seal(try JSONEncoder().encode(payload), masterKeyBase64URL: sampleICloudKey, metadata: outMeta)
+            return RelayRecord(
+                recordID: "res-\(reqRecord.requestId)-\(seq)",
+                macId: macId,
+                deviceId: deviceId,
+                requestId: reqRecord.requestId,
+                direction: .macToPhone,
+                seq: seq,
+                ciphertext: cipher
+            )
+        }
+
+        switch decoded.kind {
+        case "hello":
+            return [try sealReply(
+                RelayResponsePayload(kind: "hello", macName: "Adi's Mac", backendReachable: true, deviceName: "My iPhone", isFinal: true),
+                seq: 0
+            )]
+        case "agent":
+            return [
+                try sealReply(RelayResponsePayload(kind: "events", events: [.init(type: "session", id: "s-99"), .init(type: "delta", text: "Hello ")], isFinal: false), seq: 0),
+                try sealReply(RelayResponsePayload(kind: "events", events: [.init(type: "delta", text: "from iCloud!"), .init(type: "done")], isFinal: true), seq: 1),
+            ]
+        case "approve":
+            seenApproveScope.value = decoded.scope
+            return [try sealReply(RelayResponsePayload(kind: "approve_result", ok: true, isFinal: true), seq: 0)]
+        default:
+            return []
+        }
+    }
+
+    let client = try ICloudRelayClient(pairing: pairing, store: store, pollInterval: .milliseconds(5), helloTimeout: .seconds(5), turnTimeout: .seconds(5))
+    let hello = try await client.hello()
+    #expect(hello.macName == "Adi's Mac")
+    #expect(hello.backend.reachable)
+
+    var streamed: [ChatEvent] = []
+    for try await event in client.agent(prompt: "Hi over 5G", sessionId: nil) {
+        streamed.append(event)
+    }
+    #expect(streamed == [.session("s-99"), .delta("Hello "), .delta("from iCloud!"), .done])
+
+    // Even if caller passes .always, iCloud client MUST clamp to "once".
+    try await client.approve(approvalRequest(), approved: true, scope: .always)
+    #expect(seenApproveScope.value == "once")
+
+    // Consumed response records are deleted promptly.
+    let deleted = await store.deletedIDs
+    #expect(deleted.count >= 4)
+}
+
+@Test func smartMacTransportSeamlesslyFailsOverToICloudOnUnreachableAndNeverOnSecurityError() async throws {
+    let macId = "mac-smart-1"
+    let deviceId = "dev-smart-1"
+    let portUnreachable = 18_895
+    let pairing = MacPairing(
+        host: nil,
+        ip: nil,
+        port: portUnreachable,
+        macName: "Adi's Mac",
+        token: token,
+        lanIP: "192.168.1.42",
+        lanHost: nil,
+        tlsFingerprint: sampleFingerprint,
+        deviceId: deviceId,
+        icloudKey: sampleICloudKey,
+        icloudContainer: ICloudRelayCrypto.defaultContainerID,
+        icloudMacId: macId
+    )
+
+    func makeEchoStore() -> MockRelayRecordStore {
+        MockRelayRecordStore { reqRecord in
+            let inMeta = ICloudRelayCrypto.EnvelopeMetadata(
+                macId: reqRecord.macId,
+                deviceId: reqRecord.deviceId,
+                requestId: reqRecord.requestId,
+                direction: .phoneToMac,
+                seq: reqRecord.seq
+            )
+            let plain = try ICloudRelayCrypto.open(reqRecord.ciphertext, masterKeyBase64URL: sampleICloudKey, metadata: inMeta)
+            let decoded = try JSONDecoder().decode(RelayRequestPayload.self, from: plain)
+            let outMeta = ICloudRelayCrypto.EnvelopeMetadata(
+                macId: macId,
+                deviceId: deviceId,
+                requestId: reqRecord.requestId,
+                direction: .macToPhone,
+                seq: 0
+            )
+            let resp: RelayResponsePayload = decoded.kind == "hello"
+                ? RelayResponsePayload(kind: "hello", macName: "Adi's Mac", backendReachable: true, deviceName: "iPhone", isFinal: true)
+                : RelayResponsePayload(kind: "events", events: [.init(type: "delta", text: "via-icloud"), .init(type: "done")], isFinal: true)
+            let cipher = try ICloudRelayCrypto.seal(try JSONEncoder().encode(resp), masterKeyBase64URL: sampleICloudKey, metadata: outMeta)
+            return [RelayRecord(recordID: "res-\(reqRecord.requestId)-0", macId: macId, deviceId: deviceId, requestId: reqRecord.requestId, direction: .macToPhone, seq: 0, ciphertext: cipher)]
+        }
+    }
+
+    // 1. Direct LAN returns 503/unreachable (no answer) -> seamlessly fails over to iCloud!
+    let unreachableGateway = GatewayClient(
+        pairing: pairing,
+        session: URLSession(configuration: StubProtocol.configuration(port: portUnreachable) { _ in
+            StubReply(status: 503, body: Data())
+        }),
+        discoverer: { _, _ in [] }
+    )
+    let icloudStore1 = makeEchoStore()
+    let icloudClient1 = try ICloudRelayClient(pairing: pairing, store: icloudStore1, pollInterval: .milliseconds(5), helloTimeout: .seconds(5), turnTimeout: .seconds(5))
+    let smart1 = SmartMacTransport(pairing: pairing, gateway: unreachableGateway, icloud: icloudClient1)
+    let (hello1, transport1) = try await smart1.hello()
+    #expect(hello1.macName == "Adi's Mac")
+    #expect(transport1 == .iCloud)
+
+    var events: [ChatEvent] = []
+    for try await event in smart1.agent(prompt: "hello from cellular", sessionId: nil) {
+        events.append(event)
+    }
+    #expect(events == [.delta("via-icloud"), .done])
+
+    // 2. Direct LAN answers with wrong ping proof (.unverified) -> MUST NOT fail over to iCloud!
+    let portUnverified = 18_896
+    let pairingUnverified = MacPairing(
+        host: nil, ip: nil, port: portUnverified, macName: "Adi's Mac", token: token,
+        lanIP: "192.168.1.42", tlsFingerprint: sampleFingerprint, deviceId: deviceId,
+        icloudKey: sampleICloudKey, icloudContainer: ICloudRelayCrypto.defaultContainerID, icloudMacId: macId
+    )
+    let unverifiedGateway = GatewayClient(
+        pairing: pairingUnverified,
+        session: URLSession(configuration: StubProtocol.configuration(port: portUnverified) { _ in
+            StubReply(status: 200, body: pingAnswer([String(repeating: "0", count: 64)]))
+        }),
+        discoverer: { _, _ in [] }
+    )
+    let icloudStore2 = makeEchoStore()
+    let icloudClient2 = try ICloudRelayClient(pairing: pairingUnverified, store: icloudStore2, pollInterval: .milliseconds(5))
+    let smart2 = SmartMacTransport(pairing: pairingUnverified, gateway: unverifiedGateway, icloud: icloudClient2)
+    await #expect(throws: GatewayError.unverified) {
+        _ = try await smart2.hello()
+    }
+    #expect(await icloudStore2.savedRequests.isEmpty)
+
+    // 3. Direct LAN proves ping but rejects token with 401 (.unauthorized) -> MUST NOT fail over to iCloud!
+    let portUnauth = 18_897
+    let pairingUnauth = MacPairing(
+        host: nil, ip: nil, port: portUnauth, macName: "Adi's Mac", token: token,
+        lanIP: "192.168.1.42", tlsFingerprint: sampleFingerprint, deviceId: deviceId,
+        icloudKey: sampleICloudKey, icloudContainer: ICloudRelayCrypto.defaultContainerID, icloudMacId: macId
+    )
+    let unauthGateway = GatewayClient(
+        pairing: pairingUnauth,
+        session: URLSession(configuration: StubProtocol.configuration(port: portUnauth) { request in
+            request.url!.path == "/phone/v1/ping" ? proved(request) : StubReply(status: 401, body: Data())
+        }),
+        discoverer: { _, _ in [] }
+    )
+    let icloudStore3 = makeEchoStore()
+    let icloudClient3 = try ICloudRelayClient(pairing: pairingUnauth, store: icloudStore3, pollInterval: .milliseconds(5))
+    let smart3 = SmartMacTransport(pairing: pairingUnauth, gateway: unauthGateway, icloud: icloudClient3)
+    await #expect(throws: GatewayError.unauthorized) {
+        _ = try await smart3.hello()
+    }
+    #expect(await icloudStore3.savedRequests.isEmpty)
+}

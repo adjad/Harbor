@@ -27,6 +27,7 @@ final class AppModel {
 
     private(set) var pairing: MacPairing?
     private(set) var macStatus: MacStatus = .notPaired
+    private(set) var activeTransport: ActiveMacTransport?
     var cloudSettings: CloudSettings {
         didSet { save(cloudSettings, key: Keys.cloud) }
     }
@@ -45,7 +46,7 @@ final class AppModel {
 
     private let defaults = UserDefaults.standard
     private let store: ConversationStore?
-    private var gatewayClient: GatewayClient?
+    private var macTransport: SmartMacTransport?
     private var turn: Task<Void, Never>?
     /// The message the running turn writes into, so a late approval result can leave a note on it.
     @ObservationIgnored private var activeAnswer: (conversation: UUID, message: UUID)?
@@ -60,7 +61,7 @@ final class AppModel {
         static let cloudConsent = "cloud-consent-hosts"
     }
 
-    /// Persisted pairing fields; the token itself lives in the Keychain.
+    /// Persisted pairing fields; the gateway token and iCloud E2E key live strictly in the Keychain.
     private struct StoredPairing: Codable {
         var host: String?
         var ip: String?
@@ -71,6 +72,8 @@ final class AppModel {
         var tlsFingerprint: String?
         var bonjourName: String?
         var deviceId: String?
+        var icloudContainer: String?
+        var icloudMacId: String?
     }
 
     init() {
@@ -78,6 +81,7 @@ final class AppModel {
         let storedEngine = EngineKind(rawValue: UserDefaults.standard.string(forKey: Keys.engine) ?? "")
         var restored: MacPairing?
         if let stored = Self.load(StoredPairing.self, key: Keys.pairing), let token = Keychain.read(.macToken) {
+            let icloudKey = Keychain.read(.macICloudKey)
             restored = MacPairing(
                 host: stored.host,
                 ip: stored.ip,
@@ -88,7 +92,10 @@ final class AppModel {
                 lanHost: stored.lanHost,
                 tlsFingerprint: stored.tlsFingerprint,
                 bonjourName: stored.bonjourName,
-                deviceId: stored.deviceId
+                deviceId: stored.deviceId,
+                icloudKey: icloudKey,
+                icloudContainer: stored.icloudContainer,
+                icloudMacId: stored.icloudMacId
             )
         }
         // Never start in Mac mode with no Mac paired: pick what this iPhone can actually do.
@@ -102,7 +109,7 @@ final class AppModel {
             && restored == nil && saved.isEmpty
         if let restored {
             pairing = restored
-            gatewayClient = GatewayClient(pairing: restored)
+            macTransport = SmartMacTransport(pairing: restored)
             macStatus = .checking
         }
     }
@@ -215,17 +222,20 @@ final class AppModel {
         activeAnswer = (conversation.id, answer.id)
         openApprovals = []
         let conversationID = conversation.id
-        let client = gatewayClient
+        let transport = macTransport
         let stream = engineImpl.run(prompt: prompt, history: history, remoteSessionId: conversation.remoteSessionId)
         turn = Task { [weak self] in
             do {
                 for try await event in stream {
                     self?.apply(event, conversation: conversationID, answer: answer.id)
                 }
+                if let transport, self?.macTransport === transport {
+                    self?.activeTransport = await transport.activeTransport()
+                }
             } catch {
                 self?.update(conversationID, answer.id) { $0.failure = error.localizedDescription }
                 // Only about the pairing this turn used, not one made or removed since.
-                if error as? GatewayError == .unauthorized, self?.gatewayClient === client {
+                if error as? GatewayError == .unauthorized, self?.macTransport === transport {
                     self?.macStatus = .problem(error.localizedDescription)
                 }
             }
@@ -241,10 +251,10 @@ final class AppModel {
 
     func answer(_ request: ApprovalRequest, approved: Bool, scope: ApprovalScope = .once) {
         pendingApproval = nil
-        guard let gatewayClient else { return }
+        guard let macTransport else { return }
         Task {
             do {
-                try await gatewayClient.approve(request, approved: approved, scope: scope)
+                try await macTransport.approve(request, approved: approved, scope: scope)
                 openApprovals.remove(request.id)
             } catch GatewayError.requestEnded {
                 // Resolved elsewhere or timed out: there is nothing left to answer.
@@ -274,8 +284,8 @@ final class AppModel {
     private func makeEngine() throws -> any ChatEngine {
         switch engine {
         case .mac:
-            guard let gatewayClient else { throw GatewayError.unreachable }
-            return MacEngine(gateway: gatewayClient)
+            guard let macTransport else { throw GatewayError.unreachable }
+            return MacEngine(transport: macTransport)
         case .cloud:
             guard let key = Keychain.read(.cloudKey) else { throw CloudSettings.Problem.missingKey }
             _ = try cloudSettings.completionsURL()
@@ -389,6 +399,15 @@ final class AppModel {
             macStatus = .problem("Couldn't save the pairing in the Keychain (error \(status)).")
             return
         }
+        if let icloudKey = offer.icloudKey {
+            let ckStatus = Keychain.write(icloudKey, for: .macICloudKey)
+            guard ckStatus == errSecSuccess else {
+                macStatus = .problem("Couldn't save the iCloud encryption key in the Keychain (error \(ckStatus)).")
+                return
+            }
+        } else {
+            Keychain.delete(.macICloudKey)
+        }
         save(
             StoredPairing(
                 host: offer.host,
@@ -399,36 +418,43 @@ final class AppModel {
                 lanHost: offer.lanHost,
                 tlsFingerprint: offer.tlsFingerprint,
                 bonjourName: offer.bonjourName,
-                deviceId: offer.deviceId
+                deviceId: offer.deviceId,
+                icloudContainer: offer.icloudContainer,
+                icloudMacId: offer.icloudMacId
             ),
             key: Keys.pairing
         )
         pairing = offer
-        gatewayClient = GatewayClient(pairing: offer)
+        activeTransport = nil
+        macTransport = SmartMacTransport(pairing: offer)
         engine = .mac
         Task { await refreshMac() }
     }
 
     func unpair() {
         Keychain.delete(.macToken)
+        Keychain.delete(.macICloudKey)
         defaults.removeObject(forKey: Keys.pairing)
         pairing = nil
-        gatewayClient = nil
+        macTransport = nil
+        activeTransport = nil
         macStatus = .notPaired
     }
 
-    var gateway: GatewayClient? { gatewayClient }
+    var gateway: GatewayClient? { macTransport?.gateway }
 
     func refreshMac() async {
-        guard let client = gatewayClient else { macStatus = .notPaired; return }
+        guard let transport = macTransport else { macStatus = .notPaired; activeTransport = nil; return }
         macStatus = .checking
         do {
-            let hello = try await client.hello()
+            let (hello, active) = try await transport.hello()
             // Unpaired or paired again while this check ran: its answer is about a pairing that's gone.
-            guard gatewayClient === client else { return }
+            guard macTransport === transport else { return }
+            activeTransport = active
             macStatus = hello.backend.reachable ? .connected(hello.macName) : .backendDown(hello.macName)
         } catch {
-            guard gatewayClient === client else { return }
+            guard macTransport === transport else { return }
+            activeTransport = nil
             macStatus = .problem(error.localizedDescription)
         }
     }

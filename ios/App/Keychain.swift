@@ -6,6 +6,7 @@ import Security
 enum Keychain {
     enum Item: String {
         case macToken = "mac-gateway-token"
+        case macICloudKey = "mac-icloud-e2e-key"
         case cloudKey = "cloud-api-key"
     }
 

@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode
 from service import gateway_link, hostplatform
 
 from . import DEFAULT_BACKEND, DEFAULT_PORT
+from . import icloud
 from . import qr as qrmod
 from . import tailscale, tls
 from .backend import default_backend, linux_problem, parse_backend
@@ -73,8 +74,11 @@ def build_pair_v2_url(
     lan_host: str | None = None,
     tls_fp: str | None = None,
     bonjour: str | None = None,
+    ck_key: str | None = None,
+    ck_container: str | None = None,
+    ck_mac_id: str | None = None,
 ) -> str:
-    """Build a v2 pairing link carrying pinned-TLS LAN endpoints and optional Tailscale fallback."""
+    """Build a v2 pairing link carrying pinned-TLS LAN endpoints, optional iCloud E2E, and optional Tailscale."""
     params: list[tuple[str, str]] = []
     for key, value in (
         ("lan_ip", lan_ip),
@@ -87,6 +91,9 @@ def build_pair_v2_url(
         ("token", token),
         ("mac", mac),
         ("device_id", device_id),
+        ("ck_key", ck_key),
+        ("ck_container", ck_container),
+        ("ck_mac_id", ck_mac_id),
     ):
         if value:
             params.append((key, value))
@@ -293,7 +300,9 @@ def cmd_devices(_args: argparse.Namespace) -> int:
 
 def cmd_revoke(args: argparse.Namespace) -> int:
     try:
-        removed = DeviceStore(state_dir()).revoke(args.id)
+        directory = state_dir()
+        removed = DeviceStore(directory).revoke(args.id)
+        icloud.ICloudKeyStore(directory).revoke(args.id)
     except (StoreError, OSError) as exc:
         return _err(str(exc))
     if not removed:
