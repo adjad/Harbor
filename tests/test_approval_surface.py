@@ -394,3 +394,19 @@ def test_a_malformed_one_tap_answer_is_422(upstream, log, body):
                                      base_url="http://127.0.0.1:8765") as client:
             return await client.post(DECIDE, headers=APP, json=body)
     assert asyncio.run(scenario()).status_code == 422
+
+
+def test_the_gateway_key_cannot_say_always_on_a_backend_that_requires_no_key(upstream, log, monkeypatch):
+    # With no app key required, AppKeyGuard does not read the body (local_http._gateway_approval);
+    # the route itself still refuses the phone's "always".
+    from service.safety import grants
+    recorded = []
+    monkeypatch.setattr(grants, "grant", lambda *a, **k: recorded.append(a))
+    monkeypatch.setattr(credential_pipe, "_app_launch", False)
+    monkeypatch.setattr(credential_pipe, "_app_key", None)
+    assert credential_pipe.app_key_state()[0] is False
+    key = gateway_link.ensure_secret()
+    reply, verdict = upstream.answer({GATEWAY_KEY_HEADER: key}, scope="always")
+    assert reply.status_code == 403 and "once" in reply.json()["detail"]
+    assert verdict is None and recorded == []
+    assert [row["answer"] for row in log()] == ["cancelled"]

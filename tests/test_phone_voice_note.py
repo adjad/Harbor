@@ -32,8 +32,12 @@ class Hub:
         self.events.append(event)
 
 
+LOCAL = object()
+
+
 @pytest.fixture
 def day(monkeypatch):
+    monkeypatch.setattr(voice, "local_ears", lambda: (LOCAL, "local-model"))
     store, hub = Store(), Hub()
     monkeypatch.setattr(main, "assistant_store", store)
     monkeypatch.setattr(main, "assistant_hub", hub)
@@ -91,3 +95,67 @@ def test_a_note_that_cannot_be_heard_adds_nothing(day, monkeypatch, outcome, sta
         asyncio.run(main.voice_note({"audio": "UklGRg=="}))
     assert caught.value.status_code == status
     assert store.added == [] and hub.events == []
+
+
+def test_a_note_is_heard_by_the_local_model(day, monkeypatch):
+    seen = []
+
+    async def transcribe(audio, *, client=None, model=None):
+        seen.append((client, model))
+        return "water the plants"
+    monkeypatch.setattr(voice, "transcribe", transcribe)
+    asyncio.run(main.voice_note({"audio": "UklGRg=="}))
+    assert seen == [(LOCAL, "local-model")]
+
+
+class Cloud:
+    managed = False
+
+
+def test_a_cloud_ask_model_never_hears_a_note(monkeypatch):
+    from service.inference import remote_policy
+    monkeypatch.setattr(voice, "_linux_ears", lambda: None)
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: object())
+    with pytest.raises(voice.VoiceUnavailable) as caught:
+        voice.local_ears()
+    assert "only on this Mac" in str(caught.value)
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    monkeypatch.setattr(voice, "_resolve", lambda: (Cloud(), "cloud-model"))
+    with pytest.raises(voice.VoiceUnavailable):
+        voice.local_ears()
+
+
+def test_the_route_refuses_without_local_ears_and_sends_nothing(monkeypatch):
+    def refuse():
+        raise voice.VoiceUnavailable(voice.PHONE_NOTE_LOCAL_ONLY)
+    sent = []
+
+    async def transcribe(*a, **k):
+        sent.append(a)
+        return "x"
+    monkeypatch.setattr(voice, "local_ears", refuse)
+    monkeypatch.setattr(voice, "transcribe", transcribe)
+    store = Store()
+    monkeypatch.setattr(main, "assistant_store", store)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(main.voice_note({"audio": "UklGRg=="}))
+    assert caught.value.status_code == 409 and sent == [] and store.added == []
+
+
+def test_the_backend_caps_a_note_body_at_the_clip_limit():
+    from starlette.testclient import TestClient
+    from service import local_http
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+    limit = local_http._LIMITED_PATHS["/voice/note"]
+    # A full 30.5 s clip as base64 fits; well beyond it does not.
+    assert (voice._MAX_BYTES * 4) // 3 + 1024 < limit < 2 * 1024 * 1024
+    client = TestClient(local_http.BodyLimit(app))
+    assert client.post("/voice/note", content=b"x" * ((voice._MAX_BYTES * 4) // 3)).status_code == 200
+    too_big = client.post("/voice/note", content=b"x" * (limit + 1))
+    assert too_big.status_code == 413 and "30 seconds" in too_big.json()["detail"]
+    assert reached == ["/voice/note"]

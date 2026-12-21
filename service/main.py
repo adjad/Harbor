@@ -6170,7 +6170,10 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     # once, like one on the phone gateway's key (refused in service/local_http.py).
     from service.agent.approver import PHONE_ONCE_ONLY, answer_surface, from_phone_relay, note_in_trace
     relay = from_phone_relay(body)
-    if relay and scope == "always":
+    # The gateway's key is refused "always" before this route too (local_http._gateway_approval),
+    # but only while the backend requires the app key; this holds on a backend that doesn't.
+    from service.gateway_link import answering_by_phone
+    if (relay or answering_by_phone()) and scope == "always":
         raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
     surface = answer_surface(body.get("surface"), relay=relay)
     # Route to the exact request that raised the card. Action ids are not unique
@@ -6233,12 +6236,15 @@ async def approvals_decide(request_id: str, body: dict[str, Any]) -> dict[str, A
 @app.post("/voice/note")
 async def voice_note(body: dict[str, Any]) -> dict[str, Any]:
     """A short spoken note from the iPhone, heard on this Mac and kept as a reminder on
-    today's Day. `audio` is a base64 16-bit PCM WAV of at most 30 s, heard by the same
-    model and under the same rules as the notch's voice input (service/voice.py), and
-    no copy of it is kept. The words are saved as the person's note; nothing acts on them."""
+    today's Day. `audio` is a base64 16-bit PCM WAV of at most 30 s, heard by the Ask
+    model's own ears on this computer only (voice.local_ears): unlike the notch's voice
+    input, never by a cloud model, even in cloud-everything mode; without a local model
+    that can hear, the note is refused (409). No copy is kept. The words are saved as the
+    person's note; nothing acts on them."""
     from service import voice
     try:
-        text = await voice.transcribe(body.get("audio"))
+        client, model = voice.local_ears()
+        text = await voice.transcribe(body.get("audio"), client=client, model=model)
     except voice.VoiceUnavailable as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:
