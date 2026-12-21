@@ -30,6 +30,10 @@ if _reset_os.environ.get("HARBOR_LAUNCH_NONCE"):
     # They move in here, before any import resolves the engine's folder (service/vault.py).
     from service.vault import move_engine_state_in as _move_engine_state_in
     _move_engine_state_in()
+    # The per-store SQLite files move into harbor_core/memory/cache.db, before any store
+    # opens; only this backend migrates (service/storage/consolidate.py).
+    from service.storage.consolidate import enable as _enable_consolidation
+    _enable_consolidation()
 
 # Launch timing ([lifecycle] lines): from here, right after the reset pass, through
 # every other import.
@@ -628,10 +632,10 @@ async def lifespan(app: FastAPI):
     # a fresh install has nothing to purge, and a failure here must not block
     # startup.
     try:
-        from service.paths import MOE_DIR
+        from service.research.store import has_research_data
         if (not isinstance(research_manager, _LazyResearchManager)
                 or research_manager._target is not None
-                or (MOE_DIR / "research.db").exists()):
+                or has_research_data()):
             research_manager.store.purge_stale_bodies()
         research_cache.purge_older_than()
     except Exception:  # noqa: BLE001

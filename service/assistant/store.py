@@ -28,7 +28,8 @@ from pathlib import Path
 from service.publication_authority import (Authority, LIVE_CLOCK, Witness, revocation,
     PublicationLease, PublicationUnavailable, owned_write, assert_mutation_allowed)
 from service.assistant.recovery import recovery_guidance
-from service.paths import MOE_DIR, private_sqlite_file
+from service.paths import CORE_DB, MOE_DIR, private_sqlite_file  # noqa: F401
+from service.storage.consolidate import has_table as _has_table, resolve as _resolve_db
 
 # Most undated reminders one native snapshot may carry. The app sends at most this many
 # plus the TRUE total, so the backend can tell a complete list from a truncated one.
@@ -187,7 +188,7 @@ def _source_counts(rows: list[dict]) -> dict[str, int]:
     return counts
 
 
-DB_PATH = MOE_DIR / "assistant.db"
+DB_PATH = CORE_DB              # was ~/.moe/assistant.db (service/storage/consolidate.py)
 _log = logging.getLogger(__name__)
 
 # What Harbor says on its own, which can wait out quiet hours in this store with the words of
@@ -456,10 +457,10 @@ class CommittedNudge:
 class AssistantStore:
     def __init__(self, path: Path = DB_PATH) -> None:
         assert_mutation_allowed()
-        path = path.expanduser().resolve()
+        path = _resolve_db("assistant", Path(path).expanduser()).resolve()
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        new_file = not path.exists() or path.stat().st_size == 0
+        new_file = not _has_table(path, "commitments")
         private_sqlite_file(path)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row

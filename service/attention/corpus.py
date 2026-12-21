@@ -291,13 +291,18 @@ def freeze_snapshot(moe_dir: Path, out_dir: Path, *, now: float | None = None) -
         files[name] = _sha256(out_dir / name)
 
     commitments: list[dict] = []
-    db_path = moe_dir / "assistant.db"
+    from service.storage.consolidate import locate
+    db_path = locate("assistant", moe_dir)   # harbor_core.db, or assistant.db before the move
     if db_path.exists():
         # Read-only URI: freezing must never touch the live store.
-        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
         try:
             db.row_factory = sqlite3.Row
-            commitments = [dict(r) for r in db.execute("SELECT * FROM commitments")]
+            try:
+                commitments = [dict(r) for r in db.execute("SELECT * FROM commitments")]
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc):   # a shared file the store never used
+                    raise
         finally:
             db.close()
     _private_write(out_dir / "commitments.json",

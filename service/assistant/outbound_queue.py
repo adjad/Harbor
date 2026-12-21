@@ -34,9 +34,10 @@ import uuid
 from pathlib import Path
 
 from service import hostplatform
-from service.paths import MOE_DIR, private_sqlite_file
+from service.paths import CORE_DB, MOE_DIR, private_sqlite_file  # noqa: F401
+from service.storage.consolidate import resolve as _resolve_db
 
-DB_PATH = MOE_DIR / "assistant.db"
+DB_PATH = CORE_DB              # was ~/.moe/assistant.db (service/storage/consolidate.py)
 
 # How late a due send may fire. Beyond this it's marked `missed` rather than
 # delivered — see the module docstring. 30 minutes is deliberately short: the
@@ -69,11 +70,12 @@ CREATE INDEX IF NOT EXISTS idx_sched_due ON scheduled_sends(status, when_ts);
 
 class OutboundQueue:
     def __init__(self, path: Path = DB_PATH) -> None:
+        path = _resolve_db("assistant", path)    # its tables lived in assistant.db
         path.parent.mkdir(parents=True, exist_ok=True)
         private_sqlite_file(path)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        # This shares assistant.db with the store, and the setting is per connection.
+        # This shares its file with the assistant store, and the setting is per connection.
         self._db.execute("PRAGMA secure_delete=ON")
         self._db.executescript(_SCHEMA)
         # CREATE TABLE IF NOT EXISTS will not add a column to a database made

@@ -51,9 +51,10 @@ import json
 import hashlib
 from pathlib import Path
 
-from service.paths import MOE_DIR, private_sqlite_file
+from service.paths import CORE_DB, MOE_DIR, private_sqlite_file  # noqa: F401
+from service.storage.consolidate import has_table as _has_table, resolve as _resolve_db
 
-DB_PATH = MOE_DIR / "sessions.db"
+DB_PATH = CORE_DB              # was ~/.moe/sessions.db (service/storage/consolidate.py)
 _log = logging.getLogger(__name__)
 
 _SCHEMA = """
@@ -118,8 +119,9 @@ _FTS = "memory_turn_fts"
 
 class SessionStore:
     def __init__(self, path: Path = DB_PATH) -> None:
+        path = _resolve_db("sessions", path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        new_file = not path.exists() or path.stat().st_size == 0
+        new_file = not _has_table(path, "sessions")
         private_sqlite_file(path)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row

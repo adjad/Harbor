@@ -141,7 +141,8 @@ def digest(data: bytes) -> str:
 
 
 def _db_path() -> Path:
-    return paths.moe_dir() / "cache" / "attachment_text.db"
+    from service.storage.consolidate import resolve
+    return resolve("attachment_text", paths.cache_db())   # was cache/attachment_text.db
 
 
 def _valid_digest(value: object) -> bool:

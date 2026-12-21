@@ -127,6 +127,10 @@ _NEVER_READ = [
     "~/.moe/sessions.db", "~/.moe/sessions.db-wal", "~/.moe/sessions.db-shm", "~/.moe/sessions.db-journal",
     "~/.moe/facts.db", "~/.moe/facts.db-wal", "~/.moe/facts.db-shm", "~/.moe/facts.db-journal",
     "~/.moe/assistant.db", "~/.moe/assistant.db-wal", "~/.moe/assistant.db-shm", "~/.moe/assistant.db-journal",
+    # the consolidated stores (service/storage/consolidate.py) and the older files' archive
+    *(f"~/.moe/{name}{sidecar}" for name in ("harbor_core.db", "harbor_memory.db", "harbor_cache.db")
+      for sidecar in ("", "-wal", "-shm", "-journal")),
+    "~/.moe/.migrated-legacy",
     "~/.moe/gmail.json", "~/.moe/mcp.json", "~/.moe/google_workspace", "~/.moe/grants.json",
     "~/.moe/access_mode.json", "~/.moe/act_for_me.json", "~/.moe/act_for_me_asked.json",
     "~/.moe/phone_gateway",
@@ -138,6 +142,9 @@ _NEVER_READ_HARBOR = [
     "sessions.db", "sessions.db-wal", "sessions.db-shm", "sessions.db-journal",
     "facts.db", "facts.db-wal", "facts.db-shm", "facts.db-journal",
     "assistant.db", "assistant.db-wal", "assistant.db-shm", "assistant.db-journal",
+    *(f"{name}{sidecar}" for name in ("harbor_core.db", "harbor_memory.db", "harbor_cache.db")
+      for sidecar in ("", "-wal", "-shm", "-journal")),
+    ".migrated-legacy",
     "gmail.json", "mcp.json", "google_workspace", "grants.json", "access_mode.json",
     "act_for_me.json", "act_for_me_asked.json",
     # the phone gateway's link key and paired-device secrets (pentest #20)

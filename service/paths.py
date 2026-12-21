@@ -35,6 +35,53 @@ def moe_dir() -> Path:
 MOE_DIR = moe_dir()
 
 
+# Harbor's SQLite state lives in three files (service/storage/consolidate.py moves the
+# older per-store files into them once). Each store still keeps its own tables; only
+# the file they live in changed.
+CORE_DB_NAME = "harbor_core.db"        # chats, commitments, daily-workspace, research, attention
+MEMORY_DB_NAME = "harbor_memory.db"    # remembered facts and the mail memory
+CACHE_DB_NAME = "harbor_cache.db"      # rebuildable: text read out of attachments
+CONSOLIDATED_DB_NAMES = (CORE_DB_NAME, MEMORY_DB_NAME, CACHE_DB_NAME)
+CORE_DB = MOE_DIR / CORE_DB_NAME
+MEMORY_DB = MOE_DIR / MEMORY_DB_NAME
+CACHE_DB = MOE_DIR / CACHE_DB_NAME
+
+# Compatibility aliases: the file each store used before, relative to the home folder,
+# and the consolidated file its tables moved into. Read by the migrator, by
+# consolidate.locate() for read-only readers, and by the protected-path lists, which keep
+# naming the old files while a not-yet-migrated copy may still exist.
+LEGACY_DBS: dict[str, tuple[str, str]] = {
+    "sessions": ("sessions.db", CORE_DB_NAME),
+    "assistant": ("assistant.db", CORE_DB_NAME),
+    "daily_workspace": ("daily-workspace/state.sqlite3", CORE_DB_NAME),
+    "research": ("research.db", CORE_DB_NAME),
+    "attention_ledger": ("attention/ledger.db", CORE_DB_NAME),
+    "facts": ("facts.db", MEMORY_DB_NAME),
+    "mail_memory": ("mail_memory/mail_memory.db", MEMORY_DB_NAME),
+    "attachment_text": ("cache/attachment_text.db", CACHE_DB_NAME),
+}
+# The folder legacy files are moved into after their rows are verified in the new file;
+# removed again at a later start (consolidate.prune_archive).
+MIGRATED_LEGACY_DIR_NAME = ".migrated-legacy"
+
+
+def core_db(home: str | os.PathLike[str] | None = None) -> Path:
+    return (Path(home) if home is not None else moe_dir()) / CORE_DB_NAME
+
+
+def memory_db(home: str | os.PathLike[str] | None = None) -> Path:
+    return (Path(home) if home is not None else moe_dir()) / MEMORY_DB_NAME
+
+
+def cache_db(home: str | os.PathLike[str] | None = None) -> Path:
+    return (Path(home) if home is not None else moe_dir()) / CACHE_DB_NAME
+
+
+def legacy_db(source: str, home: str | os.PathLike[str] | None = None) -> Path:
+    """The file `source` (a LEGACY_DBS key) used before consolidation."""
+    return (Path(home) if home is not None else moe_dir()) / LEGACY_DBS[source][0]
+
+
 # SQLite's rollback journal and WAL files. SQLite gives a sidecar it creates the
 # main file's mode, so a private main file keeps new sidecars private; sidecars
 # left behind by an older build still need their own chmod.

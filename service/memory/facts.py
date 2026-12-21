@@ -13,11 +13,12 @@ import time
 from pathlib import Path
 
 from service.config import MOE_DIR
-from service.paths import private_sqlite_file
+from service.paths import MEMORY_DB, private_sqlite_file
+from service.storage.consolidate import resolve as _resolve_db
 
 log = logging.getLogger(__name__)
 
-DB_PATH = MOE_DIR / 'facts.db'
+DB_PATH = MEMORY_DB            # was ~/.moe/facts.db (service/storage/consolidate.py)
 # memory_settings row: this file has been rebuilt once with secure_delete on.
 OLD_TEXT_CLEARED = 'old_text_cleared'
 CATEGORIES = ('fact', 'preference', 'person', 'project', 'routine')
@@ -164,7 +165,7 @@ def secure_delete_fts(db, table):
 
 class FactStore:
     def __init__(self, path: Path = DB_PATH):
-        self.path = Path(path)
+        self.path = _resolve_db("facts", path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         private_sqlite_file(self.path)
         self._db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)

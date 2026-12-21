@@ -18,7 +18,7 @@ from service.assistant import daily_workspace as daily
 from service import hostplatform
 from service.assistant.day_plan_email import EmailStore, SelfIdentity, address
 from service.assistant.today import RevisionConflict, day_bounds
-from service.paths import MOE_DIR
+from service.paths import CORE_DB_NAME, MOE_DIR
 
 _LOCAL_ORIGINS = frozenset({"http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765"})
 
@@ -66,7 +66,7 @@ def email_store():
     global _email_store
     with _store_lock:
         if _email_store is None:
-            _email_store = EmailStore(MOE_DIR / "daily-workspace" / "state.sqlite3")
+            _email_store = EmailStore(MOE_DIR / CORE_DB_NAME)   # was daily-workspace/state.sqlite3
         return _email_store
 
 

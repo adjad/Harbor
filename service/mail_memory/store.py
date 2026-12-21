@@ -29,9 +29,10 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from service.paths import MOE_DIR
+from service.paths import MEMORY_DB, MOE_DIR  # noqa: F401
+from service.storage.consolidate import resolve as _resolve_db
 
-DB_PATH = MOE_DIR / "mail_memory" / "mail_memory.db"
+DB_PATH = MEMORY_DB   # was ~/.moe/mail_memory/mail_memory.db (service/storage/consolidate.py)
 MAX_ATTEMPTS = 2
 RETRY_S = 3600
 
@@ -105,7 +106,7 @@ def _key(row: dict) -> str:
 
 class Store:
     def __init__(self, path: Path = DB_PATH):
-        self.path = Path(path)
+        self.path = _resolve_db("mail_memory", path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.path.parent, 0o700)
         if not self.path.exists():

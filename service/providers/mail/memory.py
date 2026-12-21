@@ -173,11 +173,12 @@ def forget(address: str) -> None:
 def erase(address: str) -> str:
     """Delete what mail memory kept and learned from one disconnected account. Blocks."""
     from service.mail_memory import profile_facts
-    from service.mail_memory.store import DB_PATH, store
+    from service.mail_memory.store import store
+    from service.storage.consolidate import locate
     from service.memory.facts import store as facts
     forget(address)
     _erased.add(address)
-    if not DB_PATH.exists():
+    if not locate("mail_memory").exists():
         return "erased 0"
     memory = store()
     profile_facts.forget_accounts(memory, facts, {address})

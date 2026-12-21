@@ -1364,6 +1364,12 @@ def _credential_roots() -> list[Path]:
                   # use-log and audit log: reading them silently puts personal mail,
                   # messages, memories and audit history into context.
                   moe / "sessions.db", moe / "facts.db", moe / "assistant.db",
+                  # The consolidated stores (service/storage/consolidate.py) and the
+                  # folder the older files are moved into before they are removed.
+                  *(moe / (name + sidecar) for name in ("harbor_core.db", "harbor_memory.db",
+                                                         "harbor_cache.db")
+                    for sidecar in ("", "-wal", "-shm", "-journal")),
+                  moe / ".migrated-legacy",
                   moe / "mail_memory", moe / "cache", moe / "attention",
                   moe / "daily-workspace", moe / "use-log", moe / "audit.jsonl"]
     return _linux_credential_roots(roots) if _on_linux() else roots
@@ -1377,8 +1383,9 @@ _SHELL_SECRET = [
     # Harbor's internal databases, synced caches, attention/workspace state, use-log, audit log,
     # and references to $HARBOR_HOME.
     r"(?<![\w-])\.moe/[^\s'\";|&()<>]*\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?(?![\w.-])",
-    r"\b(?:sessions|facts|assistant)\.db(?:-wal|-shm|-journal)?\b",
+    r"\b(?:sessions|facts|assistant|harbor_core|harbor_memory|harbor_cache)\.db(?:-wal|-shm|-journal)?\b",
     r"(?<![\w-])\.moe/(?:mail_memory|cache|attention|daily-workspace|use-log)(?:/|(?![\w-]))",
+    r"(?<![\w-])\.migrated-legacy(?![\w-])",
     r"(?<![\w-])\.moe/audit\.jsonl(?:\.\d+)?(?![\w.-])",
     r"\$\{?HARBOR_HOME\}?(?![\w-])",
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
@@ -1728,6 +1735,7 @@ _MOE_PROTECTED_NAMES = ("gmail.json", "mcp.json", "grants.json", "access_mode.js
                         "act_for_me_asked.json",
                         ".reset-pending", "google_workspace", "phone_gateway",
                         "sessions.db", "facts.db", "assistant.db",
+                        "harbor_core.db", "harbor_memory.db", "harbor_cache.db", ".migrated-legacy",
                         "mail_memory", "cache", "attention", "daily-workspace", "use-log", "audit.jsonl")
 _SHELL_WORD_BREAK = re.compile(r"[\s'\";|&()<>`]+")
 # Shell settings under which `*`, `?` and `[...]` also match a leading dot: bash's dotglob

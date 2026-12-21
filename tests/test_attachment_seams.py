@@ -340,8 +340,7 @@ async def test_attached_email_is_read_by_the_real_child_and_kept(world):
     # nothing written outside the child's private temp dir, and the private dir is gone
     assert disk_files(world.scratch) == [] and list(world.scratch.iterdir()) == []
     assert list(world.cwd.iterdir()) == []
-    assert set(disk_files(world.home)) <= {"cache/attachment_text.db", "cache/attachment_text.db-wal",
-                                           "cache/attachment_text.db-shm"}
+    assert set(disk_files(world.home)) <= {"harbor_cache.db", "harbor_cache.db-journal"}
     # kept in the REAL store, and findable by a word from the body
     hits = attachment_store.search("zebrafish")
     assert hits and hits[0].kind == "eml" and "Zebrafish" in " ".join(hits[0].snippets)

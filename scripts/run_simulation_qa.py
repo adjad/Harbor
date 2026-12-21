@@ -856,6 +856,9 @@ ADDITIONAL_FULL_TESTS = {
     # Mirror memory to Markdown folder: export, two-way edits and forgets, symlink, hard-link and
     # FIFO attacks, and the vault warning, in tmp_path folders with invented facts; no thread runs.
     "tests/test_markdown_mirror.py",
+    # Moving the old SQLite files into harbor_core/memory/cache.db: crash at every step, changed,
+    # corrupt and busy files, archive pruning and restore, in tmp_path homes with invented rows.
+    "tests/test_sqlite_consolidation.py",
     # The kept Daily Summary with an isolated file and a stand-in hub; nothing is composed, read or sent.
     "tests/test_brief_latest.py",
     # Pure identity/port policy; the shell checks skip where spawning is forbidden.

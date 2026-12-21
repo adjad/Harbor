@@ -17,7 +17,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _db(home):
-    return home / "cache" / "attachment_text.db"
+    return home / "harbor_cache.db"
 
 
 def put(d=D1, text="hello world", **kw):
@@ -157,10 +157,13 @@ def test_symlinked_path_refused(home):
     assert target.read_bytes() == b""
 
 
-def test_symlinked_directory_refused(home):
+def test_symlinked_directory_refused(home, monkeypatch):
+    # The store now lives in the Harbor folder itself (harbor_cache.db), so the folder
+    # that must not be a link is HARBOR_HOME.
     real = home / "real"
     real.mkdir()
-    os.symlink(real, home / "cache")
+    os.symlink(real, home / "linked")
+    monkeypatch.setenv("HARBOR_HOME", str(home / "linked"))
     assert not put()
     assert list(real.iterdir()) == []
 

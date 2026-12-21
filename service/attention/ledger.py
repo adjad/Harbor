@@ -27,9 +27,12 @@ STALE_CLAIM_S = 300
 
 class Ledger:
     def __init__(self, path: Path):
-        path = Path(path)
+        from service.storage.consolidate import resolve
+        path = resolve("attention_ledger", path)
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
+        from service.paths import private_sqlite_file
+        private_sqlite_file(path)          # shared harbor_core.db: never made by this store alone
         fresh = not path.exists()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         if fresh:

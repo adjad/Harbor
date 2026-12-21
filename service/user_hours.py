@@ -193,7 +193,8 @@ def _old_working(base: Path) -> tuple[dict | None, bool]:
 
     False means assistant.db exists but could not be read: the caller must not
     record the migration as done, or the person's hours would be lost for good."""
-    db = base / "assistant.db"
+    from service.storage.consolidate import locate
+    db = locate("assistant", base)        # harbor_core.db, or assistant.db before the move
     if not db.exists():
         return None, True
     try:
