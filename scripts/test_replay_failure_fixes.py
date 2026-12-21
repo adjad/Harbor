@@ -267,6 +267,8 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_documents.py",
     # A loopback connection: the native-owner checks against the kernel's own pair.
     "tests/test_attestation_reuse.py",
+    # A loopback listener: the phone gateway's live pinned-TLS hello.
+    "tests/test_phone_lan_tls.py",
     # id and plutil: whose console session is locked.
     "tests/test_mac_controls_skill.py",
     # afconvert: the real audio child.
