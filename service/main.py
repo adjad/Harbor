@@ -3339,6 +3339,20 @@ def _asked_on_this_mac(body: dict[str, Any], request: Request | None) -> bool:
     return app_key_problem("/agent", request.headers) is None
 
 
+def _browser_only_when_asked_here(on_this_mac: bool) -> None:
+    """The paired browser goes by the same per-turn signal as app control: only a turn
+    asked on this Mac (_asked_on_this_mac) may use it. AppKeyGuard opens a browser turn
+    from the headers alone (service/local_http.py _from_the_app), and the Mac app's
+    iCloud phone relay forwards a phone's /agent request with this launch's app key, marked
+    `"origin": "phone"` in the body; such a turn is closed here, before anything runs."""
+    if on_this_mac:
+        return
+    from service.browser.link import turn as browser_turn
+    opened_turn = browser_turn._turn.get()
+    if opened_turn is not None:
+        opened_turn.open = False
+
+
 @app.post("/agent")
 async def agent(body: dict[str, Any], request: Request = None):
     """Route the request and run it, streaming events over SSE.
@@ -3366,6 +3380,8 @@ async def agent(body: dict[str, Any], request: Request = None):
     the cost (measured up to ~1.6MB of events for one real session) is only
     paid when the user actually wants an export.
     """
+    on_this_mac = _asked_on_this_mac(body, request)
+    _browser_only_when_asked_here(on_this_mac)
     prompt = body.get("prompt")
     if not isinstance(prompt, str):
         # A missing or non-text prompt used to crash redact_credentials with a 500.
@@ -3410,7 +3426,6 @@ async def agent(body: dict[str, Any], request: Request = None):
                   else "[screen capture attached]" if body.get("image_source") == "screen"
                   else "[image attached]")
         stored_prompt = f"{prompt}\n{marker}" if prompt.strip() else marker
-    on_this_mac = _asked_on_this_mac(body, request)
     test_mode = bool(body.get("test_mode"))
     force_cloud = bool(body.get("force_cloud"))
     cloud_consent_confirmed = bool(body.get("cloud_consent_confirmed"))
@@ -6179,8 +6194,16 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     if scope not in ("once", "always", "never"):
         scope = "once"
     # Only a label for the audit log and the trace; never part of whether it's accepted.
-    from service.agent.approver import answer_surface, note_in_trace
-    surface = answer_surface(body.get("surface"))
+    # One exception, which only narrows: an answer through the iCloud phone relay applies
+    # once, like one on the phone gateway's key (refused in service/local_http.py).
+    from service.agent.approver import PHONE_ONCE_ONLY, answer_surface, from_phone_relay, note_in_trace
+    relay = from_phone_relay(body)
+    # The gateway's key is refused "always" before this route too (local_http._gateway_approval),
+    # but only while the backend requires the app key; this holds on a backend that doesn't.
+    from service.gateway_link import answering_by_phone
+    if (relay or answering_by_phone()) and scope == "always":
+        raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
+    surface = answer_surface(body.get("surface"), relay=relay)
     # Route to the exact request that raised the card. Action ids are not unique
     # across overlapping requests, so the request id (carried on every confirm
     # event) is authoritative. A client that predates it is honored only when
@@ -6202,6 +6225,70 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
         note_in_trace(holders[0], action_id)
         return {"ok": True, "scope": scope}
     return {"ok": False, "error": "no pending action for that id"}
+
+
+@app.get("/agent/approvals/pending")
+async def approvals_pending() -> dict[str, Any]:
+    """Every approval card waiting right now, for the iPhone's one-tap list: ids, the
+    tool, the card's reason and a short preview. Reached on the phone gateway's key or by
+    the Mac app's iCloud relay."""
+    from service.agent.approver import pending_cards
+    return {"approvals": pending_cards()}
+
+
+@app.post("/agent/approvals/{request_id}/decide")
+async def approvals_decide(request_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Answer one waiting card from the iPhone. Only the phone answers here (the gateway
+    on its key, the Mac app's iCloud relay on the app's), so the answer is once-only: a
+    standing "always" is refused, and "never" may only make Harbor ask less of itself."""
+    from service.agent.approver import PHONE_ONCE_ONLY, answer_surface, note_in_trace
+    action_id, approved = body.get("action_id"), body.get("approved")
+    if (not request_id or len(request_id) > 200 or not isinstance(action_id, str)
+            or not 1 <= len(action_id) <= 200 or type(approved) is not bool
+            or ("scope" in body and not isinstance(body["scope"], str))):
+        raise HTTPException(status_code=422,
+                            detail="action_id must be a non-empty string and approved must be true or false.")
+    scope = str(body.get("scope") or "once")
+    if scope == "always":
+        raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
+    if scope not in ("once", "never"):
+        scope = "once"
+    entry = SESSIONS.get(request_id)
+    if entry and entry["approver"].resolve(action_id, approved, scope,
+                                           answer_surface(None, relay=True)):
+        note_in_trace(entry, action_id)
+        return {"ok": True, "scope": scope}
+    return {"ok": False, "error": "no pending action for that id"}
+
+
+@app.post("/voice/note")
+async def voice_note(body: dict[str, Any]) -> dict[str, Any]:
+    """A short spoken note from the iPhone, heard on this Mac and kept as a reminder on
+    today's Day. `audio` is a base64 16-bit PCM WAV of at most 30 s, heard by the Ask
+    model's own ears on this computer only (voice.local_ears): unlike the notch's voice
+    input, never by a cloud model, even in cloud-everything mode; without a local model
+    that can hear, the note is refused (409). No copy is kept. The words are saved as the
+    person's note; nothing acts on them."""
+    from service import voice
+    try:
+        client, model = voice.local_ears()
+        text = await voice.transcribe(body.get("audio"), client=client, model=model)
+    except voice.VoiceUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=f"Harbor couldn't read that recording ({error}).") from None
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=_voice_timeout_detail(error)) from None
+    except Exception:  # noqa: BLE001 — an engine failure is a failed transcript, never a crash
+        raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again.") from None
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise HTTPException(status_code=422, detail="Harbor didn't hear any words in that recording.")
+    title = text if len(text) <= 120 else text[:119].rstrip() + "…"
+    commitment = assistant_store.add_manual(title, time.time(), kind="reminder",
+                                            context=f"Voice note from iPhone: {text}")
+    await assistant_hub.publish({"type": "changed"})
+    return {"ok": True, "text": text, "commitment": commitment}
 
 
 @app.get("/skills")

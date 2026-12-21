@@ -30,6 +30,8 @@ struct SettingsView: View {
                     }
                 } header: { Text("Engines") }
 
+                ApprovalNotificationsSection()
+
                 Section {
                     LabeledContent("Version", value: HarborLinks.versionText)
                     Link("Privacy policy", destination: HarborLinks.privacy)

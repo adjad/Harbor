@@ -233,8 +233,8 @@ class AppKeyGuard:
                 with opened(_from_the_app(scope, headers)):
                     await self.app(scope, receive, send)
                 return
-            from service.gateway_link import GATEWAY_APPROVE_PATH, answering
-            if kind == "http" and scope.get("path") == GATEWAY_APPROVE_PATH:
+            from service.gateway_link import answering, is_answer_path
+            if kind == "http" and is_answer_path(scope.get("path", "")):
                 with answering(_on_the_gateway_key(headers)):
                     await self.app(scope, receive, send)
                 return
@@ -281,10 +281,16 @@ STUDY_IMPORT_BODY_LIMIT = 6 * 1024 * 1024
 STUDY_FIND_ADD_BODY_LIMIT = 28 * 1024 * 1024
 # /study/find/resolve: at most 400 links of a 4,000-character url and a 1,000-character title.
 STUDY_FIND_RESOLVE_BODY_LIMIT = 4 * 1024 * 1024
-_LIMITED_PATHS = {"/agent": AGENT_BODY_LIMIT, "/study/import": STUDY_IMPORT_BODY_LIMIT,
+# /voice/note: one base64 WAV of at most 30.5 s of 16 kHz mono 16-bit audio (service/voice.py
+# _MAX_BYTES, about 0.98 MB, so about 1.31 MB as base64) in a small JSON body; the phone
+# gateway's own cap (service/phone_gateway/app.py MAX_VOICE_NOTE_BYTES) is the same.
+VOICE_NOTE_BODY_LIMIT = 1400 * 1024
+_LIMITED_PATHS = {"/agent": AGENT_BODY_LIMIT, "/voice/note": VOICE_NOTE_BODY_LIMIT,
+                  "/study/import": STUDY_IMPORT_BODY_LIMIT,
                   "/study/find/add": STUDY_FIND_ADD_BODY_LIMIT,
                   "/study/find/resolve": STUDY_FIND_RESOLVE_BODY_LIMIT}
-_TOO_LARGE = {"/study/import": "That's too much page text for Harbor to read at once. Try fewer tabs.",
+_TOO_LARGE = {"/voice/note": "That recording is too long. Voice notes can be up to 30 seconds.",
+              "/study/import": "That's too much page text for Harbor to read at once. Try fewer tabs.",
               "/study/find/add": "That's too much page text to add at once. Try adding fewer at a time.",
               "/study/find/resolve": "That's too many links for Harbor to sort at once."}
 

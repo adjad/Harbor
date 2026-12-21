@@ -145,7 +145,7 @@ class Trace:
                 self.events.pop(1)  # retain start and the most recent evidence
                 self.dropped += 1
             for key, choices in {
-                "surface": {"notch", "chat", "linux", "phone", "unknown", "none"},
+                "surface": {"notch", "chat", "linux", "phone", "phone_relay", "unknown", "none"},
                 "source": {"calendar", "reminders", "email", "messages", "notes", "browser_history"},
                 "source_state": {"ready", "syncing", "unavailable", "disabled"},
                 "error_kind": {"TimeoutError", "ConnectionError", "PermissionError", "ValueError", "RuntimeError", "OSError", "KeyError", "HTTPError", "CancelledError"},

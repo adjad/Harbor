@@ -73,7 +73,7 @@ enum DiagnosticReport {
                                    "component": ["agent", "today", "daily_brief", "source_sync", "native"],
                                    "route_role": ["fast", "agent", "general", "coding", "reasoning"],
                                    "route_source": ["rules", "fallback", "default", "semantic", "model"],
-                                   "surface": ["notch", "chat", "linux", "phone", "unknown", "none"]] {
+                                   "surface": ["notch", "chat", "linux", "phone", "phone_relay", "unknown", "none"]] {
                 if let value = event[key] as? String, choices.contains(value) { row[key] = value }
             }
             if let value = event["tool_name"] as? String, value.range(of: "^[a-z][a-z0-9_]{0,63}$", options: .regularExpression) != nil { row["tool_name"] = value }

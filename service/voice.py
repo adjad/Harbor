@@ -233,6 +233,25 @@ def _resolve():
     return _c(), target.model
 
 
+PHONE_NOTE_LOCAL_ONLY = ("Voice notes from your iPhone are heard only on this Mac, and Harbor is "
+                         "using a cloud model. Choose a model on this Mac that can hear, like Gemma 4 E4B.")
+
+
+def local_ears():
+    """(client, model) that hears a clip on this computer, never a cloud model, or raise
+    VoiceUnavailable. For voice notes from the iPhone (POST /voice/note), which are kept
+    on this Mac whatever mode Ask is in."""
+    if ears := _linux_ears():
+        return ears
+    from service.inference.remote_policy import remote_only_profile
+    if remote_only_profile() is not None:
+        raise VoiceUnavailable(PHONE_NOTE_LOCAL_ONLY)
+    client, model = _resolve()
+    if _is_cloud(client):
+        raise VoiceUnavailable(PHONE_NOTE_LOCAL_ONLY)
+    return client, model
+
+
 def writer():
     """(client, model) that writes a meeting's notes: the Ask model, which on a Mac also heard
     it. On Linux another model did, so this is the Ask model without needing it to hear. The

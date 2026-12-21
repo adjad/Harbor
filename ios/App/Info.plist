@@ -37,6 +37,7 @@
   </dict>
 </dict>
 <key>NSCameraUsageDescription</key><string>Harbor uses the camera only to scan the pairing code shown on your Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>Harbor uses the microphone only while you record a voice note for your Mac's Day.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Harbor connects directly to your Mac over encrypted local Wi-Fi when both devices are on the same network.</string>
 <key>NSBonjourServices</key><array><string>_harbor._tcp</string></array>
 </dict></plist>

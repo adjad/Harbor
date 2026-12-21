@@ -1,6 +1,8 @@
 """Every card's end says which surface answered and how long it waited: in the audit log
 and in the turn's trace. The phone is decided by the key a request came in on, never by
-what the request says, and the label never decides whether an answer is accepted.
+what the request says, and the label never decides whether an answer is accepted. The one
+exception only narrows: an answer through the iCloud phone relay ("phone_relay", marked by
+the Mac app's relay on its body) applies once, so it can never widen what the Mac allows.
 
 Invented keys, ids and tool arguments; a temp HARBOR_HOME and audit log only.
 """
@@ -49,9 +51,11 @@ class Upstream:
         self.trace = diagnostics.Trace("agent", root=tmp_path)
         routes = FastAPI()
         routes.post("/agent/approve")(main.approve)
+        routes.post("/agent/approvals/{request_id}/decide")(main.approvals_decide)
+        routes.get("/agent/approvals/pending")(main.approvals_pending)
         self.app = AppKeyGuard(routes)
 
-    def answer(self, headers, approved=True, request_id="r1", **more):
+    def answer(self, headers, approved=True, request_id="r1", path="/agent/approve", **more):
         async def scenario():
             import httpx
 
@@ -67,7 +71,8 @@ class Upstream:
                 body["request_id"] = request_id
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
                                          base_url="http://127.0.0.1:8765") as client:
-                reply = await client.post("/agent/approve", headers=headers, json=body)
+                self.pending = (await client.get("/agent/approvals/pending", headers=headers))
+                reply = await client.post(path, headers=headers, json=body)
             if reply.status_code != 200:
                 waiting.cancel()
                 return reply, None
@@ -87,6 +92,9 @@ APP = {"x-harbor-app-key": APP_KEY}
     ({"surface": "notch"}, "notch"), ({"surface": "chat"}, "chat"), ({"surface": "linux"}, "linux"),
     ({}, "unknown"),                                  # an older client
     ({"surface": "phone"}, "unknown"),                # only the key says phone
+    ({"surface": "phone_relay"}, "phone_relay"),      # the Mac app's iCloud relay
+    ({"origin": "phone"}, "phone_relay"),             # the relay's turn marker, on an answer
+    ({"origin": "phone", "surface": "notch"}, "phone_relay"),
     ({"surface": "none"}, "unknown"), ({"surface": "someone@example.com"}, "unknown"),
     ({"surface": None}, "unknown"), ({"surface": ["notch"]}, "unknown"), ({"surface": {"a": 1}}, "unknown"),
 ])
@@ -291,3 +299,114 @@ def test_readers_of_the_log_and_the_journal_keep_the_new_fields(upstream, log, t
     kept = problem_report.journal(upstream.trace.id, tmp_path / "diagnostics")
     [row] = [e for e in kept["events"] if e["stage"] == "approved"]
     assert row["surface"] == "notch" and "waited_ms" in row
+
+
+# ---------------------------------------------------------------- the iCloud phone relay
+
+@pytest.fixture
+def no_grants(monkeypatch):
+    from service.safety import grants
+    recorded = []
+    monkeypatch.setattr(grants, "grant", lambda *a, **k: recorded.append((a, k)))
+    return recorded
+
+
+@pytest.mark.parametrize("marker", [{"origin": "phone"}, {"surface": "phone_relay"},
+                                    {"origin": "phone", "surface": "notch"}])
+def test_the_relay_cannot_say_always(upstream, log, no_grants, marker):
+    reply, verdict = upstream.answer(APP, scope="always", **marker)
+    assert reply.status_code == 403 and "once" in reply.json()["detail"]
+    assert verdict is None and no_grants == []
+    assert [row["answer"] for row in log()] == ["cancelled"]      # nothing answered the card
+
+
+def test_the_relay_may_answer_once_or_never(upstream, log, no_grants):
+    reply, verdict = upstream.answer(APP, approved=False, scope="never", origin="phone")
+    assert reply.json() == {"ok": True, "scope": "never"} and verdict is False
+    assert [(row["surface"], row["scope"]) for row in log()] == [("phone_relay", "never")]
+
+
+def test_the_gateway_key_stays_the_phone_with_a_relay_marker(upstream, log):
+    key = gateway_link.ensure_secret()
+    reply, verdict = upstream.answer({GATEWAY_KEY_HEADER: key}, surface="phone_relay")
+    assert reply.status_code == 200 and verdict is True
+    assert [row["surface"] for row in log()] == ["phone"]
+
+
+def test_the_mac_is_not_refused_always(upstream, log):
+    # The card's own rules still apply (a message is never grantable, so it is written
+    # as once); what matters here is that only the phone's answers are refused.
+    reply, verdict = upstream.answer(APP, scope="always", surface="notch")
+    assert reply.status_code == 200 and reply.json()["ok"] is True and verdict is True
+    assert [row["surface"] for row in log()] == ["notch"]
+
+
+# ---------------------------------------------------------------- the phone's one-tap list
+
+DECIDE = "/agent/approvals/r1/decide"
+
+
+def test_the_pending_list_shows_the_card_without_its_arguments(upstream, log):
+    upstream.answer(APP)
+    listing = upstream.pending.json()["approvals"]
+    assert [(c["request_id"], c["session_id"], c["action_id"], c["tool"]) for c in listing] == [
+        ("r1", "s1", "call_0", "send_message")]
+    assert set(listing[0]) == {"request_id", "session_id", "action_id", "tool", "reason", "preview", "raised"}
+    assert "args" not in json.dumps(listing)
+
+
+@pytest.mark.parametrize("headers,label", [(APP, "phone_relay"), ("gateway", "phone")])
+def test_a_one_tap_answer_is_the_phones_and_applies_once(upstream, log, headers, label):
+    if headers == "gateway":
+        headers = {GATEWAY_KEY_HEADER: gateway_link.ensure_secret()}
+    reply, verdict = upstream.answer(headers, path=DECIDE, surface="notch")
+    assert reply.json() == {"ok": True, "scope": "once"} and verdict is True
+    assert [(row["surface"], row["scope"]) for row in log()] == [(label, "once")]
+
+
+@pytest.mark.parametrize("headers", [APP, "gateway"])
+def test_a_one_tap_answer_cannot_say_always(upstream, log, no_grants, headers):
+    if headers == "gateway":
+        headers = {GATEWAY_KEY_HEADER: gateway_link.ensure_secret()}
+    reply, verdict = upstream.answer(headers, path=DECIDE, scope="always")
+    assert reply.status_code == 403 and verdict is None and no_grants == []
+    assert [row["answer"] for row in log()] == ["cancelled"]
+
+
+def test_a_one_tap_answer_for_another_request_answers_nothing(upstream, log):
+    async def scenario():
+        import httpx
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upstream.app),
+                                     base_url="http://127.0.0.1:8765") as client:
+            return await client.post("/agent/approvals/r2/decide", headers=APP,
+                                     json={"action_id": "call_0", "approved": True})
+    reply = asyncio.run(scenario())
+    assert reply.json() == {"ok": False, "error": "no pending action for that id"}
+    assert log() == []
+
+
+@pytest.mark.parametrize("body", [{"action_id": "", "approved": True}, {"action_id": "a", "approved": "yes"},
+                                  {"action_id": "a", "approved": True, "scope": 3}, {"approved": True}])
+def test_a_malformed_one_tap_answer_is_422(upstream, log, body):
+    async def scenario():
+        import httpx
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upstream.app),
+                                     base_url="http://127.0.0.1:8765") as client:
+            return await client.post(DECIDE, headers=APP, json=body)
+    assert asyncio.run(scenario()).status_code == 422
+
+
+def test_the_gateway_key_cannot_say_always_on_a_backend_that_requires_no_key(upstream, log, monkeypatch):
+    # With no app key required, AppKeyGuard does not read the body (local_http._gateway_approval);
+    # the route itself still refuses the phone's "always".
+    from service.safety import grants
+    recorded = []
+    monkeypatch.setattr(grants, "grant", lambda *a, **k: recorded.append(a))
+    monkeypatch.setattr(credential_pipe, "_app_launch", False)
+    monkeypatch.setattr(credential_pipe, "_app_key", None)
+    assert credential_pipe.app_key_state()[0] is False
+    key = gateway_link.ensure_secret()
+    reply, verdict = upstream.answer({GATEWAY_KEY_HEADER: key}, scope="always")
+    assert reply.status_code == 403 and "once" in reply.json()["detail"]
+    assert verdict is None and recorded == []
+    assert [row["answer"] for row in log()] == ["cancelled"]

@@ -46,7 +46,11 @@ final class AppModel {
 
     private let defaults = UserDefaults.standard
     private let store: ConversationStore?
-    private var macTransport: SmartMacTransport?
+    private var macTransport: SmartMacTransport? {
+        didSet { continuity.transport = macTransport }
+    }
+    /// The Mac's Brief, its waiting approval cards and voice notes, over the same link.
+    let continuity = MacContinuityModel()
     private var turn: Task<Void, Never>?
     /// The message the running turn writes into, so a late approval result can leave a note on it.
     @ObservationIgnored private var activeAnswer: (conversation: UUID, message: UUID)?
@@ -112,6 +116,8 @@ final class AppModel {
             macTransport = SmartMacTransport(pairing: restored)
             macStatus = .checking
         }
+        // Property observers don't run during init.
+        continuity.transport = macTransport
     }
 
     /// The mode a fresh install starts in: on the iPhone when it can run Gemma, otherwise Cloud.

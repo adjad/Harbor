@@ -67,6 +67,17 @@ protocol PhoneICloudBackendExecutor: Sendable {
         approved: Bool,
         scope: String
     ) async throws -> Bool
+    func pendingApprovals() async throws -> [PhoneRelayApprovalDTO]
+    func decide(requestId: String, actionId: String, approved: Bool, scope: String) async throws -> Bool
+    /// nil when no brief exists yet (backend 404).
+    func brief(day: String?) async throws -> PhoneRelayBriefDTO?
+}
+
+extension PhoneICloudBackendExecutor {
+    // Defaults keep older conformers (test doubles) compiling; the real executor overrides them.
+    func pendingApprovals() async throws -> [PhoneRelayApprovalDTO] { [] }
+    func decide(requestId: String, actionId: String, approved: Bool, scope: String) async throws -> Bool { false }
+    func brief(day: String?) async throws -> PhoneRelayBriefDTO? { nil }
 }
 
 /// Pure, CloudKit-independent processor for incoming encrypted iPhone envelopes.
@@ -242,6 +253,123 @@ actor PhoneICloudRelayProcessor {
             }
             return .handled
 
+        case "approvals_pending":
+            do {
+                let list = try await executor.pendingApprovals()
+                await sendResponse(
+                    PhoneRelayResponsePayload(kind: "approvals", approvals: list, isFinal: true),
+                    seq: 0
+                )
+            } catch {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "backend_down",
+                        errorDetail: "Harbor couldn't read pending approvals.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+            }
+            return .handled
+
+        case "decide":
+            let scope = request.scope ?? ""
+            // SECURITY INVARIANT: same as "approve": a phone answer is once or never, never "always".
+            if scope == "always" {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "forbidden_scope",
+                        errorDetail: "An answer from iPhone applies once; \"Always allow\" is set on the Mac.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+                return .rejectedForbiddenScope
+            }
+            guard let reqId = request.approvalRequestId, Self.isValidId(reqId),
+                  let actionId = request.actionId, Self.isValidId(actionId),
+                  let approved = request.approved,
+                  scope == "once" || scope == "never" else {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "bad_request",
+                        errorDetail: "Invalid approval payload.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+                return .rejectedUnsupportedKind
+            }
+            do {
+                let ok = try await executor.decide(
+                    requestId: reqId,
+                    actionId: actionId,
+                    approved: approved,
+                    scope: scope
+                )
+                await sendResponse(
+                    PhoneRelayResponsePayload(kind: "decide_result", ok: ok, isFinal: true),
+                    seq: 0
+                )
+            } catch {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "backend_down",
+                        errorDetail: "Harbor couldn't deliver that approval.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+            }
+            return .handled
+
+        case "brief":
+            if let day = request.day, !Self.isValidDay(day) {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "bad_request",
+                        errorDetail: "Day must be YYYY-MM-DD.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+                return .rejectedUnsupportedKind
+            }
+            do {
+                if let brief = try await executor.brief(day: request.day) {
+                    await sendResponse(
+                        PhoneRelayResponsePayload(kind: "brief", brief: brief, isFinal: true),
+                        seq: 0
+                    )
+                } else {
+                    await sendResponse(
+                        PhoneRelayResponsePayload(
+                            kind: "error",
+                            errorCode: "not_found",
+                            errorDetail: "No Brief yet.",
+                            isFinal: true
+                        ),
+                        seq: 0
+                    )
+                }
+            } catch {
+                await sendResponse(
+                    PhoneRelayResponsePayload(
+                        kind: "error",
+                        errorCode: "backend_down",
+                        errorDetail: "Harbor couldn't read the Brief.",
+                        isFinal: true
+                    ),
+                    seq: 0
+                )
+            }
+            return .handled
+
         case "agent":
             guard let prompt = request.prompt, !prompt.isEmpty, prompt.count <= 16_000 else {
                 await sendResponse(
@@ -283,6 +411,19 @@ actor PhoneICloudRelayProcessor {
             )
             return .rejectedUnsupportedKind
         }
+    }
+
+    private static func isValidId(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 200
+    }
+
+    private static func isValidDay(_ s: String) -> Bool {
+        let parts = s.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              s.utf8.allSatisfy({ $0 == 45 || ($0 >= 48 && $0 <= 57) }),
+              let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...12).contains(m), (1...31).contains(d) else { return false }
+        return true
     }
 
     private func pruneSeen(now: Date) {
@@ -353,7 +494,8 @@ private actor EventBatcher {
 }
 
 /// Forwards decrypted iPhone requests strictly to Harbor's local loopback service (`127.0.0.1:8765`),
-/// enforcing the same route allowlist as the LAN/Tailscale phone gateway (`/mode`, `/agent`, `/agent/approve`).
+/// enforcing the same route allowlist as the LAN/Tailscale phone gateway (`/mode`, `/agent`, `/agent/approve`,
+/// `/agent/approvals/pending`, `/agent/approvals/{id}/decide`, `/assistant/daily_summary/latest`).
 struct LocalHarborBackendExecutor: PhoneICloudBackendExecutor {
     let baseURL: URL
 
@@ -387,11 +529,15 @@ struct LocalHarborBackendExecutor: PhoneICloudBackendExecutor {
         scope: String
     ) async throws -> Bool {
         guard scope == "once" || scope == "never" else { return false }
+        // "origin"/"surface" are set here, never taken from the phone: the backend records the
+        // answer as the phone relay's and refuses a standing "always" from it.
         var body: [String: Any] = [
             "session_id": sessionId,
             "action_id": actionId,
             "approved": approved,
             "scope": scope,
+            "origin": "phone",
+            "surface": "phone_relay",
         ]
         if let requestId, !requestId.isEmpty {
             body["request_id"] = requestId
@@ -408,6 +554,80 @@ struct LocalHarborBackendExecutor: PhoneICloudBackendExecutor {
             return false
         }
         return ok
+    }
+
+    func pendingApprovals() async throws -> [PhoneRelayApprovalDTO] {
+        var req = URLRequest(url: baseURL.appendingPathComponent("agent/approvals/pending"))
+        req.timeoutInterval = 10
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = obj["approvals"] as? [[String: Any]] else { return [] }
+        func cap(_ s: String, _ n: Int) -> String { s.count > n ? String(s.prefix(n)) : s }
+        return rows.prefix(50).compactMap { row in
+            guard let rid = row["request_id"] as? String, !rid.isEmpty,
+                  let aid = row["action_id"] as? String, !aid.isEmpty else { return nil }
+            return PhoneRelayApprovalDTO(
+                requestId: rid,
+                sessionId: row["session_id"] as? String ?? "",
+                actionId: aid,
+                tool: cap(row["tool"] as? String ?? "", 200),
+                reason: cap(row["reason"] as? String ?? "", 400),
+                preview: cap(row["preview"] as? String ?? "", 400),
+                raised: row["raised"] as? String ?? ""
+            )
+        }
+    }
+
+    func decide(requestId: String, actionId: String, approved: Bool, scope: String) async throws -> Bool {
+        guard scope == "once" || scope == "never" else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        guard let encoded = requestId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "\(baseURL.absoluteString)/agent/approvals/\(encoded)/decide") else {
+            return false
+        }
+        let body: [String: Any] = ["action_id": actionId, "approved": approved, "scope": scope]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ok = obj["ok"] as? Bool else {
+            return false
+        }
+        return ok
+    }
+
+    func brief(day: String?) async throws -> PhoneRelayBriefDTO? {
+        var comps = URLComponents(
+            url: baseURL.appendingPathComponent("assistant/daily_summary/latest"),
+            resolvingAgainstBaseURL: false
+        )
+        if let day, !day.isEmpty {
+            comps?.queryItems = [URLQueryItem(name: "day", value: day)]
+        }
+        guard let url = comps?.url else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 404 { return nil }
+        guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = obj["text"] as? String, !text.isEmpty else { return nil }
+        return PhoneRelayBriefDTO(
+            text: text,
+            // The backend sends epoch seconds (service/assistant/brief_latest.py); the phone
+            // reads that number as text, or an ISO date.
+            composedAt: (obj["composed_at"] as? NSNumber).map { String(format: "%.0f", $0.doubleValue) }
+                ?? (obj["composed_at"] as? String ?? ""),
+            partOfDay: obj["part_of_day"] as? String ?? ""
+        )
     }
 
     func runAgent(

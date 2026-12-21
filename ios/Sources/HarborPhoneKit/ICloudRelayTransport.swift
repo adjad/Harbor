@@ -351,6 +351,59 @@ public actor ICloudRelayClient {
         }
     }
 
+    // MARK: Mobile continuity
+
+    /// The Mac's waiting approval cards, over the relay ("approvals_pending" → "approvals").
+    public func pendingApprovals() async throws -> [PendingApproval] {
+        let reply = try await exchange(RelayRequestPayload(kind: "approvals_pending"))
+        if reply.kind == "error" { throw mapRemoteError(code: reply.errorCode, detail: reply.errorDetail) }
+        guard reply.kind == "approvals" else { throw GatewayError.badResponse }
+        return (reply.approvals ?? []).map(PendingApproval.init(relay:))
+    }
+
+    /// Answers one card once ("decide" → "decide_result"). The scope is always "once".
+    public func decide(requestId: String, actionId: String, approved: Bool) async throws {
+        guard PendingApproval.isSafePathID(requestId), !actionId.isEmpty else { throw GatewayError.badResponse }
+        let reply = try await exchange(RelayRequestPayload(
+            kind: "decide",
+            actionId: actionId,
+            approvalRequestId: requestId,
+            approved: approved,
+            scope: MacContinuity.phoneScope
+        ))
+        if reply.kind == "error" { throw mapRemoteError(code: reply.errorCode, detail: reply.errorDetail) }
+        guard reply.kind == "decide_result", let ok = reply.ok else { throw GatewayError.badResponse }
+        if !ok { throw GatewayError.requestEnded }
+    }
+
+    /// The day's latest Brief over the relay ("brief" → "brief"); nil when the Mac has none yet.
+    public func brief(day: String?) async throws -> BriefDigest? {
+        if let day, !BriefDigest.isValidDay(day) { throw GatewayError.badResponse }
+        let reply = try await exchange(RelayRequestPayload(kind: "brief", day: day))
+        if reply.kind == "error" {
+            if reply.errorCode == "not_found" { return nil }
+            throw mapRemoteError(code: reply.errorCode, detail: reply.errorDetail)
+        }
+        guard reply.kind == "brief" else { throw GatewayError.badResponse }
+        return reply.brief.map(BriefDigest.init(relay:))
+    }
+
+    /// The relay can't carry audio (CloudKit record size), so this always refuses.
+    public nonisolated func sendVoiceNote(wav: Data) async throws -> String {
+        throw VoiceNoteError.needsDirectConnection
+    }
+
+    /// One request, one final reply. The reply record is deleted once read.
+    private func exchange(_ payload: RelayRequestPayload) async throws -> RelayResponsePayload {
+        let requestId = UUID().uuidString.lowercased()
+        try await sendEncryptedRequest(payload, requestId: requestId)
+        let responses = try await waitForNextResponses(requestId: requestId, afterSeq: -1, timeout: helloTimeout)
+        guard let first = responses.first else { throw ICloudRelayError.timeout }
+        let reply = try decryptResponse(first, requestId: requestId)
+        await store.delete(recordIDs: [first.recordID])
+        return reply
+    }
+
     public nonisolated func agent(prompt: String, sessionId: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {

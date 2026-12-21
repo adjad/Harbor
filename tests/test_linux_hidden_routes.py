@@ -692,10 +692,12 @@ UNGATED_CHANGES = {
     "POST /assistant/sync/mail_memory",
     # service/mail_mark_api.py: the setting only; the line goes on mail a Mac sends.
     "PUT /assistant/mail/drafted-line",
-    # service/main.py. /agent, /chat and /agent/approve reach tools only through the dispatch,
+    # service/main.py. /agent, /chat, /agent/approve and the phone's /agent/approvals/*/decide
+    # reach tools only through the dispatch,
     # which never runs a hidden one; /assistant/sync/* store the Mac app's own reads; POST
     # /assistant/commitments adds a Harbor-only item.
-    "POST /agent", "POST /agent/approve", "POST /assistant/action_result",
+    "POST /agent", "POST /agent/approve", "POST /agent/approvals/{request_id}/decide",
+    "POST /assistant/action_result",
     "POST /assistant/commitments", "POST /assistant/daily_summary",
     "POST /assistant/events/{event_id}/ack", "POST /assistant/events/{event_id}/claim",
     "POST /assistant/events/{event_id}/reconcile_reminder", "POST /assistant/gmail/connect",
@@ -721,7 +723,7 @@ UNGATED_CHANGES = {
     "POST /sessions/{sid}/effects/resolve", "POST /setup/apply", "POST /setup/start-engine",
     "POST /shutdown_omlx", "POST /skills/install", "POST /skills/reload", "DELETE /skills/{name}",
     "POST /skills/{name}/enable", "PUT /stage_mode", "POST /unload_agent", "POST /unload_all",
-    "POST /voice/transcribe",
+    "POST /voice/note", "POST /voice/transcribe",
     # service/meetings_api.py
     "POST /meetings", "DELETE /meetings/{meeting_id}", "POST /meetings/{meeting_id}/finish",
     "POST /meetings/{meeting_id}/windows",

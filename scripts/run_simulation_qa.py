@@ -312,6 +312,10 @@ PROFILE_TESTS = {
         "tests/test_mini_store.py",
         "tests/test_mini_contract.py",
         "tests/test_phone_gateway.py",
+        # Phone voice notes and the relay's browser gate: the in-process app with a stubbed
+        # local transcriber and invented keys; no model, Keychain, network or real ~/.moe.
+        "tests/test_phone_voice_note.py",
+        "tests/test_phone_relay_browser.py",
         "tests/test_paths_override.py",
         "tests/test_regression_gate.py",
         "tests/test_retry_nudge.py",

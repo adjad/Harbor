@@ -48,6 +48,10 @@ GATEWAY_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(r"/sessions/[A-Za-z0-9_-]{1,64}")),
     ("DELETE", re.compile(r"/sessions/[A-Za-z0-9_-]{1,64}")),
     ("GET", re.compile(r"/assistant/today")),
+    ("GET", re.compile(r"/assistant/daily_summary/latest")),
+    ("GET", re.compile(r"/agent/approvals/pending")),
+    ("POST", re.compile(r"/agent/approvals/[A-Za-z0-9_-]{1,64}/decide")),
+    ("POST", re.compile(r"/voice/note")),
 )
 
 
@@ -163,6 +167,13 @@ def end_secret(key: str, path: Path | None = None) -> None:
 
 
 GATEWAY_APPROVE_PATH = "/agent/approve"
+_DECIDE_PATH_RE = re.compile(r"/agent/approvals/[^/]+/decide")
+
+
+def is_answer_path(path: str) -> bool:
+    """A route that answers an approval card: the audit log needs to know whether it
+    came in on the gateway's key."""
+    return path == GATEWAY_APPROVE_PATH or bool(_DECIDE_PATH_RE.fullmatch(path))
 # Whether the /agent/approve being handled came in on the gateway's key. Set by
 # local_http.AppKeyGuard for that request alone; only labels the answer in the audit log.
 _by_phone: contextvars.ContextVar[bool] = contextvars.ContextVar("harbor_answer_by_phone", default=False)

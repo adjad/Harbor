@@ -97,6 +97,10 @@ re-built from the allowed fields only. Unknown fields are dropped, never forward
 | `GET /phone/v1/sessions/{sid}` | `GET /sessions/{sid}` | `sid` must match `[A-Za-z0-9_-]{1,64}`. |
 | `DELETE /phone/v1/sessions/{sid}` | `DELETE /sessions/{sid}` | Same `sid` rule. |
 | `GET /phone/v1/today?day=<YYYY-MM-DD>&timezone=<IANA zone>` | `GET /assistant/today?day=&timezone=` | Pass-through JSON (Today/Day plan). Both query parameters are required and checked (a real date, a known zone); only these two are forwarded. |
+| `GET /phone/v1/brief[?day=<YYYY-MM-DD>]` | `GET /assistant/daily_summary/latest?day=` | The Mac's latest composed daily Brief, `{text, composed_at, part_of_day, ...}`; `404` when none was composed for that day yet. Only `day` is forwarded, and only when it is a real date. |
+| `GET /phone/v1/approvals/pending` | `GET /agent/approvals/pending` | `{"approvals":[{request_id, session_id, action_id, tool, reason, preview, raised}]}`: every approval card waiting on the Mac right now. A preview is at most 400 characters; a card's arguments are never listed. |
+| `POST /phone/v1/approvals/{request_id}/decide` | `POST /agent/approvals/{request_id}/decide` | One-tap answer. Body `{action_id, approved:bool, scope?:"once"\|"never"}` (default `"once"`). `"always"` is refused with `403` here and again by the backend, which records the answer as surface `"phone"` (gateway key) or `"phone_relay"` (the Mac app's iCloud relay) and only once. `request_id` must match `[A-Za-z0-9_-]{1,64}`. |
+| `POST /phone/v1/voice-note` | `POST /voice/note` | Body `{audio:str}`: base64 of a 16-bit PCM WAV of at most 30 s (body up to 1.4 MB, here and at the backend). Heard only on this computer, by the Ask model's own ears (`service/voice.local_ears`; no recording is kept). Unlike the notch's voice input, never by a cloud model, even in cloud-everything mode. A note that was heard is saved as a reminder on today's Day: `{ok, text, commitment}`. Nothing acts on the words. `409` no local model that can hear (including when Ask uses a cloud model), `400` unreadable clip, `422` no speech, `503` busy. Not carried by the iCloud relay (its records are too small); the app says it needs the direct link. |
 | `GET /phone/v1/models` | — | On-device model bundles this Mac offers the phone (below). |
 | `GET /phone/v1/models/{id}/files/{name}` | — | Streams one file. Supports `Range: bytes=a-b` (`206`) and `HEAD`. |
 
@@ -132,3 +136,14 @@ a HuggingFace download. Bundles are configured with
 - `sha256` is computed once per `(size, mtime)` and cached in the state
   directory, so a 4 GB file is hashed only when it changes.
 - The phone verifies every file's SHA-256 after download before loading.
+
+### Notifications without a vendor server
+
+The gateway sends no push. While HarborPhone runs it polls
+`/phone/v1/approvals/pending` (about every 30 s, and when it comes to the front) and,
+if the person turned on "Notify me when my Mac asks for approval", posts a local
+`UNUserNotificationCenter` notification for each new card naming only the kind of
+action, never its preview. A power user who wants alerts while the app is closed can
+point their own APNs or ntfy webhook at a script that polls the same route on their
+Mac; Harbor ships no relay server for it.
+
