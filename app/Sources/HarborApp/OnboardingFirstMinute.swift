@@ -16,6 +16,8 @@ final class OnboardingBriefLoader: ObservableObject {
     /// When the preview first had something real to show after a grant (the
     /// acceptance clock: within 10 s, said in the timeline).
     private(set) var shownAfterGrant: TimeInterval?
+    /// Showing a render fixture: nothing reads, Refresh included.
+    private var fixed = false
     private var loop: Task<Void, Never>?
     private let session: URLSession
     private let now: () -> Date
@@ -52,6 +54,7 @@ final class OnboardingBriefLoader: ObservableObject {
     }
 
     func refresh() async {
+        guard !fixed else { return }
         let zone = TimeZone.current
         let today = now()
         let formatter = DateFormatter()
@@ -83,6 +86,7 @@ final class OnboardingBriefLoader: ObservableObject {
     /// NotchQA's renders: a fixed digest, and no reads.
     func qaShow(_ fixture: OnboardingBriefDigest) {
         stop()
+        fixed = true
         digest = fixture
     }
 #endif

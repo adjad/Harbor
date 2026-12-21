@@ -2108,6 +2108,12 @@ struct FirstRunSetupView: View {
         if briefPolls { brief.start() } else { brief.stop() }
     }
 
+    /// The bytes are still coming (not finishing or set up): the Brief's lede says so.
+    private var brainDownloading: Bool {
+        if case .downloading = brain { return true }
+        return false
+    }
+
     /// The preview shows a QA fixture and never reads.
     private var briefFixed: Bool {
 #if HARBOR_NOTCH_QA
@@ -2209,7 +2215,7 @@ struct FirstRunSetupView: View {
     /// step under its name: gold for this one, mint once it is done, faint ahead.
     /// Each bar is a button to its step. The download's progress sits top right on
     /// every step, as a small pill that never blocks (item 5A: the first minute):
-    /// a click opens its details, with Stop. `compactProgress` is its VoiceOver value.
+    /// a click opens its details, with Stop. `compactProgress` decides whether it shows.
     private var stepBar: some View {
         let progress = compactProgress
         return VStack(spacing: 14) {
@@ -2991,7 +2997,7 @@ struct FirstRunSetupView: View {
             // read without the model while it downloads. Under Full Disk Access, so that row
             // (which Mail and Notes need) stays in view above it.
             if showsBrief {
-                OnboardingBriefPreview(loader: brief, modelArriving: brain.isArriving)
+                OnboardingBriefPreview(loader: brief, modelArriving: brainDownloading)
                     .padding(.bottom, 12)
             }
             launchAtLoginRow

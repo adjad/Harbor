@@ -291,7 +291,9 @@ enum OnboardingBriefPace {
     static func next(sinceGrant: TimeInterval?, digest: OnboardingBriefDigest?) -> TimeInterval {
         if let since = sinceGrant, since >= 0, since < quickWindow { return quick }
         guard let digest else { return reading }
-        return digest.stillReading || !digest.hasContent ? reading : settled
+        // An empty day that is fully read is settled too: nothing to wait for, and each
+        // read rebuilds the day's workspace (second review of PR 303).
+        return digest.stillReading || digest.reading.isEmpty ? reading : settled
     }
 
     /// The longest a grant can wait for its first read: the readers' post, plus one

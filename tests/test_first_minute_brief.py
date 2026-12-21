@@ -108,6 +108,6 @@ def test_the_window_reads_today_only_on_your_apps_and_never_in_a_render_fixture(
     assert "syncBriefLoader()" in step_change[:120]
     # A fixture without its own Brief never shows one; the lede only claims a download that runs.
     assert "briefFixed || !qaFixture && OnboardingBriefPace.shows(" in setup
-    assert "modelArriving: brain.isArriving" in setup
+    assert "modelArriving: brainDownloading" in setup
     # The first read of a reopened window is not a grant.
     assert "OnboardingBriefPace.isNewGrant(before:" in setup

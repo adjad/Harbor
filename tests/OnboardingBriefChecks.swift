@@ -148,8 +148,9 @@ struct OnboardingBriefChecks {
         var reading = done
         reading.reading[.mail] = .reading
         check(P.next(sinceGrant: 60, digest: done) == P.settled && P.next(sinceGrant: nil, digest: reading) == P.reading
-              && P.next(sinceGrant: nil, digest: OnboardingBriefDigest()) == P.reading,
-              "Later: slowly when everything is read, sooner while a source is still reading or nothing is there")
+              && P.next(sinceGrant: nil, digest: OnboardingBriefDigest()) == P.reading
+              && P.next(sinceGrant: 60, digest: OnboardingBriefDigest(reading: [.calendar: .ready, .mail: .blocked(fix: nil)])) == P.settled,
+              "Later: slowly once every source is read (an empty day included), sooner while one is still reading or none has reported")
         // The acceptance line: reader posts take ~1-2 s, the service answers in well under 1 s
         // (tests/test_first_minute_brief.py measures it); even at 4 s and 3 s it is under 10.
         check(P.worstFirstShow(readerPost: 4, reply: 3) < 10 && P.quick * 2 < 10 && P.quickWindow >= 10,
