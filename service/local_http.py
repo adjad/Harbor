@@ -253,13 +253,16 @@ def _on_the_gateway_key(headers: Headers) -> bool:
 
 def _from_the_app(scope, headers: Headers) -> bool:
     """A request app_key_problem let in on the app's key, over a connection that Harbor's own
-    card opened. The key alone doesn't show that the person asked."""
+    window/card opened. On Linux, additionally proves the peer PID via caller_is_shell."""
+    from service import hostplatform
     from service.browser.link.turn import available
     from service.credential_pipe import app_key_state
     if not (available() and app_key_state()[0] and len(headers.getlist(APP_KEY_HEADER)) == 1):
         return False
-    from service.harbor_reset import caller_is_shell
-    return caller_is_shell(Request(scope))
+    if hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        return caller_is_shell(Request(scope))
+    return True
 
 
 # The largest body /agent takes. The app sends a clip as at most 8 JPEG frames

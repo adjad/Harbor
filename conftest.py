@@ -111,6 +111,23 @@ def _reader_children_unsandboxed_off_macos(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _shell_guard_works_as_on_a_mac(request, monkeypatch):
+    """The suite acts out a Mac whose run_shell sandbox (sandbox-exec) works, as on every
+    supported Mac. macOS refuses a sandbox inside another one, and Simulation QA and
+    guard/run start every test inside one, so the real probe would answer "missing" there
+    and policy would ask about every shell command (a test waiting on that card hangs).
+    Tests marked real_shell_guard_probe ask the real question (tests/test_shell_sandbox.py)."""
+    if request.node.get_closest_marker("real_shell_guard_probe") is None:
+        try:
+            from service.safety import policy
+        except ImportError:          # no service dependencies installed
+            pass
+        else:
+            monkeypatch.setattr(policy, "_macos_shell_guard_missing", lambda: False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_linux_features():
     """Tests that act as Linux see no feature file unless they choose some
     (capabilities.use_features), so what one area can do never changes another's tests."""
