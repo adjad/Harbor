@@ -4,28 +4,38 @@ One-way export writes People.md, Projects.md, Preferences.md, Commitments.md and
 Index.md into a folder the user chose (default ~/Documents/Harbor Memory). Each
 memory is one list line ending in a stable ``<!-- harbor:id=N -->`` comment. Every
 file is written to a fresh temporary file in the same folder and moved into place
-with os.replace, so a reader never sees half a file.
+with os.replace, so a reader never sees half a file. Lines a person adds without a
+harbor id are not kept (the header says so): memories are added in Harbor.
 
 Optional two-way sync reads the files back before each export:
   * a line whose text changed is the user's correction: FactStore.edit, which pins it;
-  * a line that was removed is a Forget: FactStore.delete, which secure-deletes the
-    words from the search index and records the suppression.
-Lines without a harbor id are left alone. A file that lost most of its lines at once
-(emptied, truncated, replaced) forgets nothing; it is written again.
+  * a line that was removed (from every file: moving a line between files is not a
+    removal) is a Forget: FactStore.delete, which secure-deletes the words from the
+    search index and records the suppression.
+Only a file this store wrote, at its latest export, is read back: each header carries
+a random token for this store and the file's export generation. A file from another
+Harbor (two Macs syncing one folder), an older copy (a restore, or an editor saving a
+buffer it opened before Harbor's last write), or a file without its header changes
+nothing and is written again. Removals are held, not applied, when a file that held
+several memories lost all of them, or when one pass would forget more than a quarter
+of everything mirrored (more than three memories).
 
 Facts learned from mail are never mirrored: they stay inside Harbor's store (and its
 vault), never in a plain folder that a cloud drive may sync.
 
-Every file is opened relative to the folder's own descriptor with O_NOFOLLOW, and
-the folder itself is opened with O_NOFOLLOW, so a link planted in the folder (or in
-place of it) can't make the mirror read or write any other file. Files must be
-regular, owned by the user and singly linked. The mirror keeps no copy of any
-memory's text: what it remembers of the last export is hashes.
+Every file is opened relative to the folder's own descriptor with O_NOFOLLOW, and the
+folder itself is opened with O_NOFOLLOW, so a link planted in the folder (or in place
+of it) can't make the mirror read or write any other file. Files must be regular,
+owned by the user and singly linked. Passes from different processes are serialised
+with a lock on the folder. The mirror keeps no copy of any memory's text: what it
+remembers of the last export is keyed hashes (HMAC with a key of this store's).
 """
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -40,13 +50,9 @@ from service.memory import overview as O
 log = logging.getLogger(__name__)
 
 SETTING = 'markdown_mirror'            # {"enabled", "folder", "two_way", "acknowledged_plaintext"}
-STATE = 'markdown_mirror_state'        # {"files": {name: sha256}, "facts": {id: [name, sha256(text)]}}
-STATUS = 'markdown_mirror_status'      # {"last_sync", "error", "forgot", "edited", "held"}
-
-
-def default_folder() -> Path:
-    return Path.home() / 'Documents' / 'Harbor Memory'
-
+STATE = 'markdown_mirror_state'        # {"files": {name: {"hash", "gen"}}, "facts": {id: [name, digest]}}
+STATUS = 'markdown_mirror_status'      # {"last_sync", "error", "forgot", "edited", "held", "skipped"}
+STORE = 'markdown_mirror_store'        # {"token", "key"}: this store's identity in its files
 TITLE = 'Mirror memory to Markdown folder'
 
 # Group -> file. Facts that fit no group go to the Index, under "Other".
@@ -59,14 +65,15 @@ GROUP_FILE = {group: name for group, name, _ in FILES} | {'other': INDEX}
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 INTERVAL_S = 30.0
-HEADER = ('<!-- Harbor memory mirror. Edit a line to correct a memory; delete a line to forget it '
-          '(when two-way sync is on). Keep the harbor:id comment at the end of each line. -->')
+MAX_FORGET_SHARE = 0.25
+MAX_FORGET_FREE = 3
 VAULT_WARNING = ('HarborVault is on, but this mirror writes your memories as plain text outside the '
                  'encrypted vault. Anyone or anything that can read this folder can read them.')
 CLOUD_DRIVE_NOTE = ('If iCloud Drive syncs Desktop and Documents, these files are uploaded to iCloud. '
-                    'Facts learned from mail are never mirrored.')
+                    'Facts learned from mail are never mirrored. Lines you add without a harbor id are not kept.')
+OFF = 'The Markdown mirror is off'
 
-_MARKER = b'<!-- Harbor memory mirror.'
+_HEADER = re.compile(rb'<!-- Harbor memory mirror\. store=([0-9a-f]{32}) gen=(\d{1,12})\.')
 _LINE = re.compile(r'^\s*[-*+]\s+(?P<text>.*?)\s*<!--\s*harbor:id=(?P<id>\d{1,12})\s*-->\s*$')
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
@@ -75,6 +82,10 @@ _stop = threading.Event()
 
 class MirrorRefused(Exception):
     """The folder or a file in it isn't one the mirror may touch (a link, someone else's)."""
+
+
+def default_folder() -> Path:
+    return Path.home() / 'Documents' / 'Harbor Memory'
 
 
 # ---------- settings ----------
@@ -89,10 +100,18 @@ def settings(store) -> dict:
 def status(store) -> dict:
     s = settings(store)
     vault = O.vault_on()
-    out = {**s, 'title': TITLE, 'default_folder': str(default_folder()), 'vault': vault,
-           'warning': VAULT_WARNING if vault else '', 'note': CLOUD_DRIVE_NOTE,
-           'files': list(NAMES), **(store.setting(STATUS, {}) or {})}
-    return out
+    return {**s, 'title': TITLE, 'default_folder': str(default_folder()), 'vault': vault,
+            'warning': VAULT_WARNING if vault else '', 'note': CLOUD_DRIVE_NOTE,
+            'files': list(NAMES), **(store.setting(STATUS, {}) or {})}
+
+
+def _identity(store) -> tuple[str, bytes]:
+    ident = store.setting(STORE) or {}
+    if not (isinstance(ident.get('token'), str) and re.fullmatch(r'[0-9a-f]{32}', ident['token'])
+            and isinstance(ident.get('key'), str) and len(ident['key']) == 64):
+        ident = {'token': secrets.token_hex(16), 'key': secrets.token_hex(32)}
+        store.set_setting(STORE, ident)
+    return ident['token'], bytes.fromhex(ident['key'])
 
 
 def _harbor_dirs() -> list[Path]:
@@ -100,18 +119,32 @@ def _harbor_dirs() -> list[Path]:
     return [Path(MOE_DIR)]
 
 
-def _inside(path: Path, parent: Path) -> bool:
+def _same(a: Path, b: Path) -> bool:
     try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
+        return os.path.samefile(a, b)
+    except OSError:
         return False
 
 
-def configure(store, *, enabled=None, folder=None, two_way=None, acknowledge_plaintext=False) -> dict:
+def _touches_harbor(path: Path) -> bool:
+    """`path` is Harbor's data folder, inside it or holds it, by file identity (so
+    "~/.MOE" on a case-insensitive disk is caught too)."""
+    for harbor in _harbor_dirs():
+        if any(_same(p, harbor) for p in (path, *path.parents)):
+            return True
+        if any(_same(p, path) for p in (harbor, *harbor.parents)):
+            return True
+        if str(path).casefold().startswith(str(harbor).casefold()):
+            return True
+    return False
+
+
+def configure(store, *, enabled=None, folder=None, two_way=None, acknowledge_plaintext=False,
+              remove_files=False) -> dict:
     """Change the setting. Turning it on while HarborVault is on needs
     `acknowledge_plaintext` (the app shows VAULT_WARNING first). A folder is stored
-    resolved; Harbor's own data folder (or anything in it) is refused."""
+    resolved; Harbor's own data folder (or anything in it) is refused. Turning it off
+    with `remove_files` deletes the files the mirror wrote there."""
     with _lock:
         current = settings(store)
         if folder is not None:
@@ -124,32 +157,38 @@ def configure(store, *, enabled=None, folder=None, two_way=None, acknowledge_pla
             # Resolve the parent (system links such as /var are fine); the folder's own
             # last part is opened with O_NOFOLLOW on every sync.
             path = path.parent.resolve() / path.name
-            for harbor in _harbor_dirs():
-                harbor = harbor.resolve() if harbor.exists() else harbor
-                if _inside(path, harbor) or _inside(harbor, path):
-                    raise ValueError("Choose a folder outside Harbor's own data")
-            current['folder'] = str(path)
-            if current['folder'] != settings(store)['folder']:
+            if _touches_harbor(path):
+                raise ValueError("Choose a folder outside Harbor's own data")
+            if str(path) != current['folder']:
                 store.set_setting(STATE, {})          # a new folder starts with no export
+            current['folder'] = str(path)
         if two_way is not None:
             current['two_way'] = bool(two_way)
+        removed = []
         if enabled is not None:
             if enabled and O.vault_on() and not (acknowledge_plaintext or current['acknowledged_plaintext']):
                 raise PermissionError(VAULT_WARNING)
-            current['enabled'] = bool(enabled)
             current['acknowledged_plaintext'] = bool(enabled and (acknowledge_plaintext or current['acknowledged_plaintext']))
+            if not enabled and current['enabled'] and remove_files:
+                removed = _remove_files(store, current['folder'])
+            current['enabled'] = bool(enabled)
             if not enabled:
                 store.set_setting(STATE, {})
         store.set_setting(SETTING, current)
     if current['enabled']:
         ensure_running(store)
-    return status(store)
+    out = status(store)
+    if removed:
+        out['removed'] = removed
+    return out
 
 
 # ---------- the folder, safely ----------
 
 def _open_folder(folder: str, *, create: bool) -> int:
     path = Path(folder)
+    if _touches_harbor(path):
+        raise MirrorRefused("The mirror folder is inside Harbor's own data; nothing was read or written")
     if create and not os.path.lexists(path):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
@@ -158,6 +197,8 @@ def _open_folder(folder: str, *, create: bool) -> int:
             pass
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0))
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise MirrorRefused('The mirror folder is a link or not a folder; nothing was read or written') from exc
@@ -180,6 +221,8 @@ def _read(dfd: int, name: str) -> bytes | None:
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise MirrorRefused(f'{name} is a link; it was not read') from exc
+        if exc.errno in (errno.EISDIR, errno.ENXIO):
+            raise MirrorRefused(f'{name} is not a plain file; it was not read') from exc
         raise
     try:
         st = os.fstat(fd)
@@ -226,6 +269,30 @@ def _write(dfd: int, name: str, data: bytes) -> None:
         raise
 
 
+def _remove_files(store, folder: str) -> list[str]:
+    """Delete the files this store wrote (its token in the header), never a link or
+    anyone else's file. Returns the names removed."""
+    token, _ = _identity(store)
+    removed = []
+    try:
+        dfd = _open_folder(folder, create=False)
+    except (MirrorRefused, OSError):
+        return removed
+    try:
+        for name in NAMES:
+            try:
+                data = _read(dfd, name)
+            except (MirrorRefused, OSError):
+                continue
+            header = _header(data or b'')
+            if data is not None and header and header[0] == token:
+                os.unlink(name, dir_fd=dfd)
+                removed.append(name)
+    finally:
+        os.close(dfd)
+    return removed
+
+
 # ---------- format ----------
 
 def _escape(text: str) -> str:
@@ -237,8 +304,29 @@ def _unescape(text: str) -> str:
     return text.replace('&lt;!--', '<!--').replace('--&gt;', '-->').strip()
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+def _as_written(text: str) -> str:
+    """A memory's text as it reads back from its line: compared with what a file
+    holds, so an untouched line never counts as an edit."""
+    return _unescape(_escape(text))
+
+
+def _digest(key: bytes, text: str) -> str:
+    return hmac.new(key, _as_written(text).encode(), hashlib.sha256).hexdigest()
+
+
+def _file_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _header_line(token: str, gen: int) -> str:
+    return (f'<!-- Harbor memory mirror. store={token} gen={gen}. Edit a line to correct a memory; '
+            'delete a line to forget it (when two-way sync is on). Keep the harbor:id comment at the end '
+            'of each line. Lines you add here are not kept: add memories in Harbor. -->')
+
+
+def _header(data: bytes) -> tuple[str, int] | None:
+    m = _HEADER.search(data[:4096])
+    return (m.group(1).decode(), int(m.group(2))) if m else None
 
 
 def _line(fact: dict) -> str:
@@ -265,12 +353,12 @@ def _mirrored(store) -> dict[str, list[dict]]:
     return out
 
 
-def render(by_file: dict[str, list[dict]]) -> dict[str, bytes]:
+def render(by_file: dict[str, list[dict]], token: str, gens: dict[str, int]) -> dict[str, bytes]:
     files = {}
     for _, name, title in FILES:
-        lines = [f'# {title}', '', HEADER, ''] + [_line(f) for f in by_file[name]]
+        lines = [f'# {title}', '', _header_line(token, gens[name]), ''] + [_line(f) for f in by_file[name]]
         files[name] = ('\n'.join(lines) + '\n').encode()
-    index = ['# Harbor Memory', '', HEADER, '',
+    index = ['# Harbor Memory', '', _header_line(token, gens[INDEX]), '',
              'What Harbor knows about you, mirrored from the Memory window on this Mac.', '']
     index += [f'- [{title}]({name}) · {len(by_file[name])}' for _, name, title in FILES]
     if by_file[INDEX]:
@@ -281,44 +369,115 @@ def render(by_file: dict[str, list[dict]]) -> dict[str, bytes]:
 
 # ---------- sync ----------
 
-def _import(store, dfd: int, state: dict, result: dict) -> None:
-    """Apply the user's edits and removals since the last export. Only facts this
-    mirror exported, in the file it put them in, and only while Harbor's copy is
-    unchanged since then (otherwise Harbor's newer text wins and is written again)."""
-    exported = state.get('facts') or {}
+def _import(store, dfd: int, state: dict, token: str, key: bytes, result: dict) -> None:
+    """Apply the user's edits and removals since the last export, read only from files
+    this store wrote at its latest export (token and generation in the header). Only
+    facts this mirror exported, and only while Harbor's copy is unchanged since then
+    (otherwise Harbor's newer text wins and is written again)."""
+    files_state = state.get('files') or {}
+    exported = {int(fid): (name, digest) for fid, (name, digest) in (state.get('facts') or {}).items()}
+    seen: dict[int, str] = {}           # every harbor line in any readable file
+    current: set[str] = set()           # files read back: this store's, latest export, changed
+    lines_by_file: dict[str, dict[int, str]] = {}
     for name in NAMES:
         try:
             data = _read(dfd, name)
         except MirrorRefused as exc:
             result['skipped'].append(str(exc))     # replaced with Harbor's own file below
             continue
-        if data is None or _digest_bytes(data) == (state.get('files') or {}).get(name):
-            continue                                   # gone (written again below) or untouched
+        if data is None:
+            continue
         lines = parse(data)
-        mine = {int(fid): digest for fid, (fname, digest) in exported.items() if fname == name}
-        removed = [fid for fid in mine if fid not in lines or not lines[fid]]
-        # Emptied, truncated or replaced wholesale (the mirror's own header is gone), or
-        # most of its lines gone at once: forget nothing, write it again.
-        if removed and (_MARKER not in data or len(removed) > max(3, len(mine) // 2)):
-            result['held'].append(name)
-            removed = []
-        for fid, digest in mine.items():
-            current = store.get(fid)
-            if not current or current['status'] != 'active' or _digest(current['text']) != digest:
-                continue                               # Harbor changed it since: Harbor wins
-            if fid in removed:
-                if store.delete(fid):
-                    result['forgot'] += 1
-            elif lines.get(fid) and _digest(lines[fid]) != digest:
-                try:
-                    if store.edit(fid, lines[fid]):
-                        result['edited'] += 1
-                except ValueError as exc:
-                    result['skipped'].append(f'{name}: {exc}')
+        for fid, text in lines.items():
+            seen.setdefault(fid, text)
+        info = files_state.get(name) or {}
+        if _file_hash(data) == info.get('hash'):
+            continue                                   # untouched
+        header = _header(data)
+        if not header or header[0] != token:
+            result['skipped'].append(f'{name} was not written by this Harbor; it changed nothing')
+            continue
+        if header[1] != info.get('gen'):
+            result['skipped'].append(f'{name} was saved from an older copy; it changed nothing')
+            continue
+        current.add(name)
+        lines_by_file[name] = lines
+    if not current:
+        return
+    # Edits: a line in a current file whose text differs from what was exported.
+    for name in current:
+        for fid, text in lines_by_file[name].items():
+            if fid not in exported or not text or _digest(key, text) == exported[fid][1]:
+                continue
+            row = store.get(fid)
+            if not row or row['status'] != 'active' or _digest(key, row['text']) != exported[fid][1]:
+                continue                               # gone, or Harbor changed it since: Harbor wins
+            try:
+                if store.edit(fid, text):
+                    result['edited'] += 1
+            except ValueError as exc:
+                result['skipped'].append(f'{name}: {exc}')
+    # Removals: exported to a current file, and now in no file at all (or its text erased).
+    removed = [fid for fid, (name, _) in exported.items()
+               if name in current and not seen.get(fid)]
+    by_file: dict[str, int] = {}
+    for fid in removed:
+        by_file[exported[fid][0]] = by_file.get(exported[fid][0], 0) + 1
+    held = {name for name, n in by_file.items()
+            if n >= 2 and not lines_by_file[name]}     # a file that held several memories, emptied
+    if len(removed) > MAX_FORGET_FREE and len(removed) > MAX_FORGET_SHARE * max(1, len(exported)):
+        held |= set(by_file)                           # too much at once: forget nothing
+    result['held'] += sorted(held)
+    for fid in removed:
+        if exported[fid][0] in held:
+            continue
+        row = store.get(fid)
+        if not row or row['status'] != 'active' or _digest(key, row['text']) != exported[fid][1]:
+            continue
+        if store.delete(fid):
+            result['forgot'] += 1
 
 
-def _digest_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def _drop_forgotten(store, dfd: int, token: str, result: dict) -> None:
+    """While plain text is paused (the vault was turned on), still take forgotten
+    memories out of this store's files: only lines are removed, nothing is added."""
+    for name in NAMES:
+        try:
+            data = _read(dfd, name)
+        except MirrorRefused:
+            continue
+        header = _header(data or b'')
+        if data is None or not header or header[0] != token:
+            continue
+        kept, changed = [], False
+        for raw in data.decode('utf-8', errors='replace').splitlines():
+            m = _LINE.match(raw)
+            if m:
+                row = store.get(int(m.group('id')))
+                if not row or row['status'] != 'active':
+                    changed = True
+                    continue
+            kept.append(raw)
+        if changed:
+            _write(dfd, name, ('\n'.join(kept) + '\n').encode())
+            result['written'].append(name)
+
+
+class _FolderLock:
+    """One pass at a time across processes: an flock on the folder's descriptor."""
+
+    def __init__(self, dfd):
+        self.dfd = dfd
+
+    def __enter__(self):
+        try:
+            fcntl.flock(self.dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise MirrorRefused('Another Harbor process is syncing this folder; try again shortly') from exc
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.dfd, fcntl.LOCK_UN)
 
 
 def sync(store, *, force: bool = False) -> dict:
@@ -329,37 +488,27 @@ def sync(store, *, force: bool = False) -> dict:
     with _lock:
         s = settings(store)
         if not s['enabled'] and not force:
-            return {**result, 'ok': False, 'error': 'The Markdown mirror is off'}
-        if s['enabled'] and not s['acknowledged_plaintext'] and O.vault_on():
-            # HarborVault was turned on after the mirror: write no plain text until the
-            # user says yes again (turn the mirror off and on).
-            return _finish(store, {**result, 'ok': False,
-                                   'error': VAULT_WARNING + ' Turn the mirror off and on again to confirm.'})
+            return {**result, 'ok': False, 'error': OFF}
+        paused = s['enabled'] and not s['acknowledged_plaintext'] and O.vault_on()
         try:
-            dfd = _open_folder(s['folder'], create=True)
+            dfd = _open_folder(s['folder'], create=not paused)
+        except FileNotFoundError:
+            return _finish(store, {**result, 'ok': not paused, 'error': '' if not paused else _paused()})
         except (MirrorRefused, OSError) as exc:
             return _finish(store, {**result, 'ok': False, 'error': str(exc)})
         try:
-            state = store.setting(STATE, {}) or {}
-            if s['two_way'] and state:
-                _import(store, dfd, state, result)
-            by_file = _mirrored(store)
-            files = render(by_file)
-            new_state = {'files': {}, 'facts': {}}
-            for name, data in files.items():
-                try:
-                    if _read(dfd, name) != data:
-                        _write(dfd, name, data)
-                        result['written'].append(name)
-                except MirrorRefused:
-                    # A link or a stranger's file sits at this name: replace the entry
-                    # itself (never what it points to) with Harbor's file.
-                    _write(dfd, name, data)
-                    result['written'].append(name)
-                new_state['files'][name] = _digest_bytes(data)
-                for fact in by_file[name]:
-                    new_state['facts'][str(fact['id'])] = [name, _digest(fact['text'])]
-            store.set_setting(STATE, new_state)
+            with _FolderLock(dfd):
+                token, key = _identity(store)
+                if paused:
+                    # HarborVault was turned on after the mirror: no new plain text until
+                    # the user says yes again; forgotten memories still leave the files.
+                    _drop_forgotten(store, dfd, token, result)
+                    result.update(ok=False, error=_paused())
+                else:
+                    state = store.setting(STATE, {}) or {}
+                    if s['two_way'] and state:
+                        _import(store, dfd, state, token, key, result)
+                    _export(store, dfd, state, token, key, result)
         except (MirrorRefused, OSError) as exc:
             result.update(ok=False, error=str(exc))
         finally:
@@ -367,11 +516,45 @@ def sync(store, *, force: bool = False) -> dict:
         return _finish(store, result)
 
 
+def _paused() -> str:
+    return VAULT_WARNING + ' Turn the mirror off and on again to confirm.'
+
+
+def _export(store, dfd: int, state: dict, token: str, key: bytes, result: dict) -> None:
+    """Write each file whose content differs. A file whose memories changed moves to a
+    new generation, so a copy saved from before this write can never change anything."""
+    by_file = _mirrored(store)
+    old = state.get('files') or {}
+    gens = {name: int((old.get(name) or {}).get('gen') or 0) for name in NAMES}
+    same_gen = render(by_file, token, gens)
+    new_state = {'files': {}, 'facts': {}}
+    for name in NAMES:
+        data = same_gen[name]
+        if (old.get(name) or {}).get('hash') != _file_hash(data):
+            gens[name] += 1
+            data = render(by_file, token, gens)[name]
+        try:
+            on_disk = _read(dfd, name)
+        except MirrorRefused:
+            on_disk = None
+        if on_disk != data:
+            try:
+                _write(dfd, name, data)
+                result['written'].append(name)
+            except OSError as exc:           # a folder planted at the name, say
+                result['skipped'].append(f'{name} could not be written: {exc.strerror or exc}')
+                continue
+        new_state['files'][name] = {'hash': _file_hash(data), 'gen': gens[name]}
+        for fact in by_file[name]:
+            new_state['facts'][str(fact['id'])] = [name, _digest(key, fact['text'])]
+    store.set_setting(STATE, new_state)
+
+
 def _finish(store, result: dict) -> dict:
     try:
         store.set_setting(STATUS, {'last_sync': time.time(), 'error': result['error'],
                                    'forgot': result['forgot'], 'edited': result['edited'],
-                                   'held': result['held']})
+                                   'held': result['held'], 'skipped': result['skipped'][:20]})
     except Exception:  # noqa: BLE001
         pass
     return result
@@ -405,10 +588,15 @@ def stop() -> None:
 
 
 def _loop(store) -> None:
+    global _thread
     while not _stop.is_set():
         try:
-            if not settings(store)['enabled']:
-                return
+            with _lock:
+                if not settings(store)['enabled']:
+                    # Decided under the lock that ensure_running takes, so a quick
+                    # off-and-on can't leave the loop gone with the setting on.
+                    _thread = None
+                    return
             sync(store)
         except Exception as exc:  # noqa: BLE001
             log.warning('markdown mirror: %s', exc)

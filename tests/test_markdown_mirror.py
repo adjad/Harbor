@@ -3,6 +3,7 @@ facts.db and folders under tmp_path only; invented facts; no real mail, no model
 socket beyond FastAPI's in-process test client. The background thread is never started
 except where a test checks that it would be."""
 import os
+from pathlib import Path
 import stat
 
 import pytest
@@ -167,7 +168,14 @@ def test_an_emptied_file_forgets_nothing(world):
     facts, _, folder, _ = world
     ids = seed(facts)
     turn_on(facts, folder, two_way=True)
+    # Replaced wholesale (no header): changes nothing.
     (folder / 'Preferences.md').write_text('# Preferences & Habits\n')
+    result = M.sync(facts)
+    assert result['forgot'] == 0 and any('Preferences.md was not written by this Harbor' in s for s in result['skipped'])
+    assert all(facts.get(ids[k])['status'] == 'active' for k in ('pref', 'pref2', 'pref3', 'pref4'))
+    # Header kept, every line gone: held, nothing forgotten.
+    lines = text(folder, 'Preferences.md').splitlines()
+    (folder / 'Preferences.md').write_text('\n'.join(l for l in lines if 'harbor:id=' not in l) + '\n')
     result = M.sync(facts)
     assert result['forgot'] == 0 and 'Preferences.md' in result['held']
     assert all(facts.get(ids[k])['status'] == 'active' for k in ('pref', 'pref2', 'pref3', 'pref4'))
@@ -305,3 +313,129 @@ def test_autostart_runs_only_when_turned_on(world):
     started.clear()
     M.autostart(facts)
     assert started == [facts]
+
+
+def test_a_buffer_saved_from_before_harbors_last_write_changes_nothing(world):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder, two_way=True)
+    opened = text(folder, 'People.md')                       # the editor loads the file
+    new = facts.add('My brother is Leo.', 'person')['id']    # Harbor learns more and writes it
+    M.sync(facts)
+    assert 'Leo' in text(folder, 'People.md')
+    # The editor saves its old buffer, with one line edited: written before Leo existed.
+    (folder / 'People.md').write_text(opened.replace('Ana.', 'Anabel.'))
+    result = M.sync(facts)
+    assert result['forgot'] == 0 and result['edited'] == 0
+    assert any('older copy' in s for s in result['skipped'])
+    assert facts.get(new)['status'] == 'active' and facts.get(ids['person'])['text'] == 'My sister is Ana.'
+    assert 'Leo' in text(folder, 'People.md')
+
+
+def test_files_from_another_harbor_change_nothing(world):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder, two_way=True)
+    other = text(folder, 'People.md')
+    token = M._identity(facts)[0]
+    # Another Mac syncing the same folder: its own token, its own memories under the same ids.
+    foreign = other.replace(token, 'f' * 32).replace('My sister is Ana.', 'My cat is Miso.')
+    (folder / 'People.md').write_text(foreign)
+    (folder / 'Projects.md').write_text(text(folder, 'Projects.md').replace(token, 'f' * 32).split('- ')[0])
+    result = M.sync(facts)
+    assert result['forgot'] == 0 and result['edited'] == 0
+    assert facts.get(ids['person'])['text'] == 'My sister is Ana.' and facts.get(ids['work'])['status'] == 'active'
+
+
+def test_moving_a_line_to_another_file_forgets_nothing(world):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder, two_way=True)
+    prefs = text(folder, 'Preferences.md').splitlines()
+    line = next(l for l in prefs if f'harbor:id={ids["pref"]} ' in l)
+    (folder / 'Preferences.md').write_text('\n'.join(l for l in prefs if l != line) + '\n')
+    (folder / 'People.md').write_text(text(folder, 'People.md') + line.replace('green', 'jasmine') + '\n')
+    result = M.sync(facts)
+    assert result['forgot'] == 0 and result['edited'] == 1
+    assert facts.get(ids['pref'])['text'] == 'I prefer jasmine tea.'
+
+
+def test_many_removals_at_once_are_held(world):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder, two_way=True)
+    victims = [ids['person'], ids['work'], ids['date'], ids['other']]   # 4 of 8, across four files
+    for name in M.NAMES:
+        kept = [l for l in text(folder, name).splitlines() if not any(f'harbor:id={v} ' in l for v in victims)]
+        (folder / name).write_text('\n'.join(kept) + '\n')
+    result = M.sync(facts)
+    assert result['forgot'] == 0 and result['held']
+    assert all(facts.get(v)['status'] == 'active' for v in victims)
+    # Two at a time is a person tidying up: applied.
+    for name in M.NAMES:
+        kept = [l for l in text(folder, name).splitlines() if not any(f'harbor:id={v} ' in l for v in victims[:2])]
+        (folder / name).write_text('\n'.join(kept) + '\n')
+    assert M.sync(facts)['forgot'] == 2
+
+
+def test_lines_without_an_id_are_not_kept_and_the_header_says_so(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder, two_way=True)
+    assert 'Lines you add here are not kept' in text(folder, 'People.md')
+    (folder / 'People.md').write_text(text(folder, 'People.md') + '- My note without an id\n')
+    M.sync(facts)
+    assert 'My note without an id' not in text(folder, 'People.md')
+
+
+def test_forgets_leave_the_files_while_plain_text_is_paused(world, monkeypatch, client):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder)
+    monkeypatch.setattr(O, 'vault_on', lambda: True)
+    client.patch(f'/memory/facts/{ids["work"]}', json={'text': 'I work at Northwind.'})
+    client.delete(f'/memory/facts/{ids["other"]}')
+    assert MARK not in text(folder, 'Index.md')                    # the forgotten line went
+    assert 'Northwind' not in text(folder, 'Projects.md')          # no new plain text
+
+
+def test_turning_off_can_remove_only_the_mirrors_own_files(world, client):
+    facts, _, folder, _ = world
+    seed(facts)
+    client.put('/memory/mirror', json={'enabled': True, 'folder': str(folder)})
+    (folder / 'Index.md').write_text('# Someone else\n<!-- Harbor memory mirror. store=' + 'e' * 32 + ' gen=1. -->\n')
+    (folder / 'Notes.md').write_text('mine\n')
+    off = client.put('/memory/mirror', json={'enabled': False, 'remove_files': True}).json()
+    assert sorted(off['removed']) == sorted(n for n in M.NAMES if n != 'Index.md')
+    assert sorted(p.name for p in folder.iterdir()) == ['Index.md', 'Notes.md']
+
+
+def test_a_folder_planted_at_a_file_name_spoils_only_that_file(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder)
+    (folder / 'People.md').unlink()
+    (folder / 'People.md').mkdir()
+    facts.add('I prefer aisle seats.', 'preference')
+    result = M.sync(facts)
+    assert result['ok'] and any('People.md' in s for s in result['skipped'])
+    assert 'aisle seats' in text(folder, 'Preferences.md')
+    assert M.status(facts)['skipped']
+
+
+def test_harbors_folder_is_refused_in_any_case(world):
+    facts, _, _, _ = world
+    from service.config import MOE_DIR
+    MOE_DIR.mkdir(parents=True, exist_ok=True)
+    shouty = Path(str(MOE_DIR).replace(MOE_DIR.name, MOE_DIR.name.upper())) / 'mirror'
+    with pytest.raises(ValueError):
+        M.configure(facts, enabled=True, folder=str(shouty))
+
+
+def test_the_state_keeps_keyed_hashes_not_plain_ones(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder)
+    import hashlib
+    plain = hashlib.sha256(b'My sister is Ana.').hexdigest()
+    assert plain not in str(facts.setting(M.STATE))

@@ -15,6 +15,7 @@ struct MemoryMirrorStatus: Decodable, Equatable {
     var forgot: Int?
     var edited: Int?
     var held: [String]?
+    var skipped: [String]?
 }
 
 /// "Mirror memory to Markdown folder": off by default. Writes People.md, Projects.md,
@@ -27,6 +28,7 @@ struct MemoryMirrorSettingsRow: View {
     @State private var error = ""
     @State private var busy = false
     @State private var confirmPlaintext = false
+    @State private var confirmOff = false
     private let client = MemoryModel()
 
     var body: some View {
@@ -60,7 +62,7 @@ struct MemoryMirrorSettingsRow: View {
                 }
                 Toggle("Two-way: editing a line corrects the memory, deleting a line forgets it",
                        isOn: Binding(get: { status.two_way }, set: { on in Task { await put(["two_way": on]) } }))
-                    .toggleStyle(.checkbox).font(.harbor(.caption, on: .window)).disabled(busy)
+                    .toggleStyle(.checkbox).font(.harbor(.caption, on: .window)).disabled(busy || !status.enabled)
                 Text(status.note).font(.harbor(.caption, on: .window)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if status.enabled, let line = lastSyncLine(status) {
@@ -90,6 +92,15 @@ struct MemoryMirrorSettingsRow: View {
         } message: {
             Text(status?.warning ?? "")
         }
+        .alert("Turn off the Markdown mirror?", isPresented: $confirmOff) {
+            Button("Turn Off and Delete Files", role: .destructive) {
+                Task { await put(["enabled": false, "remove_files": true]) }
+            }
+            Button("Turn Off, Keep Files") { Task { await put(["enabled": false]) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The files in \(abbreviated(status?.folder ?? "")) still hold your memories as plain text. Harbor stops updating them when the mirror is off, so memories you forget later stay in them.")
+        }
     }
 
     private func turn(_ on: Bool) {
@@ -97,7 +108,18 @@ struct MemoryMirrorSettingsRow: View {
             confirmPlaintext = true
             return
         }
-        Task { await put(["enabled": on]) }
+        if !on {
+            confirmOff = true
+            return
+        }
+        Task {
+            await put(["enabled": true])
+            // The vault came on since the row last read: ask, as above.
+            if status?.enabled != true {
+                await load()
+                if status?.vault == true { error = ""; confirmPlaintext = true }
+            }
+        }
     }
 
     private func choose() {
@@ -150,6 +172,9 @@ struct MemoryMirrorSettingsRow: View {
         if let forgot = status.forgot, forgot > 0 { parts.append("\(forgot) forgotten from the files") }
         if let held = status.held, !held.isEmpty {
             parts.append("\(held.joined(separator: ", ")) lost most of its lines at once, so nothing was forgotten")
+        }
+        if let skipped = status.skipped, let first = skipped.first {
+            parts.append(skipped.count == 1 ? first : "\(first) (and \(skipped.count - 1) more)")
         }
         return parts.joined(separator: " · ")
     }

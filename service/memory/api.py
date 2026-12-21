@@ -41,6 +41,7 @@ class MirrorInput(BaseModel):
     folder: str | None = Field(default=None, max_length=1024)
     two_way: bool | None = None
     acknowledge_plaintext: bool = False
+    remove_files: bool = False      # with enabled=False: delete the files the mirror wrote
 
 
 class PinInput(BaseModel):
@@ -165,14 +166,15 @@ def mirror_status():
 def mirror_configure(body: MirrorInput):
     try:
         state = markdown_mirror.configure(facts, enabled=body.enabled, folder=body.folder,
-                                          two_way=body.two_way, acknowledge_plaintext=body.acknowledge_plaintext)
+                                          two_way=body.two_way, acknowledge_plaintext=body.acknowledge_plaintext,
+                                          remove_files=body.remove_files)
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if state['enabled']:
         markdown_mirror.sync(facts)
-    return markdown_mirror.status(facts)
+    return {**markdown_mirror.status(facts), **({'removed': state['removed']} if state.get('removed') else {})}
 
 
 @router.post('/mirror/sync')
