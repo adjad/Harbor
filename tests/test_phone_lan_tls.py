@@ -192,7 +192,12 @@ def test_live_https_gateway_pinned_cert_ping_proof_and_hello(tmp_path, monkeypat
     )
 
     # Bind an ephemeral loopback port so there is zero chance of port collision.
-    sock = socket.create_server(("127.0.0.1", 0), family=socket.AF_INET)
+    # Simulation QA's no-network sandbox refuses the bind; the regression gate runs
+    # this file unsandboxed (UNSANDBOXED_SOCKET_TESTS in scripts/test_replay_failure_fixes.py).
+    try:
+        sock = socket.create_server(("127.0.0.1", 0), family=socket.AF_INET)
+    except PermissionError as error:
+        pytest.skip(f"loopback sockets unavailable here: {error}")
     port = sock.getsockname()[1]
 
     config = uvicorn.Config(

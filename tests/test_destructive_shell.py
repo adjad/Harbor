@@ -47,6 +47,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from service.safety import grants, policy  # noqa: E402
 from service.safety.policy import Tier, decide, is_destructive_shell  # noqa: E402
 
+# As conftest.py does for pytest: this script acts out a Mac whose run_shell sandbox
+# works. macOS refuses a sandbox inside another one, and Simulation QA runs it inside one.
+policy._macos_shell_guard_missing = lambda: False
+
 PASS, FAIL = 0, 0
 
 # The exact command from the incident.
