@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct HarborPhoneApp: App {
@@ -8,7 +9,7 @@ struct HarborPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ChatView()
+            RootView()
                 .environment(model)
                 .preferredColorScheme(.dark)
                 .tint(Theme.teal)
@@ -21,14 +22,26 @@ struct HarborPhoneApp: App {
                 } message: {
                     Text("This iPhone will connect to Harbor on your Mac (\(model.pairingOffer?.transportSummary ?? "private connection") at \(model.pairingOffer?.addressDescription ?? "?")) and can use that Mac's mail, calendar and tools. If that Mac is set to use a cloud model, it may send your requests there. Pair only with a code you just made on your own Mac.")
                 }
-                .task { await model.refreshMac() }
+                .task {
+                    // Local approval notifications show while Harbor is open; a tap opens Approvals.
+                    let continuity = model.continuity
+                    ApprovalNotificationDelegate.shared.onOpen = { continuity.selectedTab = .approvals }
+                    UNUserNotificationCenter.current().delegate = ApprovalNotificationDelegate.shared
+                    await model.refreshMac()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     model.didReceiveMemoryWarning()
                 }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { model.didEnterBackground() }
-            if phase == .active, model.engine == .mac { Task { await model.refreshMac() } }
+            if phase == .background {
+                model.didEnterBackground()
+                model.continuity.didEnterBackground()
+            }
+            if phase == .active {
+                if model.engine == .mac { Task { await model.refreshMac() } }
+                model.continuity.didBecomeActive()
+            }
         }
     }
 }

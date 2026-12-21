@@ -209,6 +209,24 @@ struct PhoneRelayRequestPayload: Codable, Equatable, Sendable {
     var approvalRequestId: String?
     var approved: Bool?
     var scope: String?
+    /// "YYYY-MM-DD" for the "brief" kind; nil means the latest.
+    var day: String?
+}
+
+struct PhoneRelayApprovalDTO: Codable, Equatable, Sendable {
+    var requestId: String
+    var sessionId: String
+    var actionId: String
+    var tool: String
+    var reason: String
+    var preview: String
+    var raised: String
+}
+
+struct PhoneRelayBriefDTO: Codable, Equatable, Sendable {
+    var text: String
+    var composedAt: String
+    var partOfDay: String
 }
 
 struct PhoneRelayEventDTO: Codable, Equatable, Sendable {
@@ -231,6 +249,8 @@ struct PhoneRelayResponsePayload: Codable, Equatable, Sendable {
     var deviceName: String?
     var events: [PhoneRelayEventDTO]?
     var ok: Bool?
+    var approvals: [PhoneRelayApprovalDTO]?
+    var brief: PhoneRelayBriefDTO?
     var errorCode: String?
     var errorDetail: String?
     var isFinal: Bool

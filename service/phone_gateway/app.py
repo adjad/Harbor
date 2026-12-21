@@ -39,10 +39,17 @@ _DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIMEZONE_RE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
 _MAX_TIMEZONE_CHARS = 64
 _FILE_CHUNK = 1024 * 1024
+# A voice note is at most 30 s of 16 kHz mono 16-bit WAV (about 0.96 MB), as base64
+# in a small JSON body; service/voice.py checks the clip itself.
+MAX_VOICE_NOTE_BYTES = 1400 * 1024
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PHONE_ONCE_ONLY = 'An answer from your iPhone applies once; "Always allow" is set on the Mac.'
 
 _CONNECT_TIMEOUT = 3.0
 _QUICK_TIMEOUT = httpx.Timeout(30.0, connect=_CONNECT_TIMEOUT)
 _HELLO_TIMEOUT = httpx.Timeout(3.0, connect=_CONNECT_TIMEOUT)
+# Hearing a clip may wait for the engine (service/voice.py allows 25 s) before the model runs.
+_VOICE_TIMEOUT = httpx.Timeout(90.0, connect=_CONNECT_TIMEOUT)
 # The agent stream may idle for as long as a model takes to think: no read timeout.
 _STREAM_TIMEOUT = httpx.Timeout(30.0, connect=_CONNECT_TIMEOUT, read=None)
 
@@ -91,14 +98,14 @@ def _bad(detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail=detail)
 
 
-async def _read_json_object(request: Request) -> dict[str, Any]:
+async def _read_json_object(request: Request, limit: int = MAX_BODY_BYTES) -> dict[str, Any]:
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+    if declared is not None and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status_code=413, detail="body too large")
     buf = bytearray()
     async for chunk in request.stream():
         buf += chunk
-        if len(buf) > MAX_BODY_BYTES:
+        if len(buf) > limit:
             raise HTTPException(status_code=413, detail="body too large")
     try:
         value = json.loads(bytes(buf))
@@ -149,6 +156,49 @@ def _build_approve_body(raw: dict[str, Any]) -> dict[str, Any]:
             raise _bad("request_id must be a non-empty string")
         body["request_id"] = request_id
     return body
+
+
+def _build_decide_body(raw: dict[str, Any]) -> dict[str, Any]:
+    """A one-tap answer from the phone's approval list. "always" is refused outright,
+    not quietly turned into "once": the phone never offers it, so a request asking for it
+    is not the phone's list speaking."""
+    action_id = raw.get("action_id")
+    if not isinstance(action_id, str) or not 1 <= len(action_id) <= _MAX_ID_FIELD:
+        raise _bad("action_id must be a non-empty string")
+    if type(raw.get("approved")) is not bool:
+        raise _bad("approved must be true or false")
+    scope = raw.get("scope", "once")
+    if scope == "always":
+        raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
+    if scope not in ("once", "never"):
+        raise _bad('scope must be "once" or "never"')
+    return {"action_id": action_id, "approved": raw["approved"], "scope": scope}
+
+
+def _checked_request_id(request_id: str) -> str:
+    if not _REQUEST_ID_RE.fullmatch(request_id):
+        raise _bad("request_id must match [A-Za-z0-9_-]{1,64}")
+    return request_id
+
+
+def _build_voice_note_body(raw: dict[str, Any]) -> dict[str, Any]:
+    audio = raw.get("audio")
+    if not isinstance(audio, str) or not audio:
+        raise _bad("audio must be a base64 WAV clip")
+    return {"audio": audio}
+
+
+def _build_brief_params(day: str | None) -> dict[str, str]:
+    """The day whose Brief is read; nothing else from the phone's query is forwarded."""
+    if day is None:
+        return {}
+    if not isinstance(day, str) or not _DAY_RE.fullmatch(day):
+        raise _bad("day must be a date like 2030-01-31")
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise _bad("day must be a date like 2030-01-31") from None
+    return {"day": day}
 
 
 def _build_today_params(day: str | None, timezone: str | None) -> dict[str, str]:
@@ -266,10 +316,12 @@ def create_app(
         return JSONResponse(_UNREACHABLE, status_code=502)
 
     async def forward_json(method: str, path: str, body: dict[str, Any] | None = None,
-                           params: dict[str, str] | None = None) -> Response:
+                           params: dict[str, str] | None = None,
+                           timeout: httpx.Timeout | None = None) -> Response:
         assert is_gateway_route(method, path), "not a forwarded route"
         try:
-            upstream = await client().request(method, path, json=body, params=params)
+            upstream = await client().request(method, path, json=body, params=params,
+                                              **({"timeout": timeout} if timeout else {}))
         except httpx.HTTPError:
             return unreachable()
         media = upstream.headers.get("content-type", "application/json").split(";")[0].strip()
@@ -367,6 +419,29 @@ def create_app(
         await authenticate(request)
         params = _build_today_params(day, timezone)
         return await forward_json("GET", "/assistant/today", params=params)
+
+    @app.get("/phone/v1/brief")
+    async def brief(request: Request, day: str | None = None) -> Response:
+        await authenticate(request)
+        return await forward_json("GET", "/assistant/daily_summary/latest", params=_build_brief_params(day))
+
+    @app.get("/phone/v1/approvals/pending")
+    async def approvals_pending(request: Request) -> Response:
+        await authenticate(request)
+        return await forward_json("GET", "/agent/approvals/pending")
+
+    @app.post("/phone/v1/approvals/{request_id}/decide")
+    async def approvals_decide(request_id: str, request: Request) -> Response:
+        await authenticate(request)
+        rid = _checked_request_id(request_id)
+        body = _build_decide_body(await _read_json_object(request))
+        return await forward_json("POST", f"/agent/approvals/{rid}/decide", body)
+
+    @app.post("/phone/v1/voice-note")
+    async def voice_note(request: Request) -> Response:
+        await authenticate(request)
+        body = _build_voice_note_body(await _read_json_object(request, MAX_VOICE_NOTE_BYTES))
+        return await forward_json("POST", "/voice/note", body, timeout=_VOICE_TIMEOUT)
 
     @app.get("/phone/v1/models")
     async def models(request: Request) -> Response:

@@ -352,6 +352,68 @@ public actor GatewayClient {
         if !ok { throw GatewayError.requestEnded }
     }
 
+    // MARK: Mobile continuity (approvals list, Brief, voice note)
+
+    /// The Mac's approval cards waiting right now, across every running turn.
+    public func pendingApprovals() async throws -> [PendingApproval] {
+        struct Listing: Decodable { var approvals: [PendingApproval] }
+        let (data, _) = try await send(path: "phone/v1/approvals/pending", method: "GET", timeout: 10)
+        do { return try JSONDecoder().decode(Listing.self, from: data).approvals } catch { throw GatewayError.badResponse }
+    }
+
+    /// The body of an answer from the phone: always scope "once". The phone never sends
+    /// "always"; standing permissions are set on the Mac.
+    public static func decideBody(actionId: String, approved: Bool) -> [String: Any] {
+        ["action_id": actionId, "approved": approved, "scope": MacContinuity.phoneScope]
+    }
+
+    /// Answers one card, once. Throws `requestEnded` when the Mac has nothing waiting on it.
+    public func decide(requestId: String, actionId: String, approved: Bool) async throws {
+        guard PendingApproval.isSafePathID(requestId), !actionId.isEmpty, actionId.count <= 256 else {
+            throw GatewayError.badResponse
+        }
+        let (data, _) = try await send(path: "phone/v1/approvals/\(requestId)/decide", method: "POST",
+                                       body: Self.decideBody(actionId: actionId, approved: approved), timeout: 15)
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let ok = reply["ok"] as? Bool else { throw GatewayError.badResponse }
+        if !ok { throw GatewayError.requestEnded }
+    }
+
+    /// The Mac's latest Brief for `day` (YYYY-MM-DD, the Mac's today when nil); nil when none yet.
+    public func brief(day: String?) async throws -> BriefDigest? {
+        var query: [URLQueryItem] = []
+        if let day {
+            guard BriefDigest.isValidDay(day) else { throw GatewayError.badResponse }
+            query = [URLQueryItem(name: "day", value: day)]
+        }
+        let (data, http) = try await send(path: "phone/v1/brief", method: "GET", query: query,
+                                          returning: [404], timeout: 15)
+        if http.statusCode == 404 { return nil }
+        return try BriefDigest.decode(data)
+    }
+
+    /// Sends a 16-bit PCM WAV (at most 30 s) to the Mac, which adds it to today's Day as a
+    /// reminder. Returns the transcript. The Mac never runs an Ask turn on the words.
+    public func sendVoiceNote(wav: Data) async throws -> String {
+        guard MacContinuity.isSendableVoiceNote(wav) else { throw VoiceNoteError.badRecording }
+        let statuses: Set<Int> = [400, 409, 422, 502, 503]
+        let (data, http) = try await send(path: "phone/v1/voice-note", method: "POST",
+                                          body: ["audio": wav.base64EncodedString()],
+                                          returning: statuses, timeout: 90)
+        let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if statuses.contains(http.statusCode) {
+            let detail = OpenAIStreamDecoder.errorMessage(from: data) ?? ""
+            // A bare 502 is the gateway saying Harbor itself isn't running.
+            if http.statusCode == 502, detail.isEmpty { throw GatewayError.backendDown }
+            throw VoiceNoteError.from(status: http.statusCode, detail: detail) ?? GatewayError.http(http.statusCode, detail)
+        }
+        guard let reply, let text = reply["text"] as? String else { throw GatewayError.badResponse }
+        if reply["ok"] as? Bool == false {
+            throw VoiceNoteError.transcriptionFailed(reply["error"] as? String ?? "")
+        }
+        return text
+    }
+
     /// A request for one model file, against a base proved by a ping made just now, never the
     /// cached one. A download can outlive the proof window by minutes, so VerifiedFileDownloader
     /// calls this before every attempt.
@@ -412,10 +474,22 @@ public actor GatewayClient {
 
     // MARK: Plumbing
 
+    /// `returning` lists statuses handed back to the caller instead of thrown (a Brief's 404,
+    /// a voice note's refusals), so it can explain them in its own words.
     private func send(path: String, method: String, body: [String: Any]? = nil,
+                      query: [URLQueryItem] = [], returning: Set<Int> = [],
                       timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         let base = try await reachableBase()
-        var request = URLRequest(url: base.appendingPathComponent(path))
+        var url = base.appendingPathComponent(path)
+        if !query.isEmpty {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                throw GatewayError.badResponse
+            }
+            components.queryItems = query
+            guard let withQuery = components.url else { throw GatewayError.badResponse }
+            url = withQuery
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
         request.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
@@ -425,6 +499,9 @@ public actor GatewayClient {
         }
         do {
             let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, returning.contains(http.statusCode) {
+                return (data, http)
+            }
             let http = try Self.check(response, body: data)
             return (data, http)
         } catch {

@@ -291,8 +291,14 @@ from service.gateway_link import GATEWAY_KEY_HEADER   # noqa: E402
 GATEWAY_KEY = "c3" * 32               # invented
 FORWARDED = [("GET", "/mode"), ("POST", "/agent"), ("POST", "/agent/approve"),
              ("GET", "/sessions"), ("GET", "/sessions/s-1"), ("DELETE", "/sessions/s-1"),
-             ("GET", "/assistant/today")]
+             ("GET", "/assistant/today"), ("GET", "/assistant/daily_summary/latest"),
+             ("GET", "/agent/approvals/pending"),
+             ("POST", "/agent/approvals/0123456789abcdef0123456789abcdef/decide"),
+             ("POST", "/voice/note")]
 NOT_FORWARDED = [("POST", "/assistant/send_message_draft"), ("POST", "/mcp/reload"),
+                 ("POST", "/agent/approvals/pending"), ("GET", "/agent/approvals/r1/decide"),
+                 ("POST", "/agent/approvals/a/b/decide"), ("POST", "/voice/transcribe"),
+                 ("POST", "/assistant/daily_summary"), ("GET", "/voice/note"),
                  ("POST", "/mode"), ("GET", "/memory/facts"), ("GET", "/sessions/s-1/x"),
                  ("PUT", "/sessions/s-1"), ("POST", "/sessions"), ("DELETE", "/sessions"),
                  ("GET", "/agent"), ("POST", "/inference/cloud")]
@@ -440,7 +446,10 @@ def test_allowlist_is_pinned_to_the_gateway_source():
     assert forwarded == {("POST", "/agent/approve"), ("GET", "/sessions"),
                          ("GET", "/sessions/{_checked_sid(sid, 'sid')}"),
                          ("DELETE", "/sessions/{_checked_sid(sid, 'sid')}"),
-                         ("GET", "/assistant/today"), ("POST", "/agent")}
+                         ("GET", "/assistant/today"), ("POST", "/agent"),
+                         ("GET", "/assistant/daily_summary/latest"),
+                         ("GET", "/agent/approvals/pending"),
+                         ("POST", "/agent/approvals/{rid}/decide"), ("POST", "/voice/note")}
     assert 'client().get("/mode"' in source
     declared = {(m, rx.pattern) for m, rx in gateway_link.GATEWAY_ROUTES}
     assert len(declared) == len(FORWARDED)

@@ -233,8 +233,8 @@ class AppKeyGuard:
                 with opened(_from_the_app(scope, headers)):
                     await self.app(scope, receive, send)
                 return
-            from service.gateway_link import GATEWAY_APPROVE_PATH, answering
-            if kind == "http" and scope.get("path") == GATEWAY_APPROVE_PATH:
+            from service.gateway_link import answering, is_answer_path
+            if kind == "http" and is_answer_path(scope.get("path", "")):
                 with answering(_on_the_gateway_key(headers)):
                     await self.app(scope, receive, send)
                 return

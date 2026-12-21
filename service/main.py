@@ -6166,8 +6166,13 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
     if scope not in ("once", "always", "never"):
         scope = "once"
     # Only a label for the audit log and the trace; never part of whether it's accepted.
-    from service.agent.approver import answer_surface, note_in_trace
-    surface = answer_surface(body.get("surface"))
+    # One exception, which only narrows: an answer through the iCloud phone relay applies
+    # once, like one on the phone gateway's key (refused in service/local_http.py).
+    from service.agent.approver import PHONE_ONCE_ONLY, answer_surface, from_phone_relay, note_in_trace
+    relay = from_phone_relay(body)
+    if relay and scope == "always":
+        raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
+    surface = answer_surface(body.get("surface"), relay=relay)
     # Route to the exact request that raised the card. Action ids are not unique
     # across overlapping requests, so the request id (carried on every confirm
     # event) is authoritative. A client that predates it is honored only when
@@ -6189,6 +6194,67 @@ async def approve(body: dict[str, Any]) -> dict[str, Any]:
         note_in_trace(holders[0], action_id)
         return {"ok": True, "scope": scope}
     return {"ok": False, "error": "no pending action for that id"}
+
+
+@app.get("/agent/approvals/pending")
+async def approvals_pending() -> dict[str, Any]:
+    """Every approval card waiting right now, for the iPhone's one-tap list: ids, the
+    tool, the card's reason and a short preview. Reached on the phone gateway's key or by
+    the Mac app's iCloud relay."""
+    from service.agent.approver import pending_cards
+    return {"approvals": pending_cards()}
+
+
+@app.post("/agent/approvals/{request_id}/decide")
+async def approvals_decide(request_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Answer one waiting card from the iPhone. Only the phone answers here (the gateway
+    on its key, the Mac app's iCloud relay on the app's), so the answer is once-only: a
+    standing "always" is refused, and "never" may only make Harbor ask less of itself."""
+    from service.agent.approver import PHONE_ONCE_ONLY, answer_surface, note_in_trace
+    action_id, approved = body.get("action_id"), body.get("approved")
+    if (not request_id or len(request_id) > 200 or not isinstance(action_id, str)
+            or not 1 <= len(action_id) <= 200 or type(approved) is not bool
+            or ("scope" in body and not isinstance(body["scope"], str))):
+        raise HTTPException(status_code=422,
+                            detail="action_id must be a non-empty string and approved must be true or false.")
+    scope = str(body.get("scope") or "once")
+    if scope == "always":
+        raise HTTPException(status_code=403, detail=PHONE_ONCE_ONLY)
+    if scope not in ("once", "never"):
+        scope = "once"
+    entry = SESSIONS.get(request_id)
+    if entry and entry["approver"].resolve(action_id, approved, scope,
+                                           answer_surface(None, relay=True)):
+        note_in_trace(entry, action_id)
+        return {"ok": True, "scope": scope}
+    return {"ok": False, "error": "no pending action for that id"}
+
+
+@app.post("/voice/note")
+async def voice_note(body: dict[str, Any]) -> dict[str, Any]:
+    """A short spoken note from the iPhone, heard on this Mac and kept as a reminder on
+    today's Day. `audio` is a base64 16-bit PCM WAV of at most 30 s, heard by the same
+    model and under the same rules as the notch's voice input (service/voice.py), and
+    no copy of it is kept. The words are saved as the person's note; nothing acts on them."""
+    from service import voice
+    try:
+        text = await voice.transcribe(body.get("audio"))
+    except voice.VoiceUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=f"Harbor couldn't read that recording ({error}).") from None
+    except (TimeoutError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=_voice_timeout_detail(error)) from None
+    except Exception:  # noqa: BLE001 — an engine failure is a failed transcript, never a crash
+        raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again.") from None
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise HTTPException(status_code=422, detail="Harbor didn't hear any words in that recording.")
+    title = text if len(text) <= 120 else text[:119].rstrip() + "…"
+    commitment = assistant_store.add_manual(title, time.time(), kind="reminder",
+                                            context=f"Voice note from iPhone: {text}")
+    await assistant_hub.publish({"type": "changed"})
+    return {"ok": True, "text": text, "commitment": commitment}
 
 
 @app.get("/skills")

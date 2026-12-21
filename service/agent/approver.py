@@ -47,16 +47,47 @@ def _apply_scope(action: dict, approved: bool, scope: str) -> None:
 
 
 # What a client may call itself. "phone" is not here: only the key a request came in on
-# says so (service/gateway_link.py).
+# says so (service/gateway_link.py). "phone_relay" is not here either: it is decided by
+# from_phone_relay(), and being the relay's answer only ever narrows what is accepted.
 _CLAIMED_SURFACES = frozenset({"notch", "chat", "linux"})
+PHONE_RELAY = "phone_relay"
+PHONE_ONCE_ONLY = 'An answer from your iPhone applies once; "Always allow" is set on the Mac.'
 
 
-def answer_surface(claimed: Any) -> str:
-    """Which surface an /agent/approve came from: "phone" when it came in on the phone
-    gateway's key, else the client's own label from the closed list, else "unknown"."""
+def from_phone_relay(body: dict) -> bool:
+    """Whether an approval body came through the iCloud phone relay. The Mac app's relay
+    (app/Sources/HarborApp/PhoneICloudRelay.swift) answers on the app's own key, so the
+    key cannot tell it from the notch; the relay marks its body instead. Saying so only
+    makes the answer once-only, so a client has nothing to gain by claiming it falsely."""
+    return body.get("origin") == "phone" or body.get("surface") == PHONE_RELAY
+
+
+def answer_surface(claimed: Any, *, relay: bool = False) -> str:
+    """Which surface an approval came from: "phone" when it came in on the phone
+    gateway's key, "phone_relay" when it came through the iCloud phone relay, else the
+    client's own label from the closed list, else "unknown"."""
     if answering_by_phone():
         return "phone"
+    if relay:
+        return PHONE_RELAY
     return claimed if isinstance(claimed, str) and claimed in _CLAIMED_SURFACES else "unknown"
+
+
+def pending_cards() -> list[dict]:
+    """Every approval card waiting right now, across all running turns, for the phone's
+    list (service/main.py GET /agent/approvals/pending). Closed fields and a short preview
+    only; never the action's arguments."""
+    from service.main import SESSIONS
+    cards: list[dict] = []
+    for request_id, entry in list(SESSIONS.items()):
+        approver = entry.get("approver")
+        waiting = getattr(approver, "waiting_cards", None)
+        if not callable(waiting):
+            continue
+        for card in waiting():
+            cards.append({"request_id": request_id, "session_id": entry.get("sid", ""), **card})
+    cards.sort(key=lambda card: card["raised"])
+    return cards
 
 
 def answer_fields(approver: Any, action_id: str) -> dict:
@@ -185,6 +216,20 @@ class InteractiveApprover:
     def has_pending(self, action_id: str) -> bool:
         fut = self._pending.get(action_id)
         return bool(fut and not fut.done())
+
+    def waiting_cards(self) -> list[dict]:
+        """The cards still waiting for an answer: closed fields and a short preview."""
+        cards = []
+        for action_id, fut in list(self._pending.items()):
+            if fut.done():
+                continue
+            action = self._actions.get(action_id, {})
+            raised = self._raised.get(action_id)
+            cards.append({"action_id": action_id, "tool": str(action.get("tool") or ""),
+                          "reason": str(action.get("reason") or "")[:400],
+                          "preview": str(action.get("preview") or "")[:400],
+                          "raised": raised[0] if raised else ""})
+        return cards
 
     def resolve(self, action_id: str, approved: bool, scope: str = "once",
                 surface: str = "unknown") -> bool:

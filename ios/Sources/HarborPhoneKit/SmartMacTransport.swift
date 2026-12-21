@@ -80,6 +80,63 @@ public actor SmartMacTransport {
         throw GatewayError.unreachable
     }
 
+    // MARK: Mobile continuity
+
+    public func pendingApprovals() async throws -> [PendingApproval] {
+        try await route(direct: { try await $0.pendingApprovals() }, relay: { try await $0.pendingApprovals() })
+    }
+
+    /// Answers one card once. Safe to retry over iCloud: the Mac answers `ok: false` (thrown as
+    /// `requestEnded`) for a card that has already been answered.
+    public func decide(requestId: String, actionId: String, approved: Bool) async throws {
+        try await route(
+            direct: { try await $0.decide(requestId: requestId, actionId: actionId, approved: approved) },
+            relay: { try await $0.decide(requestId: requestId, actionId: actionId, approved: approved) }
+        )
+    }
+
+    public func brief(day: String?) async throws -> BriefDigest? {
+        try await route(direct: { try await $0.brief(day: day) }, relay: { try await $0.brief(day: day) })
+    }
+
+    /// Voice notes go only over the direct link (Wi-Fi or Tailscale); the relay can't carry audio.
+    public func sendVoiceNote(wav: Data) async throws -> String {
+        if gateway.hasDirectEndpoints {
+            do {
+                let text = try await gateway.sendVoiceNote(wav: wav)
+                lastTransport = await gateway.activeDirectTransport() ?? .localWiFi
+                return text
+            } catch GatewayError.unreachable {
+                if icloud != nil { throw VoiceNoteError.needsDirectConnection }
+                throw GatewayError.unreachable
+            }
+        }
+        if icloud != nil { throw VoiceNoteError.needsDirectConnection }
+        throw GatewayError.unreachable
+    }
+
+    /// Direct first; iCloud only when the direct path is unreachable, never on a security error.
+    private func route<T: Sendable>(
+        direct: @Sendable (GatewayClient) async throws -> T,
+        relay: @Sendable (ICloudRelayClient) async throws -> T
+    ) async throws -> T {
+        if gateway.hasDirectEndpoints {
+            do {
+                let value = try await direct(gateway)
+                lastTransport = await gateway.activeDirectTransport() ?? .localWiFi
+                return value
+            } catch GatewayError.unreachable {
+                // Away from home: fall through to the encrypted iCloud relay.
+            }
+        }
+        if let icloud {
+            let value = try await relay(icloud)
+            lastTransport = .iCloud
+            return value
+        }
+        throw GatewayError.unreachable
+    }
+
     public nonisolated func agent(prompt: String, sessionId: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {

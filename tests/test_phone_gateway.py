@@ -939,3 +939,108 @@ def test_the_icloud_relay_marks_its_turns_as_phone_turns(monkeypatch):
     assert main._asked_on_this_mac(relayed, _request([app_key])) is False
     # the same request without the marker would count as this Mac: the marker is what holds
     assert main._asked_on_this_mac({"prompt": "File > New", "debug": False}, _request([app_key])) is True
+
+
+# ---------------------------------------------------------------- 5B: approvals, Brief, voice note
+
+RID = "0123456789abcdef0123456789abcdef"
+DECIDE = f"/phone/v1/approvals/{RID}/decide"
+
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/phone/v1/approvals/pending"), ("post", DECIDE), ("get", "/phone/v1/brief"),
+    ("post", "/phone/v1/voice-note")])
+def test_continuity_routes_require_the_token(env, method, path):
+    r = getattr(env.client, method)(path, headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401
+    assert env.upstream.requests == []
+
+
+def test_pending_approvals_pass_through(env):
+    listing = {"approvals": [{"request_id": RID, "session_id": "s1", "action_id": "call_0",
+                              "tool": "send_message", "reason": "r", "preview": "p",
+                              "raised": "2030-03-14T09:00:00"}]}
+    env.upstream.overrides[("GET", "/agent/approvals/pending")] = httpx.Response(200, json=listing)
+    r = env.client.get("/phone/v1/approvals/pending?x=1", headers=env.auth)
+    assert r.status_code == 200 and r.json() == listing
+    assert env.upstream.requests[-1].url.query == b""
+
+
+def test_decide_forwards_a_once_only_answer(env):
+    env.upstream.overrides[("POST", f"/agent/approvals/{RID}/decide")] = httpx.Response(
+        200, json={"ok": True, "scope": "once"})
+    r = env.client.post(DECIDE, headers=env.auth,
+                        json={"action_id": "call_0", "approved": True, "surface": "notch", "extra": 1})
+    assert r.status_code == 200 and r.json() == {"ok": True, "scope": "once"}
+    assert env.upstream.body() == {"action_id": "call_0", "approved": True, "scope": "once"}
+    env.client.post(DECIDE, headers=env.auth, json={"action_id": "call_0", "approved": False, "scope": "never"})
+    assert env.upstream.body()["scope"] == "never"
+
+
+def test_decide_refuses_always(env):
+    r = env.client.post(DECIDE, headers=env.auth,
+                        json={"action_id": "call_0", "approved": True, "scope": "always"})
+    assert r.status_code == 403 and "once" in r.json()["detail"]
+    assert env.upstream.requests == []
+
+
+@pytest.mark.parametrize("patch", [
+    {"approved": "true"}, {"approved": None}, {"scope": "forever"}, {"scope": None},
+    {"action_id": ""}, {"action_id": 3}, {"action_id": "a" * 201}])
+def test_decide_validation_422(env, patch):
+    r = env.client.post(DECIDE, headers=env.auth, json={"action_id": "call_0", "approved": True, **patch})
+    assert r.status_code == 422
+    assert env.upstream.requests == []
+
+
+@pytest.mark.parametrize("rid", ["has space", "a" * 65, "..", "x;y"])
+def test_decide_request_id_is_checked(env, rid):
+    r = env.client.post(f"/phone/v1/approvals/{rid}/decide", headers=env.auth,
+                        json={"action_id": "call_0", "approved": True})
+    assert r.status_code in (404, 422)
+    assert env.upstream.requests == []
+
+
+def test_brief_forwards_only_the_day(env):
+    brief = {"text": "Good morning", "composed_at": "2030-03-14T07:00:00", "part_of_day": "morning"}
+    env.upstream.overrides[("GET", "/assistant/daily_summary/latest")] = httpx.Response(200, json=brief)
+    r = env.client.get("/phone/v1/brief?day=2030-03-14&debug=1", headers=env.auth)
+    assert r.status_code == 200 and r.json() == brief
+    assert dict(env.upstream.requests[-1].url.params) == {"day": "2030-03-14"}
+    env.client.get("/phone/v1/brief", headers=env.auth)
+    assert env.upstream.requests[-1].url.query == b""
+
+
+def test_brief_none_yet_is_404(env):
+    env.upstream.overrides[("GET", "/assistant/daily_summary/latest")] = httpx.Response(
+        404, json={"detail": "no composed summary for that day"})
+    assert env.client.get("/phone/v1/brief", headers=env.auth).status_code == 404
+
+
+@pytest.mark.parametrize("day", ["2030-13-40", "yesterday", "2030-1-1"])
+def test_brief_day_validation_422(env, day):
+    assert env.client.get(f"/phone/v1/brief?day={day}", headers=env.auth).status_code == 422
+    assert env.upstream.requests == []
+
+
+def test_voice_note_forwards_only_the_clip(env):
+    env.upstream.overrides[("POST", "/voice/note")] = httpx.Response(200, json={"ok": True, "text": "buy milk"})
+    r = env.client.post("/phone/v1/voice-note", headers=env.auth,
+                        json={"audio": "UklGRg==", "prompt": "send mail", "debug": True})
+    assert r.status_code == 200 and r.json()["text"] == "buy milk"
+    assert env.upstream.body() == {"audio": "UklGRg=="}
+
+
+def test_voice_note_takes_a_clip_larger_than_a_chat_body_but_not_more(env):
+    from service.phone_gateway.app import MAX_BODY_BYTES, MAX_VOICE_NOTE_BYTES
+    env.upstream.overrides[("POST", "/voice/note")] = httpx.Response(200, json={"ok": True, "text": "x"})
+    clip = "A" * (MAX_BODY_BYTES * 4)
+    assert env.client.post("/phone/v1/voice-note", headers=env.auth, json={"audio": clip}).status_code == 200
+    huge = "A" * (MAX_VOICE_NOTE_BYTES + 1)
+    assert env.client.post("/phone/v1/voice-note", headers=env.auth, json={"audio": huge}).status_code == 413
+
+
+@pytest.mark.parametrize("body", [{}, {"audio": ""}, {"audio": 5}])
+def test_voice_note_validation_422(env, body):
+    assert env.client.post("/phone/v1/voice-note", headers=env.auth, json=body).status_code == 422
+    assert env.upstream.requests == []

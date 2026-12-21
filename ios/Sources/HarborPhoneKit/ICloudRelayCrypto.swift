@@ -155,6 +155,8 @@ public struct RelayRequestPayload: Codable, Equatable, Sendable {
     public var approvalRequestId: String?
     public var approved: Bool?
     public var scope: String?
+    /// For "brief": the local day wanted, YYYY-MM-DD. Optional, so older Macs still decode.
+    public var day: String?
 
     public init(
         kind: String,
@@ -163,7 +165,8 @@ public struct RelayRequestPayload: Codable, Equatable, Sendable {
         actionId: String? = nil,
         approvalRequestId: String? = nil,
         approved: Bool? = nil,
-        scope: String? = nil
+        scope: String? = nil,
+        day: String? = nil
     ) {
         self.kind = kind
         self.prompt = prompt
@@ -172,6 +175,44 @@ public struct RelayRequestPayload: Codable, Equatable, Sendable {
         self.approvalRequestId = approvalRequestId
         self.approved = approved
         self.scope = scope
+        self.day = day
+    }
+}
+
+/// One waiting Mac approval card, as the relay's "approvals" reply carries it.
+/// Mirrors `PhoneRelayApprovalDTO` in app/Sources/HarborApp/PhoneICloudCrypto.swift.
+public struct RelayApprovalDTO: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var sessionId: String
+    public var actionId: String
+    public var tool: String
+    public var reason: String
+    public var preview: String
+    public var raised: String
+
+    public init(requestId: String, sessionId: String, actionId: String, tool: String,
+                reason: String, preview: String, raised: String) {
+        self.requestId = requestId
+        self.sessionId = sessionId
+        self.actionId = actionId
+        self.tool = tool
+        self.reason = reason
+        self.preview = preview
+        self.raised = raised
+    }
+}
+
+/// The day's latest Brief, as the relay's "brief" reply carries it.
+/// Mirrors `PhoneRelayBriefDTO` in app/Sources/HarborApp/PhoneICloudCrypto.swift.
+public struct RelayBriefDTO: Codable, Equatable, Sendable {
+    public var text: String
+    public var composedAt: String
+    public var partOfDay: String
+
+    public init(text: String, composedAt: String, partOfDay: String) {
+        self.text = text
+        self.composedAt = composedAt
+        self.partOfDay = partOfDay
     }
 }
 
@@ -294,6 +335,10 @@ public struct RelayResponsePayload: Codable, Equatable, Sendable {
     public var deviceName: String?
     public var events: [RelayEventDTO]?
     public var ok: Bool?
+    /// For "approvals": the Mac's waiting cards. Optional, so older peers still decode.
+    public var approvals: [RelayApprovalDTO]?
+    /// For "brief": the day's latest Brief. Optional, so older peers still decode.
+    public var brief: RelayBriefDTO?
     public var errorCode: String?
     public var errorDetail: String?
     public var isFinal: Bool
@@ -305,6 +350,8 @@ public struct RelayResponsePayload: Codable, Equatable, Sendable {
         deviceName: String? = nil,
         events: [RelayEventDTO]? = nil,
         ok: Bool? = nil,
+        approvals: [RelayApprovalDTO]? = nil,
+        brief: RelayBriefDTO? = nil,
         errorCode: String? = nil,
         errorDetail: String? = nil,
         isFinal: Bool = true
@@ -315,6 +362,8 @@ public struct RelayResponsePayload: Codable, Equatable, Sendable {
         self.deviceName = deviceName
         self.events = events
         self.ok = ok
+        self.approvals = approvals
+        self.brief = brief
         self.errorCode = errorCode
         self.errorDetail = errorDetail
         self.isFinal = isFinal
