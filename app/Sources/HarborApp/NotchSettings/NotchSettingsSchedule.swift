@@ -32,6 +32,8 @@ struct NotchSettingsSchedule: View {
     /// so a save can start before the open-time read lands; that read is older
     /// than the save and is dropped when this moved while it was out.
     @State private var saveGeneration = 0
+    @State private var briefTimesGeneration = 0
+    @State private var hoursGeneration = 0
     /// Whether this open has heard from the service. The kept hours are only shown
     /// until then: a change made from them could send back values another surface
     /// (About you, an Ask tool) has replaced since, so the controls wait for the read.
@@ -305,11 +307,13 @@ struct NotchSettingsSchedule: View {
         briefTimesSaving = true
         briefTimesError = nil
         saveGeneration += 1
+        briefTimesGeneration += 1
         let generation = saveGeneration
+        let myBriefGen = briefTimesGeneration
         Task {
             let reply = await HarborClient().saveBriefTimes(minutes)
+            if myBriefGen == briefTimesGeneration { briefTimesSaving = false }
             guard generation == saveGeneration else { return }
-            briefTimesSaving = false
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true
@@ -374,7 +378,6 @@ struct NotchSettingsSchedule: View {
                 Toggle("Offer to move an event that's outside my working hours",
                        isOn: Binding(get: { shown.offerMoves }, set: { on in edit { $0.offerMoves = on } }))
                     .toggleStyle(NotchSwitch())
-                    .disabled(hoursSaving)
             }
             if hoursSaving {
                 NotchSettingsChrome.note("Saving your hours…")
@@ -520,11 +523,13 @@ struct NotchSettingsSchedule: View {
         hoursSaving = true
         hoursError = nil
         saveGeneration += 1
+        hoursGeneration += 1
         let generation = saveGeneration
+        let myHoursGen = hoursGeneration
         Task {
             let reply = await HarborClient().saveUserHours(draft)
+            if myHoursGen == hoursGeneration { hoursSaving = false }
             guard generation == saveGeneration else { return }
-            hoursSaving = false
             if let saved = reply.hours {
                 hours = saved
                 confirmedThisOpen = true

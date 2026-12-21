@@ -23,7 +23,7 @@ enum SettingsDefaultsResetter {
                 return "Reset \(localResetCount) local settings and sent \(serviceConfirmedCount) service updates, but \(serviceUnconfirmedCount) service \(serviceUnconfirmedCount == 1 ? "setting" : "settings") couldn't be confirmed."
             }
             if serviceConfirmedCount > 0 {
-                return "Reset \(localResetCount) local settings and confirmed \(serviceConfirmedCount) service updates. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
+                return "Reset \(localResetCount) local settings and sent \(serviceConfirmedCount) service updates. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
             }
             return "Reset \(localResetCount) local settings to defaults. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
         }

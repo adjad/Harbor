@@ -78,6 +78,9 @@ struct NotchSettingsPrivacy: View {
                 }
                 NotchSettingsChrome.card { NotchSettingsVault() }
                 NotchSettingsChrome.card { troubleshootingSection }
+                if troubleshootingOpen {
+                    NotchSettingsSetupLinks()
+                }
                 NotchSettingsChrome.card { privacyPolicyRow }
             case .standingRules:
                 NotchSettingsChrome.backButton("Privacy") { page = .overview }
@@ -134,8 +137,6 @@ struct NotchSettingsPrivacy: View {
             resetDefaultsRow
             NotchSettingsChrome.hairline
             resetHarborRow
-            NotchSettingsChrome.hairline
-            NotchSettingsSetupLinks()
         }
     }
 
