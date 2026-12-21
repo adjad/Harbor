@@ -3,7 +3,7 @@ import CoreFoundation
 import Foundation
 import SwiftUI
 
-private enum EngineMode: String {
+enum EngineMode: String {
     case bundled
     case externalOmlx = "external-omlx"
 
@@ -278,24 +278,65 @@ struct EngineSettingsView: View {
                                    onExternal: engine.mode == .externalOmlx)
     }
 
+    /// Current active engine mode reported by the service (`true` when running on the user's
+    /// own installed oMLX rather than Harbor's built-in engine), or `nil` before the first read.
+    @MainActor
+    static var activeEngineIsExternal: Bool? {
+        EngineSettingsLoader.kept.map { $0.mode == .externalOmlx }
+    }
+
+    /// Plain-language badge and explainer clearly separating Harbor's built-in engine
+    /// from the user's own installed oMLX app. Pure.
+    nonisolated static func activeSummary(isBundled: Bool, running: Bool, version: String? = nil) -> (badge: String, detail: String) {
+        let ver = (version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let verSuffix = ver.isEmpty ? "" : " (oMLX \(ver))"
+        if isBundled {
+            let badge = running ? "Built-in engine · active" : "Built-in engine · not running"
+            let detail = running
+                ? "Using Harbor's built-in engine on port 8791\(verSuffix) — separate from your own oMLX app."
+                : "Set to Harbor's built-in engine (port 8791), which is not running right now."
+            return (badge, detail)
+        } else {
+            let badge = running ? "Your own oMLX · active" : "Your own oMLX · not running"
+            let detail = running
+                ? "Using your own installed oMLX app on port 8000\(verSuffix) — Harbor's built-in engine is off."
+                : "Set to your own installed oMLX app (port 8000), which isn't answering yet."
+            return (badge, detail)
+        }
+    }
+
+    /// Shown when the user picked a different engine that won't take effect until restart. Pure.
+    nonisolated static func pendingSwitchLine(activeBundled: Bool, configuredBundled: Bool) -> String? {
+        guard activeBundled != configuredBundled else { return nil }
+        let current = activeBundled ? "Built-in engine" : "My installed oMLX"
+        let next = configuredBundled ? "Built-in engine" : "My installed oMLX"
+        return "Still answering with \(current) right now — switches to \(next) after restart."
+    }
+
     /// The chip's words: dimmed, it says why.
     nonisolated static func externalChoiceTitle(offered: Bool) -> String {
         offered ? "My installed oMLX" : "My installed oMLX (not found)"
     }
 
-    private static let help = "Which engine runs Harbor's local models: its built-in engine, or the oMLX app "
-        + "installed on this Mac. A change applies after Harbor restarts its engine."
+    private static let help = "Which engine runs Harbor's local models: Harbor's built-in engine (port 8791), "
+        + "or your own oMLX app installed on this Mac (port 8000). A change applies after Harbor restarts its engine."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let engine = loader.engine {
+                let summary = Self.activeSummary(isBundled: engine.mode == .bundled,
+                                                 running: engine.running,
+                                                 version: engine.omlxVersion)
                 NotchSettingsRow("Engine", help: Self.help, detailLines: nil) {
                     if loader.isSaving {
                         Text("Updating · waiting for confirmation…")
                     } else {
-                        NotchSettingsChrome.status(engine.running ? "Running on \(engine.mode.title)"
-                                                                  : "\(engine.mode.title) · not running",
-                                                   symbol: engine.running ? "checkmark.circle.fill" : "circle.dashed")
+                        NotchSettingsChrome.status(
+                            summary.badge,
+                            symbol: engine.running
+                                ? (engine.mode == .bundled ? "checkmark.circle.fill" : "server.rack")
+                                : "circle.dashed",
+                            tone: engine.running ? .good : .plain)
                     }
                 } control: {
                     if engine.mode == .bundled {
@@ -311,6 +352,12 @@ struct EngineSettingsView: View {
                     }
                 }
                 modeChoices(engine)
+                NotchSettingsChrome.note(summary.detail)
+                if let configured = engine.configuredMode,
+                   let pendingLine = Self.pendingSwitchLine(activeBundled: engine.mode == .bundled,
+                                                            configuredBundled: configured == .bundled) {
+                    NotchSettingsChrome.note(pendingLine, tone: .warn)
+                }
                 if !engine.bundledAvailable {
                     NotchSettingsChrome.note(engine.unsupportedReason ?? "The built-in engine isn't available on this Mac.")
                 }
