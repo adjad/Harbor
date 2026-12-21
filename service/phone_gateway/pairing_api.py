@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from service import gateway_link
 from . import DEFAULT_PORT
 from . import __main__ as cli
-from . import tailscale, tls
+from . import icloud, tailscale, tls
 from .store import DeviceStore, StoreError, clean_name, idle_expired, new_token, state_dir
 
 router = APIRouter(prefix="/phone", tags=["phone-pairing"])
@@ -37,7 +37,7 @@ router = APIRouter(prefix="/phone", tags=["phone-pairing"])
 PAIR_TTL_SECONDS = 120.0
 _TAILSCALE_CACHE_SECONDS = 10.0
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_ALLOWED_TRANSPORTS = ("auto", "lan", "tailscale")
+_ALLOWED_TRANSPORTS = ("auto", "lan", "tailscale", "icloud")
 
 _wall = time.time
 _lock = threading.RLock()
@@ -110,6 +110,7 @@ def sweep_expired(now: float | None = None) -> int:
                 try:
                     if store.revoke(device_id):
                         removed += 1
+                    icloud.ICloudKeyStore(directory).revoke(device_id)
                 except (StoreError, OSError):
                     continue
                 _pending_expirations.pop(device_id, None)
@@ -259,6 +260,7 @@ def _status_payload(refresh: bool = False) -> dict[str, Any]:
                 else "Connect this Mac to Wi-Fi to pair over encrypted local Wi-Fi, or start Tailscale."
             ),
         },
+        "icloud": icloud.icloud_relay_config(directory, store=store, now=now_ts),
         "can_pair": bool(lan_available or ts_ready),
         "devices_count": len(active_devices),
         "has_paired_devices": bool(active_devices),
@@ -271,14 +273,21 @@ async def pair_status(refresh: bool = False) -> dict[str, Any]:
     return await asyncio.to_thread(_status_payload, refresh)
 
 
-def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
+def _start_pairing_sync(
+    name: str,
+    transport: str = "auto",
+    include_icloud: bool = True,
+) -> dict[str, Any]:
     global _active_pairing
     try:
         clean = clean_name(name)
     except StoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     if transport not in _ALLOWED_TRANSPORTS:
-        raise HTTPException(status_code=422, detail="Transport must be 'auto', 'lan', or 'tailscale'.")
+        raise HTTPException(
+            status_code=422,
+            detail="Transport must be 'auto', 'lan', 'tailscale', or 'icloud'.",
+        )
 
     now_ts = _wall()
     sweep_expired(now=now_ts)
@@ -288,13 +297,19 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
     lan_available = lan_ip is not None
     lan_host = _local_bonjour_hostname() if lan_available else None
 
-    ts = _tailscale_status(refresh=(transport != "lan"))
+    ts = _tailscale_status(refresh=(transport not in ("lan", "icloud")))
     ts_ready = ts.state == tailscale.READY and ts.ip is not None
 
     if transport == "tailscale":
         if not ts_ready:
             raise HTTPException(status_code=409, detail=ts.message)
         use_v2 = False
+        use_lan_tls = False
+        mint_icloud = False
+    elif transport == "icloud":
+        use_v2 = True
+        use_lan_tls = False
+        mint_icloud = True
     elif transport == "lan":
         if not lan_available:
             raise HTTPException(
@@ -302,11 +317,17 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
                 detail="Connect this Mac to Wi-Fi to pair over encrypted local Wi-Fi.",
             )
         use_v2 = True
+        use_lan_tls = True
+        mint_icloud = bool(include_icloud)
     else:  # auto
         if lan_available:
             use_v2 = True
+            use_lan_tls = True
+            mint_icloud = bool(include_icloud)
         elif ts_ready:
             use_v2 = False
+            use_lan_tls = False
+            mint_icloud = False
         else:
             raise HTTPException(
                 status_code=409,
@@ -316,16 +337,20 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
     token = new_token()
     expires_at = now_ts + PAIR_TTL_SECONDS
     tls_fp: str | None = None
+    ck_key: str | None = None
+    ck_mac_id: str | None = None
+    ck_container: str | None = None
     try:
         with _lock:
             directory = state_dir(create=True)
-            if use_v2:
+            if use_lan_tls:
                 _, _, tls_fp = tls.ensure_tls_identity(
                     directory,
                     lan_ip=lan_ip,
                     local_host=lan_host,
                 )
             store = DeviceStore(directory)
+            key_store = icloud.ICloudKeyStore(directory)
             # Replace any prior unclaimed active pairing from this UI so only one
             # short-lived code is live at a time.
             if _active_pairing is not None:
@@ -334,8 +359,13 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
                     existing = {d["id"]: d for d in store.devices()}.get(prev_id)
                     if existing is not None and existing.get("last_seen") is None:
                         store.revoke(prev_id)
+                        key_store.revoke(prev_id)
                     _pending_expirations.pop(prev_id, None)
             device = store.add(clean, token, claim_by=expires_at)
+            if mint_icloud:
+                ck_mac_id = icloud.ensure_mac_id(directory)
+                ck_key = key_store.create_key(device["id"])
+                ck_container = icloud.DEFAULT_ICLOUD_CONTAINER
             _pending_expirations[device["id"]] = expires_at
             _active_pairing = {
                 "device_id": device["id"],
@@ -351,6 +381,33 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
 
     mac_name = cli._computer_name()
     if use_v2:
+        if transport == "icloud":
+            qr_payload = cli.build_pair_v2_url(
+                port=DEFAULT_PORT,
+                token=token,
+                mac=mac_name,
+                device_id=device["id"],
+                ck_key=ck_key,
+                ck_container=ck_container,
+                ck_mac_id=ck_mac_id,
+            )
+            return {
+                "device_id": device["id"],
+                "name": device["name"],
+                "qr_payload": qr_payload,
+                "url": qr_payload,
+                "expires_in": int(PAIR_TTL_SECONDS),
+                "expires_at": expires_at,
+                "transport": "icloud",
+                "scheme": "icloud",
+                "host": None,
+                "ip": None,
+                "icloud_enabled": True,
+                "icloud_container": ck_container,
+                "icloud_mac_id": ck_mac_id,
+                "port": DEFAULT_PORT,
+            }
+
         ts_host = (ts.name or ts.ip) if (transport == "auto" and ts_ready) else None
         ts_ip = ts.ip if (transport == "auto" and ts_ready) else None
         qr_payload = cli.build_pair_v2_url(
@@ -364,6 +421,9 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
             lan_host=lan_host,
             tls_fp=tls_fp,
             bonjour=mac_name,
+            ck_key=ck_key,
+            ck_container=ck_container,
+            ck_mac_id=ck_mac_id,
         )
         return {
             "device_id": device["id"],
@@ -381,6 +441,9 @@ def _start_pairing_sync(name: str, transport: str = "auto") -> dict[str, Any]:
             "tls_fp": tls_fp,
             "tailscale_host": ts_host,
             "tailscale_ip": ts_ip,
+            "icloud_enabled": bool(ck_key),
+            "icloud_container": ck_container,
+            "icloud_mac_id": ck_mac_id,
             "port": DEFAULT_PORT,
         }
 
@@ -416,6 +479,7 @@ async def pair_start(request: Request) -> dict[str, Any]:
     """Start a 120s single-use pairing code and return the HarborPhoneKit QR payload once."""
     name = "My iPhone"
     transport = "auto"
+    include_icloud = True
     raw = await request.body()
     if raw.strip():
         try:
@@ -433,7 +497,11 @@ async def pair_start(request: Request) -> dict[str, Any]:
             if not isinstance(body["transport"], str):
                 raise HTTPException(status_code=422, detail="Transport must be a string.")
             transport = body["transport"].strip().lower() or "auto"
-    return await asyncio.to_thread(_start_pairing_sync, name, transport)
+        if "include_icloud" in body and body["include_icloud"] is not None:
+            if not isinstance(body["include_icloud"], bool):
+                raise HTTPException(status_code=422, detail="include_icloud must be a boolean.")
+            include_icloud = body["include_icloud"]
+    return await asyncio.to_thread(_start_pairing_sync, name, transport, include_icloud)
 
 
 def _list_devices_sync() -> dict[str, Any]:
@@ -457,9 +525,11 @@ def _revoke_device_sync(device_id: str) -> dict[str, Any]:
     if not _DEVICE_ID_RE.fullmatch(device_id):
         raise HTTPException(status_code=422, detail="Invalid device id.")
     with _lock:
-        store = DeviceStore(state_dir(create=False))
+        directory = state_dir(create=False)
+        store = DeviceStore(directory)
         try:
             removed = store.revoke(device_id)
+            icloud.ICloudKeyStore(directory).revoke(device_id)
         except (StoreError, OSError):
             raise HTTPException(status_code=500, detail="Harbor couldn't update its paired devices.") from None
         _pending_expirations.pop(device_id, None)
@@ -473,5 +543,60 @@ def _revoke_device_sync(device_id: str) -> dict[str, Any]:
 
 @router.delete("/devices/{device_id}")
 async def revoke_device(device_id: str) -> dict[str, Any]:
-    """Immediately revoke a paired device so its token is rejected on the next request."""
+    """Immediately revoke a paired device so its token and iCloud E2E key are rejected immediately."""
     return await asyncio.to_thread(_revoke_device_sync, device_id)
+
+
+def _icloud_keys_sync() -> dict[str, Any]:
+    now_ts = _wall()
+    sweep_expired(now=now_ts)
+    directory = state_dir(create=False)
+    store = DeviceStore(directory)
+    keys = icloud.ICloudKeyStore(directory).list_active_keys(store, now=now_ts)
+    devices_by_id = {d["id"]: d for d in store.devices()}
+    device_names = {
+        dev_id: str(devices_by_id[dev_id].get("name") or "iPhone")
+        for dev_id in keys
+        if dev_id in devices_by_id
+    }
+    mac_id = icloud.ensure_mac_id(directory) if keys else icloud.read_mac_id(directory)
+    return {
+        "container": icloud.DEFAULT_ICLOUD_CONTAINER,
+        "zone": icloud.DEFAULT_ICLOUD_ZONE,
+        "mac_id": mac_id,
+        "mac_name": cli._computer_name(),
+        "keys": keys,
+        "device_names": device_names,
+    }
+
+
+@router.get("/icloud/keys")
+async def icloud_keys() -> dict[str, Any]:
+    """Return active per-device iCloud E2E keys to the native Mac app (AppKeyGuard-only)."""
+    return await asyncio.to_thread(_icloud_keys_sync)
+
+
+def _icloud_mark_seen_sync(device_id: str) -> dict[str, Any]:
+    if not _DEVICE_ID_RE.fullmatch(device_id):
+        raise HTTPException(status_code=422, detail="Invalid device id.")
+    now_ts = _wall()
+    sweep_expired(now=now_ts)
+    with _lock:
+        directory = state_dir(create=False)
+        store = DeviceStore(directory)
+        devices_by_id = {d["id"]: d for d in store.devices()}
+        device = devices_by_id.get(device_id)
+        if device is None or idle_expired(device, now=now_ts):
+            raise HTTPException(status_code=404, detail="Paired device not found.")
+        try:
+            touched = store.touch(device_id)
+        except (StoreError, OSError):
+            raise HTTPException(status_code=500, detail="Harbor couldn't update device activity.") from None
+        _pending_expirations.pop(device_id, None)
+    return {"ok": True, "device_id": device_id, "claimed": bool(touched or device.get("last_seen") is not None)}
+
+
+@router.post("/icloud/mark_seen/{device_id}")
+async def icloud_mark_seen(device_id: str) -> dict[str, Any]:
+    """Record activity / claim pairing when a device connects over iCloud E2E relay (AppKeyGuard-only)."""
+    return await asyncio.to_thread(_icloud_mark_seen_sync, device_id)

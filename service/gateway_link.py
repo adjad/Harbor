@@ -55,6 +55,7 @@ GATEWAY_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = (
 _GATEWAY_FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "/phone/pair",
     "/phone/devices",
+    "/phone/icloud",
 )
 
 

@@ -18,6 +18,13 @@ public struct MacPairing: Codable, Equatable, Sendable {
     public var bonjourName: String?
     /// Optional device identifier assigned by the Mac's DeviceStore.
     public var deviceId: String?
+    /// Optional 256-bit base64url end-to-end encryption key for iCloud Private DB relay.
+    /// Stored strictly in iPhone Keychain (never in `UserDefaults`).
+    public var icloudKey: String?
+    /// Optional CloudKit container identifier (default: `iCloud.com.harbor.assistant`).
+    public var icloudContainer: String?
+    /// Optional stable Mac identifier for routing envelopes inside the user's private iCloud zone.
+    public var icloudMacId: String?
 
     public init(
         host: String?,
@@ -29,7 +36,10 @@ public struct MacPairing: Codable, Equatable, Sendable {
         lanHost: String? = nil,
         tlsFingerprint: String? = nil,
         bonjourName: String? = nil,
-        deviceId: String? = nil
+        deviceId: String? = nil,
+        icloudKey: String? = nil,
+        icloudContainer: String? = nil,
+        icloudMacId: String? = nil
     ) {
         self.host = host
         self.ip = ip
@@ -41,6 +51,22 @@ public struct MacPairing: Codable, Equatable, Sendable {
         self.tlsFingerprint = tlsFingerprint
         self.bonjourName = bonjourName
         self.deviceId = deviceId
+        self.icloudKey = icloudKey
+        self.icloudContainer = icloudContainer
+        self.icloudMacId = icloudMacId
+    }
+
+    /// True when this pairing carries complete, valid end-to-end iCloud Private DB relay parameters.
+    public var hasICloudRelay: Bool {
+        guard let deviceId, Self.isValidIdentifier(deviceId),
+              let icloudMacId, Self.isValidIdentifier(icloudMacId),
+              let icloudKey, ICloudRelayCrypto.isValidKey(icloudKey) else {
+            return false
+        }
+        if let icloudContainer, !Self.isValidICloudContainer(icloudContainer) {
+            return false
+        }
+        return true
     }
 
     /// Base URLs to try: pinned-TLS local Wi-Fi endpoints (`https://`) first when a valid
@@ -67,17 +93,29 @@ public struct MacPairing: Codable, Equatable, Sendable {
     /// Plain-language transport summary shown in Settings.
     public var transportSummary: String {
         let hasLAN = (lanIP != nil || lanHost != nil) && tlsFingerprint.map(Self.isValidTLSFingerprint) == true
+        let hasICloud = hasICloudRelay
         let hasTS = host != nil || ip != nil
-        switch (hasLAN, hasTS) {
-        case (true, true): return "Local Wi-Fi + Tailscale"
-        case (true, false): return "Local Wi-Fi (Encrypted)"
-        default: return "Tailscale"
+        switch (hasLAN, hasICloud, hasTS) {
+        case (true, true, true): return "Local Wi-Fi (Encrypted) + iCloud + Tailscale"
+        case (true, true, false): return "Local Wi-Fi (Encrypted) + iCloud"
+        case (true, false, true): return "Local Wi-Fi + Tailscale"
+        case (true, false, false): return "Local Wi-Fi (Encrypted)"
+        case (false, true, true): return "iCloud + Tailscale"
+        case (false, true, false): return "iCloud (End-to-End Encrypted)"
+        case (false, false, true): return "Tailscale"
+        case (false, false, false): return "Not configured"
         }
     }
 
     /// What the pairing confirmation shows, so the user sees where the token will go.
     public var addressDescription: String {
-        "\(lanIP ?? lanHost ?? host ?? ip ?? "?"):\(port)"
+        if let direct = lanIP ?? lanHost ?? host ?? ip {
+            return "\(direct):\(port)"
+        }
+        if hasICloudRelay {
+            return "iCloud (End-to-End Encrypted)"
+        }
+        return "?:\(port)"
     }
 
     public enum ParseError: Error, Equatable, LocalizedError {
@@ -127,22 +165,50 @@ public struct MacPairing: Codable, Equatable, Sendable {
             return pairing
         }
 
-        // v2: pinned-TLS local Wi-Fi (`lan_ip` / `lan_host` + mandatory `tls_fp`) and/or Tailscale (`host` / `ip`).
+        // v2: pinned-TLS local Wi-Fi (`lan_ip` / `lan_host` + mandatory `tls_fp`),
+        // optional iCloud Private DB E2E (`ck_key` + `ck_mac_id` + `ck_container`),
+        // and/or Tailscale (`host` / `ip`).
         let host = query["host"].flatMap { $0.isEmpty ? nil : $0.lowercased() }
         let ip = query["ip"].flatMap { $0.isEmpty ? nil : $0.lowercased() }
         let lanIP = query["lan_ip"].flatMap { $0.isEmpty ? nil : $0.lowercased() }
         let lanHost = query["lan_host"].flatMap { $0.isEmpty ? nil : $0.lowercased() }
         let tlsFP = query["tls_fp"].flatMap { $0.isEmpty ? nil : $0 }
         let bonjour = query["bonjour"].flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
-        let deviceId = query["device_id"].flatMap { raw -> String? in
-            guard !raw.isEmpty, raw.count <= 64,
-                  raw.allSatisfy({ ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" || $0 == "_" }) else {
-                return nil
-            }
-            return raw
+        let rawDeviceId = query["device_id"].flatMap { $0.isEmpty ? nil : $0 }
+        let deviceId: String?
+        if let rawDeviceId {
+            guard isValidIdentifier(rawDeviceId) else { throw ParseError.unsafeAddress }
+            deviceId = rawDeviceId
+        } else {
+            deviceId = nil
         }
 
-        guard lanIP != nil || lanHost != nil || host != nil || ip != nil else {
+        let ckKey = query["ck_key"].flatMap { $0.isEmpty ? nil : $0 }
+        let rawCKContainer = query["ck_container"].flatMap { $0.isEmpty ? nil : $0 }
+        let ckMacId = query["ck_mac_id"].flatMap { $0.isEmpty ? nil : $0 }
+
+        if let ckKey, !ICloudRelayCrypto.isValidKey(ckKey) {
+            throw ParseError.missingToken
+        }
+        if let rawCKContainer, !isValidICloudContainer(rawCKContainer) {
+            throw ParseError.unsafeAddress
+        }
+        if let ckMacId, !isValidIdentifier(ckMacId) {
+            throw ParseError.unsafeAddress
+        }
+        let hasAnyICloudField = ckKey != nil || ckMacId != nil || rawCKContainer != nil
+        let hasValidICloud: Bool
+        if hasAnyICloudField {
+            guard ckKey != nil, ckMacId != nil, deviceId != nil else {
+                throw ParseError.unsafeAddress
+            }
+            hasValidICloud = true
+        } else {
+            hasValidICloud = false
+        }
+        let ckContainer = hasValidICloud ? (rawCKContainer ?? ICloudRelayCrypto.defaultContainerID) : nil
+
+        guard lanIP != nil || lanHost != nil || host != nil || ip != nil || hasValidICloud else {
             throw ParseError.missingAddress
         }
         if let lanIP, !isPrivateLANIPv4(lanIP), !isSimulatorLoopback(lanIP) {
@@ -172,7 +238,10 @@ public struct MacPairing: Codable, Equatable, Sendable {
             lanHost: lanHost,
             tlsFingerprint: tlsFP,
             bonjourName: bonjour,
-            deviceId: deviceId
+            deviceId: deviceId,
+            icloudKey: ckKey,
+            icloudContainer: ckContainer,
+            icloudMacId: ckMacId
         )
         let expectedLAN = Set([lanIP, lanHost].compactMap { $0 }).count
         let expectedTS = Set([host, ip].compactMap { $0 }).count
@@ -230,6 +299,20 @@ public struct MacPairing: Codable, Equatable, Sendable {
     private static func isValidDNSLabel(_ label: Substring) -> Bool {
         !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-"
             && label.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" }
+    }
+
+    /// Safe identifier (`device_id` / `ck_mac_id`): 1..64 ASCII letters, digits, hyphens, underscores.
+    public static func isValidIdentifier(_ text: String) -> Bool {
+        (1...64).contains(text.count)
+            && text.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" || $0 == "_" }
+    }
+
+    /// Valid CloudKit container identifier: starts with `iCloud.` and uses safe reverse-DNS labels.
+    public static func isValidICloudContainer(_ text: String) -> Bool {
+        guard text.hasPrefix("iCloud."), text.count <= 128 else { return false }
+        let labels = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 3, labels.first == "iCloud" else { return false }
+        return labels.dropFirst().allSatisfy(isValidDNSLabel)
     }
 
     /// Exactly 64 lowercase ASCII hex characters (SHA-256 digest of leaf DER certificate).

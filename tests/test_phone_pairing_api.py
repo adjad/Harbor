@@ -80,6 +80,8 @@ def env(tmp_path, monkeypatch):
     ("POST", "/phone/pair/start"),
     ("GET", "/phone/devices"),
     ("DELETE", "/phone/devices/deadbeef"),
+    ("GET", "/phone/icloud/keys"),
+    ("POST", "/phone/icloud/mark_seen/deadbeef"),
 ])
 def test_phone_gateway_key_strictly_rejected_with_403(env, method, path):
     assert not is_gateway_route(method, path)
@@ -92,6 +94,8 @@ def test_phone_gateway_key_strictly_rejected_with_403(env, method, path):
     ("POST", "/phone/pair/start"),
     ("GET", "/phone/devices"),
     ("DELETE", "/phone/devices/deadbeef"),
+    ("GET", "/phone/icloud/keys"),
+    ("POST", "/phone/icloud/mark_seen/deadbeef"),
 ])
 def test_missing_app_key_strictly_rejected_with_403(env, method, path):
     r = env["client"].request(method, path)

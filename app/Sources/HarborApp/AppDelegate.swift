@@ -447,6 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.settingsLoader.warmUp()
                 StageMode.shared.pushIfOn()    // the service keeps Demo mode in memory only
                 Task { await PhoneGatewayManager.shared.reconcileIfPaired() }
+                Task { await PhoneICloudRelay.shared.startIfNeeded() }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     await self.todayModel.refresh()
@@ -3020,6 +3021,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // doesn't wait out uvicorn's graceful bound on that open response.
             if !backend.portConflict { await client.shutdownOMLX() }
             await bridgeStopped
+            PhoneICloudRelay.shared.stop()
             await PhoneGatewayManager.shared.stopAndWait()
             noteQuitStep("engine and browser bridge")
             await backend.stopAndWait()
@@ -3045,6 +3047,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await client.shutdownOMLX()
             }
             await BrowserBridgeActivation.shared.shutdown()
+            PhoneICloudRelay.shared.stop()
             await PhoneGatewayManager.shared.stopAndWait(timeout: 3)
             await backend.stopAndWait(timeout: 5)
             done = true
@@ -3053,6 +3056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         while !done && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         }
+        PhoneICloudRelay.shared.stop()
         PhoneGatewayManager.shared.stop()
         backend.stop()
         #if !HARBOR_NOTCH_QA
@@ -3110,6 +3114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // service start erases the engine's prompt cache, now that it is stopped.
         await client.shutdownOMLX()
         await BrowserBridgeActivation.shared.shutdown()
+        PhoneICloudRelay.shared.stop()
         await PhoneGatewayManager.shared.stopAndWait()
         await backend.stopAndWait()
         // The vault this launch opened is locked as at quit (never forced), so a relaunch
@@ -3143,6 +3148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Signals the backend if the stop steps did not get to it. After a clean
         // stop the backend is already detached, so this does nothing.
+        PhoneICloudRelay.shared.stop()
         PhoneGatewayManager.shared.stop()
         backend.stop()
         // Locks the encrypted vault now that nothing of Harbor's writes to it (never

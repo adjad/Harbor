@@ -370,4 +370,229 @@ final class HarborAppTests: XCTestCase {
         XCTAssertNil(decoded["token"])
         XCTAssertNil(decoded["secret"])
     }
+
+    // MARK: - Option 2: iCloud Private DB E2E Crypto & Relay Processor
+
+    func testPhoneICloudCryptoRoundtripTamperAndAADRejection() throws {
+        // 32 bytes of 0x11 in unpadded base64url (43 chars) — shared cross-platform vector with iOS HarborPhoneKit.
+        let key = "ERERERERERERERERERERERERERERERERERERERERERE"
+        XCTAssertTrue(PhoneICloudCrypto.isValidKey(key))
+        XCTAssertFalse(PhoneICloudCrypto.isValidKey("short-key"))
+        XCTAssertFalse(PhoneICloudCrypto.isValidKey(String(repeating: "!", count: 43)))
+
+        let meta = PhoneICloudCrypto.EnvelopeMetadata(
+            macId: "mac-uuid-1",
+            deviceId: "dev01",
+            requestId: "req-100",
+            direction: .phoneToMac,
+            seq: 0
+        )
+        let plaintext = Data(#"{"kind":"hello"}"#.utf8)
+        let sealed = try PhoneICloudCrypto.seal(plaintext, masterKeyBase64URL: key, metadata: meta)
+        XCTAssertNotEqual(sealed, plaintext)
+        let opened = try PhoneICloudCrypto.open(sealed, masterKeyBase64URL: key, metadata: meta)
+        XCTAssertEqual(opened, plaintext)
+
+        // Tampered ciphertext byte MUST fail authentication.
+        var tampered = sealed
+        tampered[tampered.count - 1] ^= 0x01
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(tampered, masterKeyBase64URL: key, metadata: meta))
+
+        // Wrong direction, wrong deviceId, wrong macId, wrong seq, wrong requestId MUST fail AAD verification.
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(
+            sealed,
+            masterKeyBase64URL: key,
+            metadata: PhoneICloudCrypto.EnvelopeMetadata(macId: "mac-uuid-1", deviceId: "dev01", requestId: "req-100", direction: .macToPhone, seq: 0)
+        ))
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(
+            sealed,
+            masterKeyBase64URL: key,
+            metadata: PhoneICloudCrypto.EnvelopeMetadata(macId: "mac-uuid-1", deviceId: "dev02", requestId: "req-100", direction: .phoneToMac, seq: 0)
+        ))
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(
+            sealed,
+            masterKeyBase64URL: key,
+            metadata: PhoneICloudCrypto.EnvelopeMetadata(macId: "mac-uuid-2", deviceId: "dev01", requestId: "req-100", direction: .phoneToMac, seq: 0)
+        ))
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(
+            sealed,
+            masterKeyBase64URL: key,
+            metadata: PhoneICloudCrypto.EnvelopeMetadata(macId: "mac-uuid-1", deviceId: "dev01", requestId: "req-100", direction: .phoneToMac, seq: 1)
+        ))
+        XCTAssertThrowsError(try PhoneICloudCrypto.open(
+            sealed,
+            masterKeyBase64URL: "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+            metadata: meta
+        ))
+
+        // Deterministic cross-platform HKDF + AAD check (exact match with iOS ICloudRelayCrypto).
+        let expectedAAD = "harbor-ck-v1|mac-uuid-1|dev01|req-100|phone_to_mac|0"
+        XCTAssertEqual(String(data: PhoneICloudCrypto.associatedData(for: meta), encoding: .utf8), expectedAAD)
+    }
+
+    @MainActor
+    func testPhoneICloudRelayEntitlementCheckDoesNotCrashOnUnentitledTestBinary() async {
+        // Test runner binary does NOT carry CloudKit entitlements: must safely return false & stay dormant.
+        XCTAssertFalse(PhoneICloudRelay.hasICloudContainerEntitlement())
+        let relay = PhoneICloudRelay()
+        XCTAssertEqual(relay.status, .needsSignedBuild)
+        await relay.startIfNeeded()
+        XCTAssertEqual(relay.status, .needsSignedBuild)
+    }
+
+    func testPhoneICloudRelayProcessorHandlesHelloRejectsReplayRevocationAndAlwaysScope() async throws {
+        final class FakeExecutor: PhoneICloudBackendExecutor, @unchecked Sendable {
+            private let lock = NSLock()
+            var seenDevices: [String] = []
+            var approveCalls: [(String, String, Bool, String)] = []
+
+            func checkBackendReachable() async -> Bool { true }
+            func markDeviceSeen(_ deviceId: String) async {
+                lock.withLock { seenDevices.append(deviceId) }
+            }
+            func runAgent(
+                prompt: String,
+                sessionId: String?,
+                onEvent: @escaping @Sendable (PhoneRelayEventDTO) async -> Void
+            ) async throws {
+                await onEvent(PhoneRelayEventDTO(type: "session", id: "sess-42"))
+                await onEvent(PhoneRelayEventDTO(type: "delta", text: "Echo: \(prompt)"))
+                await onEvent(PhoneRelayEventDTO(type: "done"))
+            }
+            func approve(
+                sessionId: String,
+                actionId: String,
+                requestId: String?,
+                approved: Bool,
+                scope: String
+            ) async throws -> Bool {
+                lock.withLock { approveCalls.append((sessionId, actionId, approved, scope)) }
+                return true
+            }
+        }
+
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            var envelopes: [PhoneICloudOutgoingEnvelope] = []
+            func append(_ e: PhoneICloudOutgoingEnvelope) { lock.withLock { envelopes.append(e) } }
+            func all() -> [PhoneICloudOutgoingEnvelope] { lock.withLock { envelopes } }
+        }
+
+        let key = "ERERERERERERERERERERERERERERERERERERERERERE"
+        let macId = "mac-test-1"
+        let deviceId = "dev-iphone-1"
+        let snapshot = PhoneICloudKeysSnapshot(
+            container: PhoneICloudCrypto.defaultContainerID,
+            zone: PhoneICloudCrypto.zoneName,
+            macId: macId,
+            macName: "Adi's MacBook",
+            keys: [deviceId: key],
+            deviceNames: [deviceId: "Adi's iPhone"]
+        )
+        let processor = PhoneICloudRelayProcessor()
+        let executor = FakeExecutor()
+        let collector = Collector()
+
+        func makeIncoming(requestId: String, payload: PhoneRelayRequestPayload, dev: String = deviceId) throws -> PhoneICloudIncomingEnvelope {
+            let meta = PhoneICloudCrypto.EnvelopeMetadata(
+                macId: macId,
+                deviceId: dev,
+                requestId: requestId,
+                direction: .phoneToMac,
+                seq: 0
+            )
+            let cipher = try PhoneICloudCrypto.seal(try JSONEncoder().encode(payload), masterKeyBase64URL: key, metadata: meta)
+            return PhoneICloudIncomingEnvelope(
+                recordID: "req-\(requestId)",
+                macId: macId,
+                deviceId: dev,
+                requestId: requestId,
+                seq: 0,
+                ciphertext: cipher,
+                createdAt: Date(),
+                expiresAt: Date().addingTimeInterval(300)
+            )
+        }
+
+        // 1. Valid encrypted hello succeeds and marks device seen.
+        let helloReq = try makeIncoming(requestId: "r-hello-1", payload: PhoneRelayRequestPayload(kind: "hello"))
+        let helloOutcome = await processor.handleEncryptedRequest(helloReq, snapshot: snapshot, executor: executor) {
+            collector.append($0)
+        }
+        XCTAssertEqual(helloOutcome, .handled)
+        XCTAssertEqual(executor.seenDevices, [deviceId])
+        let outHello = try XCTUnwrap(collector.all().last)
+        let outHelloPlain = try PhoneICloudCrypto.open(
+            outHello.ciphertext,
+            masterKeyBase64URL: key,
+            metadata: PhoneICloudCrypto.EnvelopeMetadata(
+                macId: macId,
+                deviceId: deviceId,
+                requestId: "r-hello-1",
+                direction: .macToPhone,
+                seq: outHello.seq
+            )
+        )
+        let decodedHello = try JSONDecoder().decode(PhoneRelayResponsePayload.self, from: outHelloPlain)
+        XCTAssertEqual(decodedHello.kind, "hello")
+        XCTAssertEqual(decodedHello.macName, "Adi's MacBook")
+        XCTAssertEqual(decodedHello.backendReachable, true)
+        XCTAssertEqual(decodedHello.isFinal, true)
+
+        // 2. Replaying the exact same requestId MUST be rejected!
+        let replayOutcome = await processor.handleEncryptedRequest(helloReq, snapshot: snapshot, executor: executor) {
+            collector.append($0)
+        }
+        XCTAssertEqual(replayOutcome, .rejectedReplay)
+
+        // 3. Revoked device (absent from snapshot.keys) MUST be rejected immediately!
+        let revokedSnapshot = PhoneICloudKeysSnapshot(
+            container: snapshot.container,
+            zone: snapshot.zone,
+            macId: macId,
+            macName: snapshot.macName,
+            keys: [:],
+            deviceNames: [:]
+        )
+        let revokedReq = try makeIncoming(requestId: "r-revoked-1", payload: PhoneRelayRequestPayload(kind: "hello"))
+        let revokedOutcome = await processor.handleEncryptedRequest(revokedReq, snapshot: revokedSnapshot, executor: executor) {
+            collector.append($0)
+        }
+        XCTAssertEqual(revokedOutcome, .rejectedRevokedOrUnknown)
+
+        // 4. Approval with scope == "always" MUST be refused and NEVER forwarded to executor.approve!
+        let alwaysReq = try makeIncoming(
+            requestId: "r-approve-always",
+            payload: PhoneRelayRequestPayload(
+                kind: "approve",
+                sessionId: "s1",
+                actionId: "a1",
+                approved: true,
+                scope: "always"
+            )
+        )
+        let alwaysOutcome = await processor.handleEncryptedRequest(alwaysReq, snapshot: snapshot, executor: executor) {
+            collector.append($0)
+        }
+        XCTAssertEqual(alwaysOutcome, .rejectedForbiddenScope)
+        XCTAssertTrue(executor.approveCalls.isEmpty)
+
+        // 5. Approval with scope == "once" succeeds and forwards cleanly.
+        let onceReq = try makeIncoming(
+            requestId: "r-approve-once",
+            payload: PhoneRelayRequestPayload(
+                kind: "approve",
+                sessionId: "s1",
+                actionId: "a1",
+                approved: true,
+                scope: "once"
+            )
+        )
+        let onceOutcome = await processor.handleEncryptedRequest(onceReq, snapshot: snapshot, executor: executor) {
+            collector.append($0)
+        }
+        XCTAssertEqual(onceOutcome, .handled)
+        XCTAssertEqual(executor.approveCalls.count, 1)
+        XCTAssertEqual(executor.approveCalls.first?.3, "once")
+    }
 }

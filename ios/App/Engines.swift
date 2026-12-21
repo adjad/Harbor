@@ -11,10 +11,10 @@ protocol ChatEngine: Sendable {
 }
 
 struct MacEngine: ChatEngine {
-    let gateway: GatewayClient
+    let transport: SmartMacTransport
 
     func run(prompt: String, history: [ChatMessage], remoteSessionId: String?) -> AsyncThrowingStream<ChatEvent, Error> {
-        gateway.agent(prompt: prompt, sessionId: remoteSessionId)
+        transport.agent(prompt: prompt, sessionId: remoteSessionId)
     }
 }
 
