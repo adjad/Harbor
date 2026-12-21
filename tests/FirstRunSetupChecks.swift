@@ -895,11 +895,18 @@ struct FirstRunSetupChecks {
             check(!line.contains("is ready") && !line.contains("Harbor can answer now")
                   && !line.lowercased().contains("ready"), "A failed test never reads as ready: \(line)")
         }
+        // OnboardingBriefPace.isNewGrant reads these states by name: a rename must fail here.
+        check(["\(FirstRunPermissions.State.notAsked)", "\(FirstRunPermissions.State.notAllowed)",
+               "\(FirstRunPermissions.State.allowed)", "\(FirstRunPermissions.State.checking)"]
+              == ["notAsked", "notAllowed", "allowed", "checking"]
+              && OnboardingBriefPace.isNewGrant(before: "\(FirstRunPermissions.State.notAsked)",
+                                               after: "\(FirstRunPermissions.State.allowed)"),
+              "The Brief's grant rule names the permission states as they are spelled")
         check(failedCopy[0] == "Gemma 4 E4B is set up, but the test failed"
               && failedCopy[1].contains("You can still open Harbor") && failedCopy[1].contains("Welcome step"),
               "A failed test names itself, and says Harbor can still be opened")
         check(FirstRunBrain.readyTitle(label: "Gemma 4 E4B", testFailed: false) == "Gemma 4 E4B is ready"
-              && FirstRunBrain.readyTourDetail(testFailed: false) == "Harbor can answer now. Choose Done to open it."
+              && FirstRunBrain.readyTourDetail(testFailed: false) == "Harbor can answer now. Choose Continue to finish setting up."
               && FirstRunBrain.readyShort(testFailed: false) == "Model ready",
               "A test that passed, or hasn't run, keeps the ready copy")
 

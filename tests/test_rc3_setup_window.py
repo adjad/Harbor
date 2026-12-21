@@ -89,7 +89,9 @@ def test_a_failed_test_question_is_never_called_ready():
     # No ready copy is written straight into a view any more: each goes through the rule.
     assert '"\\(label) is ready"' not in setup.replace(
         _body(setup, "static func readyTitle(label: String, testFailed: Bool) -> String"), "")
-    assert setup.count('"Model ready"') == 1 and setup.count('"Harbor can answer now. Choose Done to open it."') == 1
+    assert setup.count('"Model ready"') == 1 and setup.count('"Harbor can answer now. Choose Continue to finish setting up."') == 1
+    # Step 6's footer button is Continue (Done is on Finish), so its line names Continue.
+    assert "Choose Done" not in setup
     card = _body(setup, "@ViewBuilder private var modelCard: some View")
     ready = card[card.index("case .ready(let label):"):]
     assert "FirstRunBrain.readyTitle(label: label, testFailed: setupTestFailed)" in ready
@@ -151,7 +153,9 @@ def test_a_download_frozen_before_the_window_opened_is_still_timed():
     # One place observes, so the two paths can't drift apart.
     assert setup.count("progressWatch.observe(") == 1 and setup.count("progressWatch.reset()") == 1
     # Both cards still read the same watch.
-    assert setup.count("progressWatch.stalled(at: context.date)") == 2
+    assert setup.count("progressWatch.stalled(at: context.date)") == 3
+    # Item 5A: the corner pill reads the same watch, so a stall shows on every step.
+    assert setup.count("progressWatch.stalled(at: tick.date)") == 1
     notch = _read("NotchSetupDownload.swift")
     assert ".onAppear { observe(brain) }" in notch
 

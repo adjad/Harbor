@@ -674,12 +674,16 @@ enum FirstRunBrain: Equatable {
         testFailed ? "\(label) is set up, but the test failed" : "\(label) is ready"
     }
 
-    /// The ready card's line on How to use. Done stays: the person can still open
-    /// Harbor and ask again there. Pure.
+    /// Step 1 while the model downloads: it goes on in the corner (item 5A).
+    static let downloadingInCorner =
+        "Downloading in the corner. Keep going: your Brief works without it, and Harbor says when it's ready."
+
+    /// The ready card's line on How to use (step 6), naming that step's own button,
+    /// Continue. Done stays on Finish: the person can still open Harbor and ask again there. Pure.
     static func readyTourDetail(testFailed: Bool) -> String {
         testFailed
             ? "The test question didn't work. You can still open Harbor, or go back to the Welcome step and try again."
-            : "Harbor can answer now. Choose Done to open it."
+            : "Harbor can answer now. Choose Continue to finish setting up."
     }
 
     /// The same, in two words, for the step bar and the last step's footer. Pure.
@@ -1820,6 +1824,10 @@ struct FirstRunSetupView: View {
     @ObservedObject var google: GoogleAccountModel
     @StateObject private var permissions = FirstRunPermissions()
     @StateObject private var launchAtLogin = LaunchAtLogin()
+    /// Today's Brief on Your apps, read without the model (OnboardingBrief.swift).
+    @StateObject private var brief = OnboardingBriefLoader()
+    /// Step 1's Skip local download sheet, and the page it opens on.
+    @State private var skipChoice: OnboardingSkipDownload.Choice?
     @ObservedObject private var notices = NotchSetupNotices.shared
     @ObservedObject private var askSuggestions = AskSuggestions.shared
     @ObservedObject private var display = DisplayGeometry.shared
@@ -1876,6 +1884,8 @@ struct FirstRunSetupView: View {
 #if HARBOR_NOTCH_QA
     /// NotchQA's renders: fixed permission states, so rows show their buttons instead of waiting on this binary.
     var qaPermissionStates: [FirstRunPermissions.Item: FirstRunPermissions.State]?
+    /// NotchQA's renders: a fixed Brief for the preview, so it shows without the service.
+    var qaBrief: OnboardingBriefDigest?
 #endif
     /// Closes the window without finishing setup: the model is still on its way,
     /// and Harbor opens once it can answer (FirstRunSetup.gatesUse).
@@ -2005,6 +2015,12 @@ struct FirstRunSetupView: View {
             // One read up front: the last step's prompts follow what is allowed.
             if liveReads { Task { await permissions.refresh() } }
             if liveReads && (step == .permissions || step == .access) { permissions.start() }
+#if HARBOR_NOTCH_QA
+            if let fixture = qaBrief { brief.qaShow(fixture) }
+#endif
+            // A Mac that already allowed a source (a reopened window) reads its Brief once
+            // that is known (briefStates' first read), without counting it as a grant.
+            syncBriefLoader()
             // The model outlives the window: each opening reads the profile afresh.
             if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
@@ -2014,6 +2030,7 @@ struct FirstRunSetupView: View {
         }
         .onReceive(permissions.$states) { states in if !states.isEmpty { permissionsChanged(states) } }
         .onChange(of: step) { _, next in
+            syncBriefLoader()
             if next == .permissions || next == .access { permissions.start() } else { permissions.stop() }
             if next == .permissions, !qaFixture { launchAtLogin.read() }
             if next == .tour { Task { await permissions.refresh() } }
@@ -2034,11 +2051,83 @@ struct FirstRunSetupView: View {
             startFailure = FirstRunBrain.startFailure(reason: note.userInfo?["reason"] as? String)
             OnboardingTimeline.record("start failed")
         }
-        .onDisappear { permissions.stop() }
+        .onDisappear {
+            permissions.stop()
+            brief.stop()
+        }
+        // The first minute: a new grant of a source the Brief reads asks for today at
+        // once, then every 1.5 s for a while, so the Brief is up within seconds.
+        .onChange(of: briefStates) { before, now in
+            let granted = now.contains { item, state in
+                OnboardingBriefPace.isNewGrant(before: before[item].map { "\($0)" }, after: "\(state)")
+            }
+            if granted && briefPolls {
+                OnboardingTimeline.record("brief source allowed")
+                brief.noteGrant()
+            } else {
+                syncBriefLoader()
+            }
+        }
+
+        .sheet(item: $skipChoice) { choice in
+            OnboardingSkipDownloadSheet(choice: choice, refreshes: !qaFixture, openDetailedSetup: {
+                skipChoice = nil
+                openDetailedSetup()
+            }, done: {
+                skipChoice = nil
+                // A connected app or cloud key changes what Harbor needs: read setup again.
+                if !qaFixture { Task { await setup.refresh() } }
+            })
+        }
         // The automatic start of the person's oMLX may have been skipped (a request in
         // flight, a stale status) while the brain stayed the same: try again as either clears.
         .onChange(of: setup.statusIsCurrent) { _, _ in retryStart() }
         .onChange(of: setup.busy) { _, _ in retryStart() }
+    }
+
+    /// The sources the Brief preview reads that are allowed now: Calendar, Reminders,
+    /// and Mail (by Automation, or Full Disk Access for the on-disk read).
+    private var briefSources: Set<FirstRunPermissions.Item> {
+        Set([FirstRunPermissions.Item.calendar, .reminders, .mail, .fullDiskAccess]
+            .filter { permissions.state($0) == .allowed })
+    }
+
+    /// What macOS says about each source the Brief reads (not yet read: absent).
+    private var briefStates: [FirstRunPermissions.Item: FirstRunPermissions.State] {
+        permissions.states.filter { [.calendar, .reminders, .mail, .fullDiskAccess].contains($0.key) }
+    }
+
+    /// The loader reads only on Your apps, once a source is allowed, and never in a
+    /// render fixture (which must not reach the service on this Mac).
+    private var briefPolls: Bool {
+        OnboardingBriefPace.polls(onYourApps: step == .permissions, anySourceAllowed: !briefSources.isEmpty,
+                                  qaFixture: qaFixture)
+    }
+
+    private func syncBriefLoader() {
+        if briefPolls { brief.start() } else { brief.stop() }
+    }
+
+    /// The bytes are still coming (not finishing or set up): the Brief's lede says so.
+    private var brainDownloading: Bool {
+        if case .downloading = brain { return true }
+        return false
+    }
+
+    /// The preview shows a QA fixture and never reads.
+    private var briefFixed: Bool {
+#if HARBOR_NOTCH_QA
+        return qaBrief != nil
+#else
+        return false
+#endif
+    }
+
+    private var showsBrief: Bool {
+        briefFixed || !qaFixture && OnboardingBriefPace.shows(calendar: briefSources.contains(.calendar),
+                                                reminders: briefSources.contains(.reminders),
+                                                mail: briefSources.contains(.mail),
+                                                fullDiskAccess: briefSources.contains(.fullDiskAccess))
     }
 
     private func retryStart() {
@@ -2125,18 +2214,24 @@ struct FirstRunSetupView: View {
     /// Where the person is, as a picture: "Step 2 of 7" in words, then one bar per
     /// step under its name: gold for this one, mint once it is done, faint ahead.
     /// Each bar is a button to its step. The download's progress sits top right on
-    /// the steps after the first (2026-12-17: a visible sense of progress).
+    /// every step, as a small pill that never blocks (item 5A: the first minute):
+    /// a click opens its details, with Stop. `compactProgress` decides whether it shows.
     private var stepBar: some View {
-        let progress = step != .brain ? compactProgress : nil
+        let progress = compactProgress
         return VStack(spacing: 14) {
             HStack(spacing: 10) {
                 DaybreakMark(size: 22)
                 Text("Setting up Harbor").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textSecondary)
                 Spacer(minLength: 8)
                 if let progress {
-                    Label(progress, systemImage: brain.isReady ? "checkmark.circle" : "arrow.down.circle")
-                        .font(.system(size: 12)).foregroundStyle(Theme.textMuted).lineLimit(1)
-                        .padding(.trailing, 6)
+                    // Redrawn every 5 s, so a download that stops moving says so on the pill itself.
+                    TimelineView(.periodic(from: .now, by: 5)) { tick in
+                        if let pill = downloadPill(stalled: progressWatch.stalled(at: tick.date)) {
+                            OnboardingDownloadPill(pill: pill) { downloadDetails }
+                        }
+                    }
+                    .fixedSize()
+                    .padding(.trailing, 6)
                 }
                 Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.gold)
@@ -2178,7 +2273,7 @@ struct FirstRunSetupView: View {
         .padding(.horizontal, 32).padding(.top, 34).padding(.bottom, 14)
     }
 
-    /// The download, in a word or two, on the steps after the first.
+    /// The download, in a word or two, for the pill on every step.
     private var compactProgress: String? {
         switch brain {
         case .downloading(_, _, let fraction, _, _, _): return "Downloading · \(Int(fraction * 100))%"
@@ -2186,6 +2281,68 @@ struct FirstRunSetupView: View {
         case .ready: return FirstRunBrain.readyShort(testFailed: setupTestFailed)
         case .failed(_, _, _, let paused): return paused ? "Download stopped" : "Download failed"
         default: return nil
+        }
+    }
+
+    /// The pill's words and ring, from the same brain as the cards.
+    private func downloadPill(stalled: Bool) -> OnboardingDownloadPillText? {
+        switch brain {
+        case .downloading(_, _, let fraction, _, _, _):
+            return .of(stage: stalled ? "stalled" : "downloading", fraction: fraction, testFailed: false)
+        case .waitingForEngine, .switching: return .of(stage: "finishing", fraction: nil, testFailed: false)
+        case .ready: return .of(stage: "ready", fraction: nil, testFailed: setupTestFailed)
+        case .failed(_, _, _, let paused): return .of(stage: paused ? "stopped" : "failed", fraction: nil, testFailed: false)
+        default: return nil
+        }
+    }
+
+    /// Behind the pill: the model, its real numbers, and Stop or Resume.
+    @ViewBuilder private var downloadDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch brain {
+            case .downloading(let model, let label, let fraction, let done, let total, let left):
+                Text("Downloading \(label)").font(.system(size: 14, weight: .semibold))
+                ProgressView(value: fraction).tint(OnboardingPalette.mint)
+                    .accessibilityLabel("Model download")
+                    .accessibilityValue("\(Int(fraction * 100)) percent")
+                TimelineView(.periodic(from: .now, by: 5)) { context in
+                    if progressWatch.stalled(at: context.date) {
+                        Text(String(format: "%.1f of %.1f GB", done, total) + " · No progress — check your connection")
+                            .foregroundStyle(Theme.warn)
+                    } else {
+                        Text(FirstRunBrain.progressLine(doneGb: done, totalGb: total,
+                                                        speed: activeDownload(model)?.speedText, secondsLeft: left))
+                    }
+                }
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted)
+                if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
+                    Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted)
+                }
+                Text(FirstRunSetup.whileDownloading).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Stop") {
+                    OnboardingTimeline.record("download stopped")
+                    Task { await setup.download(model, cancel: true) }
+                }
+                .buttonStyle(FirstRunButtonStyle())
+                .disabled(setup.busy != nil)
+                .help("Stops the download. Resume starts it again.")
+            case .failed(let model, let label, let message, let paused):
+                Text((paused ? "Download stopped" : "Download failed") + " · " + label).font(.system(size: 14, weight: .semibold))
+                Text(message).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(paused ? "Resume" : "Retry") { startDownload(model) }
+                    .buttonStyle(FirstRunButtonStyle(primary: true))
+                    .disabled(setup.busy != nil)
+            case .ready(let label):
+                Text(FirstRunBrain.readyTitle(label: label, testFailed: setupTestFailed)).font(.system(size: 14, weight: .semibold))
+                // Not the tour's line: its Continue names a button only step 6 has.
+                Text(setupTestFailed ? FirstRunBrain.readyTourDetail(testFailed: true) : "Harbor can answer now.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            default:
+                Text(compactProgress ?? "").font(.system(size: 14, weight: .semibold))
+                Text("Downloaded. Getting it ready…").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            }
         }
     }
 
@@ -2489,6 +2646,18 @@ struct FirstRunSetupView: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.textMuted).padding(.bottom, 8)
             }
             modelCard
+            if skipOffered {
+                // Item 5A: a clear way past the download, to the same settings as Settings › Models.
+                Button {
+                    OnboardingTimeline.record("skip local download")
+                    skipChoice = .local
+                } label: {
+                    Label(OnboardingSkipDownload.button, systemImage: "arrow.uturn.right")
+                }
+                .buttonStyle(FirstRunButtonStyle())
+                .help(OnboardingSkipDownload.help)
+                .padding(.top, 4).padding(.bottom, 10)
+            }
             if !remoteOnly {
                 OnboardingSmartHybridCard(refreshes: !qaFixture)
                     .padding(.top, 2)
@@ -2531,6 +2700,13 @@ struct FirstRunSetupView: View {
                 .padding(.top, 12)
             }
         }
+    }
+
+    /// Step 1's Skip local download, while there is still a download to skip.
+    private var skipOffered: Bool {
+        guard let status = setup.status else { return false }
+        return OnboardingSkipDownload.offered(canAnswer: status.canAnswer, remoteOnly: status.remoteOnly == true,
+                                              unsupportedMacos: status.isOlderMacosForBundledEngine)
     }
 
     @ViewBuilder private var modelCard: some View {
@@ -2607,17 +2783,20 @@ struct FirstRunSetupView: View {
                 }
             }
         case .downloading(let model, let label, let fraction, let done, let total, let left):
+            // Not a download screen (item 5A): the card and one quiet line, no progress bar;
+            // the pill in the corner keeps the ring on every step, and the next steps (and
+            // the Brief) don't wait. A stall, a sleeping Mac and Stop still say so here.
             VStack(alignment: .leading, spacing: 0) {
                 OnboardingCard(icon: "arrow.down.circle", title: label + String(format: " · %.1f GB", total),
-                               detail: "Fast and private. It runs inside Harbor, so there's nothing else to install.") {
-                    EmptyView()
+                               detail: FirstRunBrain.downloadingInCorner) {
+                    Text("\(Int(fraction * 100))%").font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                        .accessibilityLabel("Model download")
+                        .accessibilityValue("\(Int(fraction * 100)) percent")
                 }
                 if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
                     Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted).padding(.bottom, 2)
                 }
-                ProgressView(value: fraction).tint(OnboardingPalette.mint).padding(.top, 2)
-                    .accessibilityLabel("Model download")
-                    .accessibilityValue("\(Int(fraction * 100)) percent")
                 HStack {
                     TimelineView(.periodic(from: .now, by: 5)) { context in
                         if progressWatch.stalled(at: context.date) {
@@ -2813,6 +2992,13 @@ struct FirstRunSetupView: View {
             } else if permissions.state(.fullDiskAccess) != .allowed {
                 OnboardingNote(icon: "envelope", text: OnboardingAccessPage.appleMailOnlyShort)
                     .padding(.horizontal, 4).padding(.bottom, 12)
+            }
+            // Item 5A: once Calendar, Reminders or Mail is allowed, today's Brief right here,
+            // read without the model while it downloads. Under Full Disk Access, so that row
+            // (which Mail and Notes need) stays in view above it.
+            if showsBrief {
+                OnboardingBriefPreview(loader: brief, modelArriving: brainDownloading)
+                    .padding(.bottom, 12)
             }
             launchAtLoginRow
             HStack(spacing: 10) {

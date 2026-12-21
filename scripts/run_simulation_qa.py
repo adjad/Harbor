@@ -403,6 +403,9 @@ ADDITIONAL_FULL_TESTS = {
     # Google Tasks files under the scratch HARBOR_HOME and removes them).
     "tests/test_day_changes.py",
     "tests/test_day_changes_sources.py",
+    # Item 5A: the first-run Brief preview's /assistant/today, through the same sync routes and
+    # scratch world as the line above; it also checks tests/fixtures/onboarding_brief_today.json.
+    "tests/test_first_minute_brief.py",
     "tests/test_proactive_keeps_important_candidates.py",
     "tests/test_triage_keeps_important.py",
     "tests/test_audit_background_resilience.py",
