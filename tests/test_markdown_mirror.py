@@ -31,6 +31,7 @@ def world(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(M, 'ensure_running', lambda store: started.append(store))
     monkeypatch.setattr(O, 'vault_on', lambda: False)
+    monkeypatch.setattr(M, 'REMOVAL_WAIT_S', 0.0)     # removals apply at once unless a test waits
     facts = FactStore(tmp_path / 'facts.db')
     sessions = SessionStore(tmp_path / 'sessions.db')
     folder = tmp_path / 'Harbor Memory'
@@ -204,7 +205,11 @@ def test_a_fact_cannot_smuggle_another_id(world):
     lines = M.parse((folder / 'Preferences.md').read_bytes())
     assert lines[sneaky].startswith('Reminder: book club <!-- harbor:id=')
     assert ids['person'] not in lines
-    assert M.sync(facts)['edited'] == 0
+    # Make the file current (another line edited) so the import really parses it.
+    (folder / 'Preferences.md').write_text(text(folder, 'Preferences.md').replace('dark mode', 'light mode'))
+    result = M.sync(facts)
+    assert result['edited'] == 1 and facts.get(ids['pref4'])['text'] == 'I prefer light mode.'
+    assert facts.get(ids['person'])['text'] == 'My sister is Ana.'
     assert facts.get(sneaky)['text'].startswith('Reminder: book club <!--')
 
 
@@ -439,3 +444,75 @@ def test_the_state_keeps_keyed_hashes_not_plain_ones(world):
     import hashlib
     plain = hashlib.sha256(b'My sister is Ana.').hexdigest()
     assert plain not in str(facts.setting(M.STATE))
+
+
+def test_a_line_cut_then_pasted_with_autosave_between_is_kept(world, monkeypatch):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    monkeypatch.setattr(M, 'REMOVAL_WAIT_S', 60.0)
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(M.time, 'time', lambda: clock[0])
+    turn_on(facts, folder, two_way=True)
+    people = text(folder, 'People.md').splitlines()
+    line = next(l for l in people if f'harbor:id={ids["person"]} ' in l)
+    (folder / 'People.md').write_text('\n'.join(l for l in people if l != line) + '\n')   # cut, autosaved
+    first = M.sync(facts)
+    assert first['forgot'] == 0 and first['waiting'] == 1
+    assert 'My sister is Ana.' not in text(folder, 'People.md')                         # held out while waiting
+    clock[0] += 20
+    (folder / 'Projects.md').write_text(text(folder, 'Projects.md') + line + '\n')      # pasted
+    assert M.sync(facts)['forgot'] == 0
+    clock[0] += 120
+    assert M.sync(facts)['forgot'] == 0
+    assert facts.get(ids['person'])['status'] == 'active' and 'My sister is Ana.' in text(folder, 'People.md')
+
+
+def test_a_removal_is_forgotten_after_the_wait(world, monkeypatch):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    monkeypatch.setattr(M, 'REMOVAL_WAIT_S', 60.0)
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(M.time, 'time', lambda: clock[0])
+    turn_on(facts, folder, two_way=True)
+    index = '\n'.join(l for l in text(folder, 'Index.md').splitlines() if MARK not in l) + '\n'
+    (folder / 'Index.md').write_text(index)
+    assert M.sync(facts)['forgot'] == 0
+    clock[0] += 30
+    assert M.sync(facts)['forgot'] == 0
+    clock[0] += 40
+    assert M.sync(facts)['forgot'] == 1 and facts.get(ids['other'])['status'] == 'forgotten'
+
+
+def test_a_copy_from_before_an_off_and_on_changes_nothing(world):
+    facts, _, folder, _ = world
+    ids = seed(facts)
+    turn_on(facts, folder, two_way=True)
+    before = text(folder, 'People.md')
+    M.configure(facts, enabled=False)
+    turn_on(facts, folder, two_way=True)
+    (folder / 'People.md').write_text(before.replace('Ana.', 'Anabel.'))
+    result = M.sync(facts)
+    assert result['edited'] == 0 and any('older copy' in s for s in result['skipped'])
+    assert facts.get(ids['person'])['text'] == 'My sister is Ana.'
+
+
+def test_forgets_are_capped_in_a_rolling_window(world, monkeypatch):
+    facts, _, folder, _ = world
+    monkeypatch.setattr(M, 'MAX_FORGETS_PER_WINDOW', 2)
+    made = [facts.add(f'I prefer snack {i}.', 'preference')['id'] for i in range(12)]
+    turn_on(facts, folder, two_way=True)
+    for victim in made[:3]:
+        kept = [l for l in text(folder, 'Preferences.md').splitlines() if f'harbor:id={victim} ' not in l]
+        (folder / 'Preferences.md').write_text('\n'.join(kept) + '\n')
+        M.sync(facts)
+    assert [facts.get(v)['status'] for v in made[:3]] == ['forgotten', 'forgotten', 'active']
+    assert 'Preferences.md' in M.status(facts)['held']
+
+
+def test_crash_leftovers_are_swept(world):
+    facts, _, folder, _ = world
+    seed(facts)
+    turn_on(facts, folder)
+    (folder / '.People.md.harbor-abcdef012345.tmp').write_text('- My sister is Ana. <!-- harbor:id=1 -->\n')
+    M.sync(facts)
+    assert not any(p.name.endswith('.tmp') for p in folder.iterdir())

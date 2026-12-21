@@ -13,12 +13,16 @@ Optional two-way sync reads the files back before each export:
     removal) is a Forget: FactStore.delete, which secure-deletes the words from the
     search index and records the suppression.
 Only a file this store wrote, at its latest export, is read back: each header carries
-a random token for this store and the file's export generation. A file from another
+a random token for this store and a random nonce for that one write (never reused, so
+no copy from an earlier write, before an off-and-on included, can pass for the latest). A file from another
 Harbor (two Macs syncing one folder), an older copy (a restore, or an editor saving a
 buffer it opened before Harbor's last write), or a file without its header changes
-nothing and is written again. Removals are held, not applied, when a file that held
-several memories lost all of them, or when one pass would forget more than a quarter
-of everything mirrored (more than three memories).
+nothing and is written again. A removal waits: the line stays out of the files and is
+forgotten only if it is still in no file REMOVAL_WAIT_S later, so a line cut from one
+file and pasted into another (with an autosaving editor between) is kept. Removals are
+held, not applied, when a file that held several memories lost all of them, when one
+pass would forget more than a quarter of everything mirrored (more than three
+memories), or past MAX_FORGETS_PER_WINDOW in a rolling window.
 
 Facts learned from mail are never mirrored: they stay inside Harbor's store (and its
 vault), never in a plain folder that a cloud drive may sync.
@@ -50,7 +54,8 @@ from service.memory import overview as O
 log = logging.getLogger(__name__)
 
 SETTING = 'markdown_mirror'            # {"enabled", "folder", "two_way", "acknowledged_plaintext"}
-STATE = 'markdown_mirror_state'        # {"files": {name: {"hash", "gen"}}, "facts": {id: [name, digest]}}
+STATE = 'markdown_mirror_state'        # {"files": {name: {"hash", "gen"}}, "facts": {id: [name, digest]},
+                                       #  "pending": {id: [name, digest, since]}, "forgets": [times]}
 STATUS = 'markdown_mirror_status'      # {"last_sync", "error", "forgot", "edited", "held", "skipped"}
 STORE = 'markdown_mirror_store'        # {"token", "key"}: this store's identity in its files
 TITLE = 'Mirror memory to Markdown folder'
@@ -67,13 +72,17 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 INTERVAL_S = 30.0
 MAX_FORGET_SHARE = 0.25
 MAX_FORGET_FREE = 3
+REMOVAL_WAIT_S = 60.0
+MAX_FORGETS_PER_WINDOW = 10
+FORGET_WINDOW_S = 600.0
 VAULT_WARNING = ('HarborVault is on, but this mirror writes your memories as plain text outside the '
                  'encrypted vault. Anyone or anything that can read this folder can read them.')
 CLOUD_DRIVE_NOTE = ('If iCloud Drive syncs Desktop and Documents, these files are uploaded to iCloud. '
-                    'Facts learned from mail are never mirrored. Lines you add without a harbor id are not kept.')
+                    'Facts learned from mail are never mirrored. Lines you add without a harbor id are not kept. '
+                    'With two-way sync on, anyone who can change these files can change what Harbor remembers.')
 OFF = 'The Markdown mirror is off'
 
-_HEADER = re.compile(rb'<!-- Harbor memory mirror\. store=([0-9a-f]{32}) gen=(\d{1,12})\.')
+_HEADER = re.compile(rb'<!-- Harbor memory mirror\. store=([0-9a-f]{32}) gen=([0-9a-f]{16})\.')
 _LINE = re.compile(r'^\s*[-*+]\s+(?P<text>.*?)\s*<!--\s*harbor:id=(?P<id>\d{1,12})\s*-->\s*$')
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
@@ -279,18 +288,52 @@ def _remove_files(store, folder: str) -> list[str]:
     except (MirrorRefused, OSError):
         return removed
     try:
-        for name in NAMES:
-            try:
-                data = _read(dfd, name)
-            except (MirrorRefused, OSError):
-                continue
-            header = _header(data or b'')
-            if data is not None and header and header[0] == token:
-                os.unlink(name, dir_fd=dfd)
-                removed.append(name)
+        with _FolderLock(dfd):
+            _sweep_temp(dfd)
+            for name in NAMES:
+                # Move the entry aside first, then check what was moved: a file swapped in
+                # between a check and the delete is put back, never deleted.
+                aside = f'.{name}.harbor-{secrets.token_hex(6)}.gone'
+                try:
+                    os.rename(name, aside, src_dir_fd=dfd, dst_dir_fd=dfd)
+                except OSError:
+                    continue
+                try:
+                    data = _read(dfd, aside)
+                    header = _header(data or b'')
+                    ours = data is not None and bool(header) and header[0] == token
+                except (MirrorRefused, OSError):
+                    ours = False
+                if ours:
+                    os.unlink(aside, dir_fd=dfd)
+                    removed.append(name)
+                else:
+                    try:
+                        os.rename(aside, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                    except OSError:
+                        pass
+    except MirrorRefused:
+        pass
     finally:
         os.close(dfd)
     return removed
+
+
+def _sweep_temp(dfd: int) -> None:
+    """Temporary files a crash left between create and replace hold memories too."""
+    try:
+        names = os.listdir(dfd)
+    except OSError:
+        return
+    for entry in names:
+        if entry.startswith('.') and '.harbor-' in entry and entry.endswith(('.tmp', '.gone')) \
+                and entry.split('.harbor-')[0][1:] in NAMES:
+            try:
+                st = os.stat(entry, dir_fd=dfd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                    os.unlink(entry, dir_fd=dfd)
+            except OSError:
+                pass
 
 
 # ---------- format ----------
@@ -318,15 +361,15 @@ def _file_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _header_line(token: str, gen: int) -> str:
+def _header_line(token: str, gen: str) -> str:
     return (f'<!-- Harbor memory mirror. store={token} gen={gen}. Edit a line to correct a memory; '
             'delete a line to forget it (when two-way sync is on). Keep the harbor:id comment at the end '
             'of each line. Lines you add here are not kept: add memories in Harbor. -->')
 
 
-def _header(data: bytes) -> tuple[str, int] | None:
+def _header(data: bytes) -> tuple[str, str] | None:
     m = _HEADER.search(data[:4096])
-    return (m.group(1).decode(), int(m.group(2))) if m else None
+    return (m.group(1).decode(), m.group(2).decode()) if m else None
 
 
 def _line(fact: dict) -> str:
@@ -353,7 +396,7 @@ def _mirrored(store) -> dict[str, list[dict]]:
     return out
 
 
-def render(by_file: dict[str, list[dict]], token: str, gens: dict[str, int]) -> dict[str, bytes]:
+def render(by_file: dict[str, list[dict]], token: str, gens: dict[str, str]) -> dict[str, bytes]:
     files = {}
     for _, name, title in FILES:
         lines = [f'# {title}', '', _header_line(token, gens[name]), ''] + [_line(f) for f in by_file[name]]
@@ -418,6 +461,7 @@ def _import(store, dfd: int, state: dict, token: str, key: bytes, result: dict) 
             except ValueError as exc:
                 result['skipped'].append(f'{name}: {exc}')
     # Removals: exported to a current file, and now in no file at all (or its text erased).
+    # They wait (state['pending']) before anything is forgotten: see _settle_pending.
     removed = [fid for fid, (name, _) in exported.items()
                if name in current and not seen.get(fid)]
     by_file: dict[str, int] = {}
@@ -428,14 +472,54 @@ def _import(store, dfd: int, state: dict, token: str, key: bytes, result: dict) 
     if len(removed) > MAX_FORGET_FREE and len(removed) > MAX_FORGET_SHARE * max(1, len(exported)):
         held |= set(by_file)                           # too much at once: forget nothing
     result['held'] += sorted(held)
+    now = time.time()
+    pending = state.setdefault('pending', {})
     for fid in removed:
-        if exported[fid][0] in held:
+        if exported[fid][0] not in held:
+            pending.setdefault(str(fid), [exported[fid][0], exported[fid][1], now])
+
+
+def _settle_pending(store, state: dict, seen: dict[int, str], key: bytes, result: dict) -> None:
+    """Forget the removals that have waited REMOVAL_WAIT_S and are still in no file;
+    a line that came back (pasted elsewhere) cancels its removal."""
+    pending = state.get('pending') or {}
+    if not pending:
+        return
+    now = time.time()
+    forgets = [t for t in state.get('forgets') or [] if now - t < FORGET_WINDOW_S]
+    for sid, (name, digest, since) in list(pending.items()):
+        fid = int(sid)
+        if seen.get(fid):
+            del pending[sid]                           # it came back
             continue
         row = store.get(fid)
-        if not row or row['status'] != 'active' or _digest(key, row['text']) != exported[fid][1]:
+        if not row or row['status'] != 'active' or _digest(key, row['text']) != digest:
+            del pending[sid]                           # gone, or Harbor changed it since
             continue
+        if now - since < REMOVAL_WAIT_S:
+            result['waiting'] += 1
+            continue
+        if len(forgets) >= MAX_FORGETS_PER_WINDOW:
+            if name not in result['held']:
+                result['held'].append(name)
+            continue
+        del pending[sid]
         if store.delete(fid):
             result['forgot'] += 1
+            forgets.append(now)
+    state['forgets'] = forgets
+
+
+def _seen_everywhere(dfd: int) -> dict[int, str]:
+    seen: dict[int, str] = {}
+    for name in NAMES:
+        try:
+            data = _read(dfd, name)
+        except MirrorRefused:
+            continue
+        for fid, text in parse(data or b'').items():
+            seen.setdefault(fid, text)
+    return seen
 
 
 def _drop_forgotten(store, dfd: int, token: str, result: dict) -> None:
@@ -472,19 +556,26 @@ class _FolderLock:
     def __enter__(self):
         try:
             fcntl.flock(self.dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
+        except BlockingIOError as exc:
             raise MirrorRefused('Another Harbor process is syncing this folder; try again shortly') from exc
+        except OSError as exc:
+            if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK):
+                self.dfd = None                          # a volume without locks: go on unlocked
+                return self
+            raise
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.dfd, fcntl.LOCK_UN)
+        if self.dfd is not None:
+            fcntl.flock(self.dfd, fcntl.LOCK_UN)
 
 
 def sync(store, *, force: bool = False) -> dict:
     """One pass: read the files back (two-way only), then write them again where they
     differ. Does nothing while the setting is off unless `force`. Never raises for a
     refused file or folder: the error is returned and kept for the setting row."""
-    result = {'ok': True, 'forgot': 0, 'edited': 0, 'held': [], 'skipped': [], 'written': [], 'error': ''}
+    result = {'ok': True, 'forgot': 0, 'edited': 0, 'waiting': 0, 'held': [], 'skipped': [], 'written': [],
+              'error': ''}
     with _lock:
         s = settings(store)
         if not s['enabled'] and not force:
@@ -505,9 +596,13 @@ def sync(store, *, force: bool = False) -> dict:
                     _drop_forgotten(store, dfd, token, result)
                     result.update(ok=False, error=_paused())
                 else:
+                    _sweep_temp(dfd)
                     state = store.setting(STATE, {}) or {}
                     if s['two_way'] and state:
                         _import(store, dfd, state, token, key, result)
+                        _settle_pending(store, state, _seen_everywhere(dfd), key, result)
+                    else:
+                        state.pop('pending', None)
                     _export(store, dfd, state, token, key, result)
         except (MirrorRefused, OSError) as exc:
             result.update(ok=False, error=str(exc))
@@ -523,15 +618,18 @@ def _paused() -> str:
 def _export(store, dfd: int, state: dict, token: str, key: bytes, result: dict) -> None:
     """Write each file whose content differs. A file whose memories changed moves to a
     new generation, so a copy saved from before this write can never change anything."""
-    by_file = _mirrored(store)
+    pending = state.get('pending') or {}
+    by_file = {name: [f for f in rows if str(f['id']) not in pending]      # waiting removals stay out
+               for name, rows in _mirrored(store).items()}
     old = state.get('files') or {}
-    gens = {name: int((old.get(name) or {}).get('gen') or 0) for name in NAMES}
+    gens = {name: str((old.get(name) or {}).get('gen') or '') for name in NAMES}
+    gens = {name: g if re.fullmatch(r'[0-9a-f]{16}', g) else secrets.token_hex(8) for name, g in gens.items()}
     same_gen = render(by_file, token, gens)
-    new_state = {'files': {}, 'facts': {}}
+    new_state = {'files': {}, 'facts': {}, 'pending': pending, 'forgets': state.get('forgets') or []}
     for name in NAMES:
         data = same_gen[name]
         if (old.get(name) or {}).get('hash') != _file_hash(data):
-            gens[name] += 1
+            gens[name] = secrets.token_hex(8)          # a new write: a nonce never used before
             data = render(by_file, token, gens)[name]
         try:
             on_disk = _read(dfd, name)
@@ -547,6 +645,8 @@ def _export(store, dfd: int, state: dict, token: str, key: bytes, result: dict) 
         new_state['files'][name] = {'hash': _file_hash(data), 'gen': gens[name]}
         for fact in by_file[name]:
             new_state['facts'][str(fact['id'])] = [name, _digest(key, fact['text'])]
+    for sid, (name, digest, _) in pending.items():     # still exported, for the next pass's check
+        new_state['facts'].setdefault(sid, [name, digest])
     store.set_setting(STATE, new_state)
 
 
@@ -554,7 +654,8 @@ def _finish(store, result: dict) -> dict:
     try:
         store.set_setting(STATUS, {'last_sync': time.time(), 'error': result['error'],
                                    'forgot': result['forgot'], 'edited': result['edited'],
-                                   'held': result['held'], 'skipped': result['skipped'][:20]})
+                                   'held': result['held'], 'waiting': result.get('waiting', 0),
+                                   'skipped': result['skipped'][:20]})
     except Exception:  # noqa: BLE001
         pass
     return result
