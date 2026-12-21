@@ -99,6 +99,7 @@ _lock = threading.RLock()
 _running = threading.local()
 _ensured: set[str] = set()
 _enabled: set[str] = set()
+_held_back: set[str] = set()          # homes whose pending erase could not be read
 _run_id = f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}-{os.urandom(3).hex()}"
 
 
@@ -158,11 +159,29 @@ def enable(home: str | os.PathLike[str] | None = None) -> Report | None:
     _enabled.add(_home_key(home))
     started = time.monotonic()
     report = ensure(home)
+    if _home_key(home) in _held_back:
+        _notify_held_back()
     if report is not None and (report.copied or report.retired or report.kept or report.pruned):
         log.warning("storage consolidation: copied %d, retired %d, kept %d, pruned %d in %d ms",
                     len(report.copied), len(report.retired), len(report.kept),
                     len(report.pruned), int((time.monotonic() - started) * 1000))
     return report
+
+
+HELD_BACK_NOTICE = ("After an update Harbor kept some older copies of your data aside, because a "
+                    "pending erase of them could not be read. They stay untouched and unused until "
+                    "you reset Harbor in Settings.")
+
+
+def _notify_held_back() -> None:
+    """The owner sees it (a notch notification, durable, once), not only the log."""
+    try:
+        from service.assistant.hub import hub
+        hub.publish_sync({"type": "urgent_notice", "notice": "storage:held-back",
+                          "body": HELD_BACK_NOTICE}, dedupe_key="storage:held-back")
+    except Exception as exc:  # noqa: BLE001 — the log line stands
+        log.error("storage consolidation: could not show the held-back notice (%s)",
+                  type(exc).__name__)
 
 
 def locate(source: str, home: str | os.PathLike[str] | None = None) -> Path:
@@ -255,13 +274,18 @@ def migrate(home: str | os.PathLike[str]) -> Report:
     if not stat.S_ISDIR(info.st_mode):
         return report
     with _folder_lock(home):
+        _clear_stale_temp(home)
         pending = _read_pending(home)
         erase_unfinished = False
         if pending is not None:
+            if _UNKNOWN in pending[1]:
+                _held_back.add(_home_key(home))
             # An erase the owner asked for did not finish last time: before any restore or
             # copy runs, so an older copy is never put back with the erased rows in it.
             finished = _erase_archives_locked(home, *pending)
-            if not finished.ok:
+            if finished.ok:
+                _remove_pending(home, *pending)    # only these: one added meanwhile stays
+            else:
                 erase_unfinished = True
                 log.warning("storage consolidation: pending archive erase still not finished (%s)",
                             finished.reason)
@@ -657,7 +681,7 @@ def prune_archive(home: str | os.PathLike[str], report: Report | None = None) ->
             if identity is None:
                 keep = True
                 if not os.path.lexists(home / relative):
-                    _restore(run, home, relative)
+                    _restore_unless_pending(run, home, relative, source)
                 continue
             if identity and _identity(archived) != identity:
                 keep = True
@@ -749,6 +773,8 @@ ALL_SOURCES = frozenset(paths.LEGACY_DBS)
 # account address) still to apply. The next start of the app-launched backend finishes it
 # before any restore or copy.
 ERASE_PENDING_NAME = ".migrated-legacy-erase-pending"
+ERASE_PENDING_TMP = ERASE_PENDING_NAME + ".tmp"
+ERASE_PENDING_LOCK = ERASE_PENDING_NAME + ".lock"
 ERASE_LOCK_WAIT_S = 30.0
 
 
@@ -798,7 +824,7 @@ def forget_facts_erase(fact_ids) -> dict:
 
 
 def account_erase(account: str) -> dict:
-    return {"kind": "account", "account": str(account).strip()}
+    return {"kind": "account", "account": str(account).strip().lower()}
 
 
 def mail_facts_erase() -> dict:
@@ -913,36 +939,80 @@ def _apply(spec: dict, source: str, path: Path) -> None:
     _vacuum(path)                                  # deleted rows' bytes leave the file too
 
 
-def _read_pending(home: Path) -> tuple[frozenset[str], list[dict]] | None:
-    """(stores to wipe whole, targeted erases) of a pending erase; None when none is pending.
+_marker_local = threading.local()
+_marker_thread_lock = threading.RLock()
 
-    A marker that cannot be read is logged as an error and taken in the narrowest safe way:
-    nothing is wiped and every unrecorded older copy stays in the archive, untouched (an
-    erase it cannot name is not finished on a guess, and nothing is put back that may hold
-    erased rows); only the recorded duplicates go."""
+
+@contextlib.contextmanager
+def _marker_lock(home: Path):
+    """The pending marker's own short lock (never held while waiting for the folder lock):
+    every read-modify-write of the marker, and every restore of an older copy, holds it, so
+    an erase recorded by another thread or process is never lost or overtaken by a restore.
+    Re-entrant within a thread."""
+    with _marker_thread_lock:
+        depth = getattr(_marker_local, "depth", 0)
+        if depth:
+            _marker_local.depth = depth + 1
+            try:
+                yield
+            finally:
+                _marker_local.depth = depth
+            return
+        fd = os.open(home / ERASE_PENDING_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            _marker_local.depth = 1
+            try:
+                yield
+            finally:
+                _marker_local.depth = 0
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+_UNKNOWN = {"kind": "unknown"}
+
+
+def _read_pending(home: Path) -> tuple[frozenset[str], list[dict]] | None:
+    """(stores to wipe whole, targeted erases) of the pending erases; None when none is.
+
+    A marker (or an entry) that cannot be read becomes the "unknown" entry, logged as an
+    error: the narrowest safe reading. Nothing is wiped on a guess, and no unrecorded older
+    copy is put back while it stands (it may hold erased rows); the owner is told
+    (_held_back) and a reset clears it."""
     try:
         with open(home / ERASE_PENDING_NAME, encoding="utf-8") as fh:
             doc = json.load(fh)
         if not isinstance(doc, dict):
             raise ValueError("not an object")
         wipe = frozenset(n for n in doc.get("wipe", []) if n in ALL_SOURCES)
-        # An entry it cannot read stays as "unknown": its copies are kept, never guessed at.
-        targeted = [t if _valid_spec(t) else {"kind": "unknown"} for t in doc.get("targeted", [])]
+        targeted = []
+        for t in doc.get("targeted", []):
+            spec = t if _valid_spec(t) else _UNKNOWN
+            if spec not in targeted:
+                targeted.append(spec)
+        if _UNKNOWN in targeted:
+            log.error("storage consolidation: a pending archive erase could not be read; "
+                      "the older copies stay in the archive untouched until a reset")
         return wipe, targeted
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         log.error("storage consolidation: the pending archive erase could not be read (%s); "
-                  "the older copies stay in the archive untouched", type(exc).__name__)
-        return frozenset(), [{"kind": "unknown"}]
+                  "the older copies stay in the archive untouched until a reset", type(exc).__name__)
+        return frozenset(), [_UNKNOWN]
 
 
-def _set_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None:
-    earlier = _read_pending(home)
-    if earlier is not None:
-        wipe = frozenset(wipe) | earlier[0]
-        targeted = earlier[1] + [t for t in targeted if t not in earlier[1]]
-    temp = home / f"{ERASE_PENDING_NAME}.{os.getpid()}.tmp"
+def _write_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None:
+    """With the marker lock held: write the marker (or remove it when empty)."""
+    if not wipe and not targeted:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(home / ERASE_PENDING_NAME)
+            _fsync_dir(home)
+        return
+    temp = home / ERASE_PENDING_TMP
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
         os.write(fd, json.dumps({"wipe": sorted(wipe), "targeted": targeted}).encode())
@@ -953,10 +1023,65 @@ def _set_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None
     _fsync_dir(home)
 
 
-def _clear_pending(home: Path) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(home / ERASE_PENDING_NAME)
-        _fsync_dir(home)
+def _add_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None:
+    with _marker_lock(home):
+        earlier = _read_pending(home) or (frozenset(), [])
+        merged = list(earlier[1]) + [t for t in targeted if t not in earlier[1]]
+        _write_pending(home, frozenset(wipe) | earlier[0], merged)
+
+
+def _remove_pending(home: Path, wipe: frozenset[str], targeted: list[dict]) -> None:
+    """Remove only the entries this run finished; an entry another erase added meanwhile,
+    and the "unknown" entry, stay."""
+    with _marker_lock(home):
+        current = _read_pending(home)
+        if current is None:
+            return
+        left = [t for t in current[1] if t == _UNKNOWN or t not in targeted]
+        _write_pending(home, current[0] - frozenset(wipe), left)
+
+
+def _covers(spec: dict, source: str) -> bool:
+    return spec == _UNKNOWN or (_valid_spec(spec) and source in _spec_sources(spec))
+
+
+def _restore_unless_pending(run: Path, home: Path, relative: str, source: str,
+                            done: list[dict] = ()) -> bool:
+    """Put an unrecorded older copy back in use, unless a pending erase (other than those
+    in `done`, already applied to it) still covers its store: then it stays archived. The
+    check and the restore happen under the marker lock, so an erase recorded at the same
+    moment is never overtaken. True when it was put back."""
+    with _marker_lock(home):
+        pending = _read_pending(home)
+        if pending is not None and (source in pending[0] or any(
+                _covers(t, source) and t not in done for t in pending[1])):
+            return False
+        _restore(run, home, relative)
+        return True
+
+
+def _clear_stale_temp(home: Path) -> None:
+    """A temp marker exists only while one is written under the marker lock: one found
+    with that lock held was left by a crash, and goes."""
+    if not os.path.lexists(home / ERASE_PENDING_TMP):
+        return
+    with _marker_lock(home):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(home / ERASE_PENDING_TMP)
+
+
+def _live_unrecorded(home: Path, sources) -> list[str]:
+    out = []
+    for source in sources:
+        relative, target_name = paths.LEGACY_DBS[source]
+        if _is_regular(home / relative):
+            try:
+                recorded = _recorded_sources(home / target_name)
+            except sqlite3.Error:
+                recorded = {}
+            if source not in recorded:
+                out.append(source)
+    return out
 
 
 def erase_archives(home: str | os.PathLike[str] | None = None, *,
@@ -985,40 +1110,36 @@ def erase_archives(home: str | os.PathLike[str] | None = None, *,
     home = Path(home) if home is not None else paths.moe_dir()
     wipe = frozenset(wipe)
     targeted = [t for t in (targeted or []) if _valid_spec(t)]
-    root = _archive_root(home)
+    covered = {src for t in targeted for src in _spec_sources(t)}
+    if not _is_dir(_archive_root(home)) and not _live_unrecorded(home, covered):
+        return EraseResult(ok=True)                # nothing older to erase
     try:
-        if not stat.S_ISDIR(os.lstat(root).st_mode):
-            _clear_pending(home)                   # no archive: nothing left to erase
-            return EraseResult(ok=True)
-    except FileNotFoundError:
-        _clear_pending(home)
-        return EraseResult(ok=True)
+        # Recorded first, before waiting for the folder: a run holding it (a storage move)
+        # then sees this erase before it restores anything (_restore_unless_pending).
+        _add_pending(home, wipe, targeted)
     except OSError as exc:
-        return _erase_failed(home, wipe, targeted, type(exc).__name__)
+        return EraseResult(ok=False, reason=f"could not record the erase ({type(exc).__name__})")
     try:
         with _folder_lock_within(home, ERASE_LOCK_WAIT_S):
             pending = _read_pending(home) or (frozenset(), [])
-            result = _erase_archives_locked(home, wipe | pending[0],
-                                            pending[1] + [t for t in targeted if t not in pending[1]])
-            if not result.ok:
-                targeted = pending[1] + [t for t in targeted if t not in pending[1]]
+            all_wipe = wipe | pending[0]
+            all_targeted = pending[1] + [t for t in targeted if t not in pending[1]]
+            result = _erase_archives_locked(home, all_wipe, all_targeted)
+            if result.ok:
+                _remove_pending(home, all_wipe, all_targeted)
     except TimeoutError:
-        return _erase_failed(home, wipe, targeted, "storage move in progress")
+        return _erase_failed("storage move in progress")
     except Exception as exc:  # noqa: BLE001 — an erase reports, never stops on this
-        return _erase_failed(home, wipe, targeted, type(exc).__name__)
+        return _erase_failed(type(exc).__name__)
     if not result.ok:
-        return _erase_failed(home, wipe, targeted, result.reason, result)
+        return _erase_failed(result.reason, result)
     return result
 
 
-def _erase_failed(home: Path, wipe: frozenset[str], targeted: list[dict], reason: str,
-                  result: EraseResult | None = None) -> EraseResult:
+def _erase_failed(reason: str, result: EraseResult | None = None) -> EraseResult:
+    """The erase stays recorded in the marker (added before it began) for the next start."""
     log.warning("storage consolidation: archive erase not finished (%s); retried at next start",
                 reason)
-    try:
-        _set_pending(home, wipe, targeted)
-    except OSError as exc:
-        reason = f"{reason}; and it could not be recorded for the next start ({type(exc).__name__})"
     result = result or EraseResult(ok=False)
     result.ok, result.reason = False, reason
     return result
@@ -1042,9 +1163,6 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], targeted: list[dict
     """erase_archives with the folder lock held (also run by migrate for a pending erase)."""
     result = EraseResult(ok=True)
     root = _archive_root(home)
-    if not _is_dir(root):
-        _clear_pending(home)
-        return result
     for name in paths.CONSOLIDATED_DB_NAMES:
         if not _quick_check_ok(home / name):
             result.ok, result.reason = False, f"{name} did not pass quick_check; archive kept"
@@ -1052,6 +1170,18 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], targeted: list[dict
     unknown = any(not _valid_spec(t) for t in targeted)
     targeted = [t for t in targeted if _valid_spec(t)]
     records = {name: _recorded_sources(home / name) for name in paths.CONSOLIDATED_DB_NAMES}
+    # A live legacy file that is still unrecorded (its move failed or was put back) is in
+    # use: the targeted erase reaches it too, so no later move can carry erased rows in.
+    for source in _live_unrecorded(home, {s for t in targeted for s in _spec_sources(t)}):
+        for spec in [t for t in targeted if source in _spec_sources(t)]:
+            try:
+                _apply(spec, source, home / paths.LEGACY_DBS[source][0])
+            except Exception as exc:  # noqa: BLE001 — reported, retried at the next start
+                result.ok = False
+                result.reason = (f"could not apply the erase to {paths.LEGACY_DBS[source][0]} "
+                                 f"({type(exc).__name__})")
+    if not _is_dir(root):
+        return result
     for entry in list(os.scandir(root)):
         if not entry.is_dir(follow_symlinks=False):
             continue
@@ -1082,7 +1212,9 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], targeted: list[dict
                     result.reason = (f"could not apply the erase to the older copy of {relative} "
                                      f"({type(exc).__name__}); kept in the archive")
                     continue
-                _restore(run, home, relative)
+                if not _restore_unless_pending(run, home, relative, source, done=specs):
+                    keep_folder = True             # another erase still has to reach it
+                    continue
                 (result.cleaned if specs else result.restored).append(relative)
         if keep_folder:
             if unknown:
@@ -1096,8 +1228,6 @@ def _erase_archives_locked(home: Path, wipe: frozenset[str], targeted: list[dict
         if not os.listdir(root):
             os.rmdir(root)
             _fsync_dir(home)
-    if result.ok:
-        _clear_pending(home)
     return result
 
 
@@ -1126,6 +1256,7 @@ def _reset_for_tests() -> None:
     with _lock:
         _ensured.clear()
         _enabled.clear()
+        _held_back.clear()
 
 
 def has_table(path: str | os.PathLike[str], table: str) -> bool:

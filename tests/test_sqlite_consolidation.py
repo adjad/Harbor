@@ -896,6 +896,9 @@ def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path,
             (cid, f"gcal:{acct}:evt{n}", title, acct, 2.0e9 + n))
         assistant._db.execute("INSERT INTO assistant_schedule_versions VALUES (?, 'v1')", (cid,))
     assistant._db.commit()
+    for acct, cid in ((a, "c0"), (b, "c1")):          # events about each account's rows
+        assistant.enqueue_event({"type": "invented_event", "commitment_id": cid, "title": f"about {cid}"})
+        assistant.enqueue_event({"type": "invented_event", "source_id": f"gcal:{acct}:other", "title": "by source"})
     _close(assistant)
     C.migrate(home)
     _lose_the_copies(home, paths.CORE_DB_NAME, paths.MEMORY_DB_NAME, paths.CACHE_DB_NAME)
@@ -915,6 +918,8 @@ def test_disconnecting_account_a_keeps_account_b_in_an_unrecorded_copy(tmp_path,
     assert _rows(cache_db, "SELECT account FROM owners") == [b]
     assert _rows(core, "SELECT title FROM commitments WHERE source='calendar'") == ["Brambleworth sync"]
     assert _rows(core, "SELECT commitment_id FROM assistant_schedule_versions") == ["c1"]
+    payloads = _rows(core, "SELECT payload FROM assistant_events WHERE kind='invented_event'")
+    assert len(payloads) == 2 and all('"c1"' in p or f"gcal:{b}:" in p for p in payloads), payloads
     for item in (cache_db, core):
         assert a.encode() not in item.read_bytes(), item
     assert b"Plinkerton" not in core.read_bytes()
@@ -1045,3 +1050,132 @@ def test_moving_a_large_home_finishes_within_the_apps_health_wait(tmp_path):
     print(f"\nmoved {size / 1e6:.0f} MB ({n_msg} messages, {n_txt} texts) in {took:.2f} s")
     assert report is not None and not report.kept and len(report.copied) == len(paths.LEGACY_DBS)
     assert took < 20, f"{took:.1f} s: past the app's 20 s health wait"
+
+
+# --- concurrent erases and the pending marker -------------------------------------------
+
+def test_an_erase_that_times_out_while_a_move_holds_the_folder_is_not_overtaken(tmp_path, monkeypatch):
+    """migrate holds the folder lock (pruning) while a Forget times out on it: the prune must
+    not put the older copy back with the forgotten fact, and the next start finishes it."""
+    import threading
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
+    target, others = _facts_with_mark(home)
+    monkeypatch.setattr(C, "ERASE_LOCK_WAIT_S", 0.3)
+    in_prune, erase_done = threading.Event(), threading.Event()
+    real_prune = C.prune_archive
+
+    def slow_prune(h, report=None):
+        in_prune.set()
+        assert erase_done.wait(10)                 # the erase gave up while we held the folder
+        return real_prune(h, report)
+
+    monkeypatch.setattr(C, "prune_archive", slow_prune)
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    mover = threading.Thread(target=C.migrate, args=(home,))
+    mover.start()
+    assert in_prune.wait(10)
+    result = C.erase_archives(home, wipe=frozenset(), targeted=[C.forget_facts_erase([target])])
+    erase_done.set()
+    mover.join(20)
+    assert not result.ok and "in progress" in result.reason
+    assert not (home / "facts.db").exists()          # the prune did not put it back
+    monkeypatch.setattr(C, "prune_archive", real_prune)
+    monkeypatch.setattr(C, "_run_id", "the-start-after")
+    report = C.migrate(home)
+    assert "facts" in report.copied
+    assert set(_rows(home / paths.MEMORY_DB_NAME,
+                     "SELECT text FROM facts WHERE status='active'")) == others
+    assert MARK.encode() not in (home / paths.MEMORY_DB_NAME).read_bytes()
+    assert not (home / C.ERASE_PENDING_NAME).exists()
+
+
+def test_two_overlapping_erases_never_drop_each_others_entry(tmp_path, monkeypatch):
+    """Forget B holds the folder while Forget A times out and records itself: B finishing
+    must remove only its own entry, and A's is then finished; both facts go, the rest stay."""
+    import threading
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _populate_legacy(home)
+    C.migrate(home)
+    _lose_the_copies(home, paths.MEMORY_DB_NAME)
+    first, others = _facts_with_mark(home)
+    archived = next((home / paths.MIGRATED_LEGACY_DIR_NAME).iterdir()) / "facts.db"
+    second = _rows(archived, "SELECT id FROM facts WHERE text = 'Prefers tea over coffee'")[0]
+    monkeypatch.setattr(C, "ERASE_LOCK_WAIT_S", 0.3)
+    in_b, a_done = threading.Event(), threading.Event()
+    real_apply = C._apply
+
+    def slow_apply(spec, source, path):
+        if spec == C.forget_facts_erase([second]) and not in_b.is_set():
+            in_b.set()
+            assert a_done.wait(10)
+        return real_apply(spec, source, path)
+
+    monkeypatch.setattr(C, "_apply", slow_apply)
+    results = {}
+    b = threading.Thread(target=lambda: results.setdefault("b", C.erase_archives(
+        home, wipe=frozenset(), targeted=[C.forget_facts_erase([second])])))
+    b.start()
+    assert in_b.wait(10)
+    results["a"] = C.erase_archives(home, wipe=frozenset(), targeted=[C.forget_facts_erase([first])])
+    a_done.set()
+    b.join(20)
+    assert not results["a"].ok                       # A waited out the folder lock...
+    assert results["b"].ok                           # ...B finished,
+    assert C._read_pending(home) == (frozenset(), [C.forget_facts_erase([first])])   # A stays
+    assert not (home / "facts.db").exists()          # and the copy waits for A, not put back
+    monkeypatch.setattr(C, "_run_id", "a-later-start")
+    report = C.migrate(home)
+    assert "facts" in report.copied
+    left = set(_rows(home / paths.MEMORY_DB_NAME, "SELECT text FROM facts WHERE status='active'"))
+    assert left == others - {"Prefers tea over coffee"}
+    assert MARK.encode() not in (home / paths.MEMORY_DB_NAME).read_bytes()
+    assert not (home / C.ERASE_PENDING_NAME).exists()
+
+
+def test_a_stale_temp_marker_goes_at_the_next_start(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / C.ERASE_PENDING_TMP).write_text('{"wipe": [], "targeted": [{"kind": "account", '
+                                            '"account": "a@example.invalid"}]}')
+    C.migrate(home)
+    assert not (home / C.ERASE_PENDING_TMP).exists()
+
+
+def test_an_unreadable_marker_tells_the_owner(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / C.ERASE_PENDING_NAME).write_text("{not json")
+    shown = []
+    monkeypatch.setattr(C, "_notify_held_back", lambda: shown.append(True))
+    C.enable(home)
+    assert shown == [True]
+
+
+def test_account_erase_ignores_case():
+    assert C.account_erase(" Alice@Example.Invalid ") == C.account_erase("alice@example.invalid")
+
+
+def test_the_pending_marker_and_its_temp_and_lock_are_protected():
+    import re
+    from service.skills import sandbox
+    from service.safety import policy
+
+    names = (C.ERASE_PENDING_NAME, C.ERASE_PENDING_TMP, C.ERASE_PENDING_LOCK)
+    assert names == (".migrated-legacy-erase-pending", ".migrated-legacy-erase-pending.tmp",
+                     ".migrated-legacy-erase-pending.lock")
+    roots = {str(p) for p in policy._credential_roots()}
+    for name in names:
+        assert f"~/.moe/{name}" in sandbox._NEVER_READ
+        assert name in sandbox._NEVER_READ_HARBOR
+        assert name in policy._MOE_PROTECTED_NAMES
+        assert str(paths.MOE_DIR / name) in roots
+        for command in (f"cat ~/.moe/{name}", f"cat {name}", f"cp {name} /tmp/x"):
+            assert any(re.search(p, command) for p in policy._SHELL_SECRET), command
+        assert policy._HARBOR_PROTECTED_TAIL.match(name)

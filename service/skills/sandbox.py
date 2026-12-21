@@ -133,6 +133,7 @@ _NEVER_READ = [
       for name in ("harbor_core.db", "harbor_memory.db", "harbor_cache.db", "assistant.db")
       for backup in ("", ".recovery-backup") for sidecar in ("", "-wal", "-shm", "-journal")),
     "~/.moe/.migrated-legacy",
+    *(f"~/.moe/{name}" for name in (".migrated-legacy-erase-pending", ".migrated-legacy-erase-pending.tmp", ".migrated-legacy-erase-pending.lock")),
     "~/.moe/gmail.json", "~/.moe/mcp.json", "~/.moe/google_workspace", "~/.moe/grants.json",
     "~/.moe/access_mode.json", "~/.moe/act_for_me.json", "~/.moe/act_for_me_asked.json",
     "~/.moe/phone_gateway",
@@ -148,6 +149,7 @@ _NEVER_READ_HARBOR = [
       for name in ("harbor_core.db", "harbor_memory.db", "harbor_cache.db", "assistant.db")
       for backup in ("", ".recovery-backup") for sidecar in ("", "-wal", "-shm", "-journal")),
     ".migrated-legacy",
+    *(".migrated-legacy-erase-pending", ".migrated-legacy-erase-pending.tmp", ".migrated-legacy-erase-pending.lock"),
     "gmail.json", "mcp.json", "google_workspace", "grants.json", "access_mode.json",
     "act_for_me.json", "act_for_me_asked.json",
     # the phone gateway's link key and paired-device secrets (pentest #20)
