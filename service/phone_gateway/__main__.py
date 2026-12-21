@@ -2,20 +2,33 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlencode
 
 from service import gateway_link, hostplatform
 
 from . import DEFAULT_BACKEND, DEFAULT_PORT
+from . import icloud
 from . import qr as qrmod
-from . import tailscale
+from . import tailscale, tls
 from .backend import default_backend, linux_problem, parse_backend
-from .store import DeviceStore, StoreError, idle_expired, new_token, state_dir
+from .store import (
+    DeviceStore,
+    StoreError,
+    atomic_write_json,
+    ensure_private_dir,
+    idle_expired,
+    new_token,
+    state_dir,
+)
 
 
 def _linux_pretty_name() -> str:
@@ -49,6 +62,108 @@ def build_pair_url(*, host: str, ip: str, port: int, token: str, mac: str) -> st
     return f"harbor-pair://v1?{query}"
 
 
+def build_pair_v2_url(
+    *,
+    port: int,
+    token: str,
+    mac: str,
+    device_id: str | None = None,
+    host: str | None = None,
+    ip: str | None = None,
+    lan_ip: str | None = None,
+    lan_host: str | None = None,
+    tls_fp: str | None = None,
+    bonjour: str | None = None,
+    ck_key: str | None = None,
+    ck_container: str | None = None,
+    ck_mac_id: str | None = None,
+) -> str:
+    """Build a v2 pairing link carrying pinned-TLS LAN endpoints, optional iCloud E2E, and optional Tailscale."""
+    params: list[tuple[str, str]] = []
+    for key, value in (
+        ("lan_ip", lan_ip),
+        ("lan_host", lan_host),
+        ("tls_fp", tls_fp),
+        ("bonjour", bonjour),
+        ("host", host),
+        ("ip", ip),
+        ("port", str(port)),
+        ("token", token),
+        ("mac", mac),
+        ("device_id", device_id),
+        ("ck_key", ck_key),
+        ("ck_container", ck_container),
+        ("ck_mac_id", ck_mac_id),
+    ):
+        if value:
+            params.append((key, value))
+    query = urlencode(params, quote_via=quote)
+    return f"harbor-pair://v2?{query}"
+
+
+def runtime_path(directory: Path | None = None) -> Path:
+    base = directory if directory is not None else state_dir(create=False)
+    return base / "runtime.json"
+
+
+def write_runtime(directory: Path, payload: dict[str, Any]) -> None:
+    ensure_private_dir(directory)
+    atomic_write_json(runtime_path(directory), payload)
+
+
+def read_runtime(directory: Path | None = None) -> dict[str, Any] | None:
+    path = runtime_path(directory)
+    try:
+        raw = json.loads(path.read_text("utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def remove_runtime(directory: Path, *, expected_pid: int | None = None) -> None:
+    path = runtime_path(directory)
+    if expected_pid is not None:
+        current = read_runtime(directory)
+        if current is not None and current.get("pid") != expected_pid:
+            return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def _resolve_serve_target(transport: str, host_override: str | None) -> tuple[str, str, bool]:
+    """Resolve `(active_transport, bind_host, use_tls)` without ever binding wildcard or public IPs."""
+    if transport == "tailscale":
+        return "tailscale", tailscale.resolve_bind_host(host_override), False
+    if transport not in ("lan", "auto"):
+        raise tailscale.BindError(f"unsupported transport {transport!r}")
+    if host_override is not None:
+        if host_override not in tailscale.LOOPBACK_OVERRIDES:
+            raise tailscale.BindError(
+                f"--host {host_override!r} refused: only 127.0.0.1 or ::1 may be forced "
+                "(for tests/debugging). The gateway never binds 0.0.0.0, ::, or a public address."
+            )
+        return "lan", host_override, True
+    lan_ip = tls.detect_lan_ipv4()
+    if lan_ip and tls.is_private_lan_ipv4(lan_ip):
+        return "lan", lan_ip, True
+    if transport == "auto":
+        ts_ip = tailscale.tailscale_ipv4()
+        if ts_ip:
+            return "tailscale", ts_ip, False
+        raise tailscale.BindError(
+            "no private Wi-Fi IPv4 address or Tailscale address is available. "
+            "Connect to Wi-Fi (or start Tailscale); the gateway never binds 0.0.0.0 or a public address."
+        )
+    raise tailscale.BindError(
+        "no private local Wi-Fi IPv4 address available. Connect to Wi-Fi and try again; "
+        "the gateway never binds 0.0.0.0 or a public address."
+    )
+
+
 def _err(message: str) -> int:
     print(f"phone_gateway: {message}", file=sys.stderr)
     return 2
@@ -61,31 +176,74 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     link_key = ""
     sock = None
+    directory: Path | None = None
+    wrote_runtime = False
     if problem := linux_problem():
         return _err(problem)
     args.backend = args.backend or default_backend()
+    transport = getattr(args, "transport", "tailscale") or "tailscale"
+    cert_path: Path | None = None
+    key_path: Path | None = None
+    tls_fp: str | None = None
     try:
         parse_backend(args.backend)     # before an address is opened or a link key is written
-        host = tailscale.resolve_bind_host(args.host)
+        active_transport, host, use_tls = _resolve_serve_target(transport, args.host)
+        directory = state_dir()
+        if use_tls:
+            cert_path, key_path, tls_fp = tls.ensure_tls_identity(
+                directory,
+                lan_ip=host if tls.is_private_lan_ipv4(host) else None,
+                local_host=tls.local_bonjour_hostname(),
+            )
         # Take the port first: a run that cannot bind (another gateway holds it) must
         # not replace that gateway's link key.
         sock = socket.create_server((host, args.port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
         # A new key for every run, removed when it ends (service/gateway_link.py).
         link_key = gateway_link.start_secret()
-        app = create_app(state=state_dir(), backend=args.backend, link_key=link_key,
+        scheme = "https" if use_tls else "http"
+        runtime_info: dict[str, Any] = {
+            "transport": active_transport,
+            "scheme": scheme,
+            "host": host,
+            "port": args.port,
+            "pid": os.getpid(),
+        }
+        if tls_fp is not None:
+            runtime_info["tls_fp"] = tls_fp
+        write_runtime(directory, runtime_info)
+        wrote_runtime = True
+        app = create_app(state=directory, backend=args.backend, link_key=link_key,
                          model_dirs=[Path(p) for p in args.model], mac_name=_computer_name())
     except (tailscale.BindError, ValueError, StoreError, OSError) as exc:
+        if wrote_runtime and directory is not None:
+            remove_runtime(directory, expected_pid=os.getpid())
         if link_key:
             gateway_link.end_secret(link_key)
         if sock is not None:
             sock.close()
         return _err(str(exc))
-    config = uvicorn.Config(app, host=host, port=args.port, log_level="warning", access_log=False,
-                            proxy_headers=False, server_header=False, ws="none")
-    print(f"Harbor phone gateway listening on http://{host}:{args.port} -> {args.backend}", flush=True)
+
+    config_kwargs: dict[str, Any] = {
+        "host": host,
+        "port": args.port,
+        "log_level": "warning",
+        "access_log": False,
+        "proxy_headers": False,
+        "server_header": False,
+        "ws": "none",
+    }
+    if use_tls and cert_path is not None and key_path is not None:
+        config_kwargs["ssl_keyfile"] = str(key_path)
+        config_kwargs["ssl_certfile"] = str(cert_path)
+        config_kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
+    config = uvicorn.Config(app, **config_kwargs)
+    scheme = "https" if use_tls else "http"
+    print(f"Harbor phone gateway listening on {scheme}://{host}:{args.port} -> {args.backend}", flush=True)
     try:
         uvicorn.Server(config).run(sockets=[sock])
     finally:
+        if directory is not None:
+            remove_runtime(directory, expected_pid=os.getpid())
         gateway_link.end_secret(link_key)
         sock.close()
     return 0
@@ -142,7 +300,9 @@ def cmd_devices(_args: argparse.Namespace) -> int:
 
 def cmd_revoke(args: argparse.Namespace) -> int:
     try:
-        removed = DeviceStore(state_dir()).revoke(args.id)
+        directory = state_dir()
+        removed = DeviceStore(directory).revoke(args.id)
+        icloud.ICloudKeyStore(directory).revoke(args.id)
     except (StoreError, OSError) as exc:
         return _err(str(exc))
     if not removed:
@@ -157,9 +317,15 @@ def build_parser() -> argparse.ArgumentParser:
                                      description="Harbor phone gateway (Tailscale-only).")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    serve = sub.add_parser("serve", help="run the gateway on the Tailscale address")
+    serve = sub.add_parser("serve", help="run the gateway on the Tailscale or encrypted LAN address")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--host", default=None, help="127.0.0.1 or ::1 only (tests/debugging)")
+    serve.add_argument(
+        "--transport",
+        choices=("tailscale", "lan", "auto"),
+        default="tailscale",
+        help="transport mode: tailscale (default), lan (pinned TLS on private Wi-Fi IP), or auto",
+    )
     serve.add_argument("--backend", default=None if hostplatform.IS_LINUX else DEFAULT_BACKEND,
                        help="Harbor's phone socket, unix:/absolute/path (the default)" if hostplatform.IS_LINUX
                        else "loopback backend URL")

@@ -105,7 +105,8 @@ struct MacSettingsView: View {
             if let pairing = model.pairing {
                 Section("Paired Mac") {
                     LabeledContent("Mac", value: pairing.macName)
-                    LabeledContent("Address", value: pairing.host ?? pairing.ip ?? "–")
+                    LabeledContent("Connection", value: pairing.transportSummary)
+                    LabeledContent("Address", value: pairing.lanIP ?? pairing.lanHost ?? pairing.host ?? pairing.ip ?? "–")
                     LabeledContent("Status") { statusView }
                     Button("Check connection") { Task { await model.refreshMac() } }
                     Button("Unpair this iPhone", role: .destructive) { confirmUnpair = true }
@@ -115,7 +116,7 @@ struct MacSettingsView: View {
                 if QRScannerView.isAvailable {
                     Button { showScanner = true } label: { Label("Scan pairing code", systemImage: "qrcode.viewfinder") }
                 }
-                TextField("harbor-pair://v1?…", text: $link, axis: .vertical)
+                TextField("harbor-pair://v2?…", text: $link, axis: .vertical)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.footnote.monospaced())
@@ -128,7 +129,7 @@ struct MacSettingsView: View {
                 Text(model.pairing == nil ? "Pair your Mac" : "Pair again")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Mac mode needs Harbor running on your Mac and Tailscale on your Mac and this iPhone, signed in to the same account. Making the pairing code still takes a command-line step on the Mac; the setup guide has it.")
+                    Text("Open Harbor on your Mac › Settings › Phone › Pair New iPhone and scan the QR code. One scan works automatically on encrypted local Wi-Fi and switches seamlessly to end-to-end encrypted iCloud away from home.")
                     Link("Open the setup guide", destination: HarborLinks.macSetupGuide)
                 }
             }
@@ -153,7 +154,11 @@ struct MacSettingsView: View {
         switch model.macStatus {
         case .notPaired: Text("Not paired")
         case .checking: ProgressView()
-        case .connected: Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.teal)
+        case .connected:
+            let suffix = model.activeTransport.map { " · \($0.rawValue)" } ?? ""
+            Label("Connected\(suffix)", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(Theme.teal)
+                .font(.footnote)
         case .backendDown: Text("Harbor isn't running").foregroundStyle(.orange)
         case .problem(let message): Text(message).font(.footnote).foregroundStyle(Theme.danger)
         }

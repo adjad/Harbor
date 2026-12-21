@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Settings › Phone: 1-click QR pairing for the Harbor iPhone companion over Tailscale,
-/// gateway status, and paired-device management with instant revocation.
+/// Settings › Phone: 1-click QR pairing for the Harbor iPhone companion over encrypted
+/// local Wi-Fi (pinned TLS + Bonjour) or optional Tailscale, gateway status, and
+/// paired-device management with instant revocation.
 ///
 /// Follows Harbor's non-activating notch rules: all controls and confirmations live inline
 /// inside cards (no sheets, alerts, or popup menus). Pairing QR payloads stay strictly in
@@ -15,6 +16,7 @@ struct NotchSettingsPhone: View {
     var preset = NotchSettingsPreset()
 
     @ObservedObject private var gatewayManager = PhoneGatewayManager.shared
+    @ObservedObject private var icloudRelay = PhoneICloudRelay.shared
 
     @State private var status = PhonePairStatus.unknown
     @State private var devices: [PairedPhoneDevice] = []
@@ -64,10 +66,14 @@ struct NotchSettingsPhone: View {
 
     private var statusCard: some View {
         NotchSettingsChrome.card {
-            tailscaleRow
+            lanRow
+            NotchSettingsChrome.hairline
+            icloudRow
             NotchSettingsChrome.hairline
             gatewayRow
-            if status.tailscaleState != "ready" {
+            NotchSettingsChrome.hairline
+            tailscaleRow
+            if !status.canPair && loaded {
                 NotchSettingsChrome.note(lanGuidanceText, tone: .plain)
             }
             if let gwProblem = gatewayManager.lastProblem {
@@ -76,9 +82,60 @@ struct NotchSettingsPhone: View {
         }
     }
 
+    private var icloudRow: some View {
+        NotchSettingsRow("Away from home (iCloud)",
+                         help: "End-to-end encrypted relay through your private iCloud database so Harbor works on cellular away from home. Apple can't read your chats.",
+                         detailLines: nil) {
+            Text(icloudDetailLine)
+                .foregroundStyle(icloudRelay.status == .ready ? Theme.textPrimary : Theme.textSecondary)
+        } control: {
+            switch icloudRelay.status {
+            case .ready:
+                NotchSettingsChrome.status("Ready · End-to-end encrypted", symbol: "lock.icloud", tone: .good)
+            case .idle:
+                NotchSettingsChrome.status("Standby", symbol: "icloud", tone: .plain)
+            case .signedOut:
+                NotchSettingsChrome.status("Signed out", symbol: "icloud.slash", tone: .warn)
+            case .needsSignedBuild:
+                NotchSettingsChrome.status("Signed builds", symbol: "checkmark.seal", tone: .plain)
+            case .error:
+                NotchSettingsChrome.status("Unavailable", symbol: "exclamationmark.icloud", tone: .warn)
+            }
+        }
+    }
+
+    private var lanRow: some View {
+        NotchSettingsRow("Local Wi-Fi (Encrypted)",
+                         help: "Pairs directly with your iPhone on the same Wi-Fi using a pinned TLS certificate — no Tailscale required.",
+                         detailLines: nil) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !loaded && refreshes {
+                    Text("Checking Wi-Fi…")
+                } else {
+                    Text(lanDetailLine)
+                        .foregroundStyle(status.lanAvailable ? Theme.textPrimary : Theme.textSecondary)
+                }
+            }
+        } control: {
+            HStack(spacing: 6) {
+                if status.lanAvailable {
+                    NotchSettingsChrome.status("Ready", symbol: "checkmark.circle", tone: .good)
+                }
+                if loading {
+                    NotchSettingsChrome.spinner
+                } else {
+                    NotchSettingsChrome.pill("Check again") {
+                        Task { await refreshAll(forceTailscale: true) }
+                    }
+                    .accessibilityHint("Re-checks Wi-Fi, Tailscale, and gateway status")
+                }
+            }
+        }
+    }
+
     private var tailscaleRow: some View {
-        NotchSettingsRow("Tailscale",
-                         help: "Harbor connects to your iPhone over your private WireGuard Tailscale network.",
+        NotchSettingsRow("Tailscale (Optional)",
+                         help: "Optional · only needed if you use Tailscale instead of iCloud away from home.",
                          detailLines: nil) {
             VStack(alignment: .leading, spacing: 2) {
                 if !loaded && refreshes {
@@ -90,25 +147,19 @@ struct NotchSettingsPhone: View {
             }
         } control: {
             HStack(spacing: 6) {
-                if status.tailscaleState == "not_installed" {
-                    NotchSettingsChrome.pill("Install Tailscale", primary: true) {
+                if status.tailscaleState == "ready" {
+                    NotchSettingsChrome.status("Connected", symbol: "checkmark.circle", tone: .good)
+                } else if status.tailscaleState == "not_installed" {
+                    NotchSettingsChrome.pill("Install") {
                         Permissions.stepAside()
                         NSWorkspace.shared.open(Self.tailscaleDownloadURL)
                     }
                     .accessibilityHint("Opens Tailscale's Mac download page in your browser")
                 } else if status.tailscaleState == "not_running" || status.tailscaleState == "signed_out" {
-                    NotchSettingsChrome.pill("Open Tailscale", primary: true) {
+                    NotchSettingsChrome.pill("Open Tailscale") {
                         openTailscaleApp()
                     }
                     .accessibilityHint("Opens Tailscale so you can connect and sign in")
-                }
-                if loading {
-                    NotchSettingsChrome.spinner
-                } else {
-                    NotchSettingsChrome.pill("Check again") {
-                        Task { await refreshAll(forceTailscale: true) }
-                    }
-                    .accessibilityHint("Re-checks Tailscale and gateway status")
                 }
             }
         }
@@ -117,13 +168,13 @@ struct NotchSettingsPhone: View {
     private var gatewayRow: some View {
         let running = status.gatewayRunning || gatewayManager.managedRunning
         return NotchSettingsRow("Phone gateway",
-                                help: "Runs locally on your Mac's Tailscale address only when an iPhone is paired.",
+                                help: "Runs locally on your Mac's encrypted Wi-Fi (or Tailscale) address only when an iPhone is paired.",
                                 detailLines: nil) {
             Text(gatewayDetailLine(running: running))
         } control: {
             if running {
                 NotchSettingsChrome.status("Running", symbol: "checkmark.circle", tone: .good)
-            } else if status.tailscaleState == "ready" && status.hasPairedDevices {
+            } else if status.canPair && status.hasPairedDevices {
                 NotchSettingsChrome.pill("Start") {
                     Task {
                         _ = await gatewayManager.startIfNeeded()
@@ -145,7 +196,7 @@ struct NotchSettingsPhone: View {
                                  help: "Creates a single-use 120-second QR code for the Harbor iPhone app.",
                                  detailLines: nil) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Scan from Harbor on your iPhone. The code expires in 2 minutes and is never saved to disk.")
+                        Text("Scan once from Harbor on your iPhone. Uses fast encrypted Wi-Fi at home and switches seamlessly to end-to-end encrypted iCloud away from home. Code expires in 2 minutes.")
                         NotchSettingsChrome.field("My iPhone", text: $deviceName,
                                                   label: "Phone name", width: 200)
                     }
@@ -156,8 +207,8 @@ struct NotchSettingsPhone: View {
                         NotchSettingsChrome.pill("Pair New iPhone", primary: true) {
                             Task { await startPairing() }
                         }
-                        .disabled(status.tailscaleState != "ready")
-                        .opacity(status.tailscaleState == "ready" ? 1 : 0.45)
+                        .disabled(!status.canPair)
+                        .opacity(status.canPair ? 1 : 0.45)
                         .accessibilityHint("Generates a single-use QR pairing code")
                     }
                 }
@@ -187,6 +238,9 @@ struct NotchSettingsPhone: View {
                     Text("Scan with Harbor on your iPhone")
                         .font(.harbor(.reading, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
+                    Text(pairing.transportBadge)
+                        .font(.harbor(.footnote, weight: .medium))
+                        .foregroundStyle(Theme.good)
                     Text("Point your iPhone camera or the Harbor iPhone app at this code to pair \"\(pairing.name)\".")
                         .font(.harbor(.body))
                         .foregroundStyle(Theme.textSecondary)
@@ -216,7 +270,7 @@ struct NotchSettingsPhone: View {
                 NotchSettingsRow("No paired phones",
                                  help: "Paired iPhones appear here once you scan a code.",
                                  detailLines: nil) {
-                    Text("Tap Pair New iPhone above to connect your iPhone over Tailscale.")
+                    Text("Tap Pair New iPhone above to connect your iPhone over encrypted local Wi-Fi.")
                 }
             } else {
                 ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
@@ -267,20 +321,42 @@ struct NotchSettingsPhone: View {
 
     // MARK: Text helpers
 
+    private var lanDetailLine: String {
+        if status.lanAvailable, let ip = status.lanIP, !ip.isEmpty {
+            return "Ready · \(ip) (Pinned TLS)"
+        }
+        return "Connect this Mac to Wi-Fi for encrypted local pairing."
+    }
+
+    private var icloudDetailLine: String {
+        switch icloudRelay.status {
+        case .ready:
+            return "Works automatically on cellular. Apple can't read your chats."
+        case .idle:
+            return "Works automatically on cellular once an iPhone is paired. Apple can't read your chats."
+        case .signedOut:
+            return "Sign in to iCloud in System Settings"
+        case .needsSignedBuild:
+            return "Available in signed Apple builds · Wi-Fi pairing works now"
+        case .error(let message):
+            return message
+        }
+    }
+
     private var tailscaleDetailLine: String {
         if status.tailscaleState == "ready" {
             let addr = status.tailscaleName ?? status.tailscaleIP ?? "Tailscale"
-            return "Connected on Tailscale (\(addr))"
+            return "Connected (\(addr)) · Optional away-from-home fallback"
         }
-        return status.tailscaleMessage.isEmpty
-            ? "Install Tailscale on this Mac and your iPhone to pair."
-            : status.tailscaleMessage
+        return "Optional · only needed if you use Tailscale instead of iCloud away from home."
     }
 
     private func gatewayDetailLine(running: Bool) -> String {
         if running {
-            let host = status.gatewayHost ?? status.tailscaleName ?? status.tailscaleIP ?? "Tailscale"
-            return "Listening on \(host):\(status.gatewayPort)"
+            let scheme = status.gatewayScheme ?? (status.gatewayTransport == "lan" ? "https" : "http")
+            let host = status.gatewayHost ?? status.lanIP ?? status.tailscaleName ?? status.tailscaleIP ?? "local"
+            let label = status.gatewayTransport == "lan" ? "Pinned TLS" : "Tailscale"
+            return "Listening on \(scheme)://\(host):\(status.gatewayPort) (\(label))"
         }
         if status.hasPairedDevices {
             return "Stopped · start it or pair a phone to reconnect."
@@ -289,11 +365,8 @@ struct NotchSettingsPhone: View {
     }
 
     private var lanGuidanceText: String {
-        if let lanIP = status.lanIP, !lanIP.isEmpty {
-            return "Local Wi-Fi address: \(lanIP). Harbor requires Tailscale WireGuard instead of opening your LAN so your Mac stays private on shared networks."
-        }
         return status.lanNote.isEmpty
-            ? "Harbor pairs over Tailscale WireGuard so your Mac stays private even on shared Wi-Fi."
+            ? "Connect this Mac to Wi-Fi (or start Tailscale) to pair an iPhone."
             : status.lanNote
     }
 
@@ -328,6 +401,9 @@ struct NotchSettingsPhone: View {
         }
         if let nextDevices = await fetchedDevices {
             devices = nextDevices
+        }
+        if status.hasPairedDevices {
+            await icloudRelay.startIfNeeded()
         }
     }
 
@@ -371,19 +447,26 @@ struct NotchSettingsPhone: View {
             let expiresIn = (obj?["expires_in"] as? NSNumber)?.intValue ?? 120
             let expiresAt = (obj?["expires_at"] as? NSNumber)?.doubleValue
                 ?? Date().addingTimeInterval(TimeInterval(expiresIn)).timeIntervalSince1970
-            let host = obj?["host"] as? String ?? status.tailscaleName ?? status.tailscaleIP ?? "Tailscale"
+            let host = obj?["host"] as? String ?? status.lanIP ?? status.tailscaleName ?? status.tailscaleIP ?? "local"
             let port = (obj?["port"] as? NSNumber)?.intValue ?? PhoneGatewayManager.defaultPort
             let label = obj?["name"] as? String ?? chosenName
+            let transport = obj?["transport"] as? String ?? (status.lanAvailable ? "lan" : "tailscale")
+            let icloudEnabled = (obj?["icloud_enabled"] as? NSNumber)?.boolValue ?? false
 
+            await icloudRelay.startIfNeeded()
             remainingSeconds = expiresIn
             activePairing = ActivePairing(
                 deviceId: deviceId,
                 name: label,
                 host: host,
                 port: port,
+                transport: transport,
+                icloudEnabled: icloudEnabled,
+                icloudRelayActive: icloudRelay.isActive,
                 expiresAt: Date(timeIntervalSince1970: expiresAt),
                 qrImage: qrImage
             )
+            await gatewayManager.syncBonjourAdvertisement()
             await refreshAll(forceTailscale: false)
         } catch {
             notice = "Couldn't reach Harbor's service."
@@ -450,6 +533,7 @@ struct NotchSettingsPhone: View {
             notice = "Revoked \(device.name)."
             noticeTone = .plain
             if result.remaining == 0 {
+                icloudRelay.stop()
                 await gatewayManager.stopAndWait()
             }
             await refreshAll(forceTailscale: false)
@@ -510,14 +594,36 @@ private struct ActivePairing {
     let name: String
     let host: String
     let port: Int
+    let transport: String
+    let icloudEnabled: Bool
+    let icloudRelayActive: Bool
     let expiresAt: Date
     let qrImage: NSImage?
+
+    var transportBadge: String {
+        if icloudEnabled && icloudRelayActive {
+            return "Works automatically on Wi-Fi (encrypted) and switches to encrypted iCloud away from home."
+        }
+        switch transport {
+        case "icloud":
+            return "iCloud (End-to-End Encrypted)"
+        case "lan+tailscale":
+            return "Wi-Fi + Tailscale · Pinned TLS"
+        case "lan":
+            return "Encrypted local Wi-Fi · No Tailscale needed"
+        default:
+            return "Tailscale WireGuard"
+        }
+    }
 }
 
 struct PhonePairStatus {
     var gatewayRunning = false
+    var gatewayTransport: String?
+    var gatewayScheme: String?
     var gatewayPort = PhoneGatewayManager.defaultPort
     var gatewayHost: String?
+    var gatewayTLSFingerprint: String?
     var tailscaleState = "not_installed"
     var tailscaleMessage = ""
     var tailscaleIP: String?
@@ -525,8 +631,15 @@ struct PhonePairStatus {
     var pairingActive = false
     var pairingClaimed = false
     var pairingDeviceId: String?
+    var lanAvailable = false
     var lanIP: String?
+    var lanHost: String?
+    var lanTLSFingerprint: String?
     var lanNote = ""
+    var icloudContainer: String?
+    var icloudMacId: String?
+    var icloudActiveDevices = 0
+    var canPair = false
     var hasPairedDevices = false
 
     static let unknown = PhonePairStatus()
@@ -536,19 +649,34 @@ struct PhonePairStatus {
         let ts = obj["tailscale"] as? [String: Any] ?? [:]
         let pairing = obj["pairing"] as? [String: Any] ?? [:]
         let lan = obj["lan"] as? [String: Any] ?? [:]
+        let icloud = obj["icloud"] as? [String: Any] ?? [:]
+        let tsState = ts["state"] as? String ?? "not_installed"
+        let lanIP = lan["ip"] as? String
+        let lanAvailable = (lan["available"] as? NSNumber)?.boolValue ?? false
+        let canPair = (obj["can_pair"] as? NSNumber)?.boolValue ?? (lanAvailable || tsState == "ready")
         return PhonePairStatus(
             gatewayRunning: (gw["running"] as? NSNumber)?.boolValue ?? false,
+            gatewayTransport: gw["transport"] as? String,
+            gatewayScheme: gw["scheme"] as? String,
             gatewayPort: (gw["port"] as? NSNumber)?.intValue ?? PhoneGatewayManager.defaultPort,
             gatewayHost: gw["host"] as? String,
-            tailscaleState: ts["state"] as? String ?? "not_installed",
+            gatewayTLSFingerprint: gw["tls_fp"] as? String,
+            tailscaleState: tsState,
             tailscaleMessage: ts["message"] as? String ?? "",
             tailscaleIP: ts["ip"] as? String,
             tailscaleName: ts["name"] as? String,
             pairingActive: (pairing["active"] as? NSNumber)?.boolValue ?? false,
             pairingClaimed: (pairing["claimed"] as? NSNumber)?.boolValue ?? false,
             pairingDeviceId: pairing["device_id"] as? String,
-            lanIP: lan["ip"] as? String,
+            lanAvailable: lanAvailable,
+            lanIP: lanIP,
+            lanHost: lan["host"] as? String,
+            lanTLSFingerprint: lan["tls_fp"] as? String,
             lanNote: lan["note"] as? String ?? "",
+            icloudContainer: icloud["container"] as? String,
+            icloudMacId: icloud["mac_id"] as? String,
+            icloudActiveDevices: (icloud["active_device_count"] as? NSNumber)?.intValue ?? 0,
+            canPair: canPair,
             hasPairedDevices: (obj["has_paired_devices"] as? NSNumber)?.boolValue ?? false
         )
     }

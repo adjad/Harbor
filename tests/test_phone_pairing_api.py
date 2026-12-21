@@ -80,6 +80,8 @@ def env(tmp_path, monkeypatch):
     ("POST", "/phone/pair/start"),
     ("GET", "/phone/devices"),
     ("DELETE", "/phone/devices/deadbeef"),
+    ("GET", "/phone/icloud/keys"),
+    ("POST", "/phone/icloud/mark_seen/deadbeef"),
 ])
 def test_phone_gateway_key_strictly_rejected_with_403(env, method, path):
     assert not is_gateway_route(method, path)
@@ -92,6 +94,8 @@ def test_phone_gateway_key_strictly_rejected_with_403(env, method, path):
     ("POST", "/phone/pair/start"),
     ("GET", "/phone/devices"),
     ("DELETE", "/phone/devices/deadbeef"),
+    ("GET", "/phone/icloud/keys"),
+    ("POST", "/phone/icloud/mark_seen/deadbeef"),
 ])
 def test_missing_app_key_strictly_rejected_with_403(env, method, path):
     r = env["client"].request(method, path)
@@ -127,6 +131,9 @@ def test_status_returns_gateway_tailscale_pairing_and_lan(env):
     assert body["tailscale"]["name"] == "harbor-mac.tail1234.ts.net"
     assert body["pairing"]["active"] is False
     assert body["lan"]["ip"] == "192.168.1.42"
+    assert body["lan"]["available"] is True
+    assert body["lan"]["supported"] is True
+    assert body["can_pair"] is True
     assert body["devices_count"] == 0
     assert body["has_paired_devices"] is False
 
@@ -142,16 +149,21 @@ def test_start_pairing_returns_harborphonekit_qr_and_keeps_secret_in_memory_only
     assert data["name"] == "Adi's iPhone"
     assert data["expires_in"] == 120
     assert data["qr_payload"] == data["url"]
+    assert data["transport"] == "lan+tailscale"
+    assert data["scheme"] == "https"
 
-    # Verify exact HarborPhoneKit MacPairing.parse contract
+    # Verify exact HarborPhoneKit v2 MacPairing.parse contract (LAN TLS + Tailscale fallback)
     parsed = urlparse(data["qr_payload"])
     assert parsed.scheme == "harbor-pair"
-    assert parsed.netloc == "v1"
+    assert parsed.netloc == "v2"
     qs = parse_qs(parsed.query)
+    assert qs["lan_ip"] == ["192.168.1.42"]
+    assert len(qs["tls_fp"][0]) == 64
     assert qs["host"] == ["harbor-mac.tail1234.ts.net"]
     assert qs["ip"] == ["100.64.10.25"]
     assert qs["port"] == ["8799"]
     assert qs["mac"] == ["Harbor Test Mac"]
+    assert qs["device_id"] == [data["device_id"]]
     token = qs["token"][0]
     assert len(token) >= 32 and len(token) <= 256
 
@@ -176,14 +188,61 @@ def test_start_pairing_returns_harborphonekit_qr_and_keeps_secret_in_memory_only
     assert token not in str(listed)
 
 
-def test_pairing_fails_409_when_tailscale_not_ready(env):
+def test_tailscale_transport_emits_v1_and_fails_409_when_tailscale_not_ready(env):
+    r_v1 = env["client"].post(
+        "/phone/pair/start",
+        headers=env["app_headers"],
+        json={"name": "TS iPhone", "transport": "tailscale"},
+    )
+    assert r_v1.status_code == 200
+    parsed = urlparse(r_v1.json()["qr_payload"])
+    assert parsed.scheme == "harbor-pair"
+    assert parsed.netloc == "v1"
+    qs = parse_qs(parsed.query)
+    assert qs["host"] == ["harbor-mac.tail1234.ts.net"]
+    assert qs["ip"] == ["100.64.10.25"]
+
     env["ts_state"][0] = tailscale.TailscaleStatus(
         tailscale.NOT_INSTALLED,
         "Tailscale isn't installed.",
     )
-    r = env["client"].post("/phone/pair/start", headers=env["app_headers"], json={"name": "iPhone"})
+    r = env["client"].post(
+        "/phone/pair/start",
+        headers=env["app_headers"],
+        json={"name": "iPhone", "transport": "tailscale"},
+    )
     assert r.status_code == 409
     assert "Tailscale" in r.json()["detail"]
+
+
+def test_pairing_succeeds_without_tailscale_on_lan_and_fails_409_when_neither_ready(env, monkeypatch):
+    env["ts_state"][0] = tailscale.TailscaleStatus(
+        tailscale.NOT_INSTALLED,
+        "Tailscale isn't installed.",
+    )
+    for mode in ("auto", "lan"):
+        r = env["client"].post(
+            "/phone/pair/start",
+            headers=env["app_headers"],
+            json={"name": f"WiFi-{mode}", "transport": mode},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["transport"] == "lan"
+        assert body["scheme"] == "https"
+        parsed = urlparse(body["qr_payload"])
+        assert parsed.scheme == "harbor-pair"
+        assert parsed.netloc == "v2"
+        qs = parse_qs(parsed.query)
+        assert qs["lan_ip"] == ["192.168.1.42"]
+        assert len(qs["tls_fp"][0]) == 64
+        assert "host" not in qs and "ip" not in qs
+
+    # When both Wi-Fi and Tailscale are absent, auto and lan return 409.
+    monkeypatch.setattr(pairing_api, "_detect_lan_ipv4", lambda: None)
+    r_none = env["client"].post("/phone/pair/start", headers=env["app_headers"], json={"name": "Offline"})
+    assert r_none.status_code == 409
+    assert "Wi-Fi" in r_none.json()["detail"]
 
 
 def test_unclaimed_pairing_expires_after_120s_ttl(env):
