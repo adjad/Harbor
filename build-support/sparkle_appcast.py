@@ -7,6 +7,16 @@ dependencies and safe in offline/sandboxed test environments.
 Reads the Ed25519 private key from ``HARBOR_SPARKLE_EDDSA_KEY`` (never via CLI
 argv in CI, never logged) and signs the exact release ZIP bytes so Sparkle
 verifies the archive against ``SUPublicEDKey`` in ``Harbor.app/Contents/Info.plist``.
+
+With ``--sign-update PATH`` (or ``auto``, which looks for the copy SwiftPM unpacks
+with Sparkle.framework) the signature comes from Sparkle's own ``sign_update``
+tool instead. The key then reaches it on stdin (``--ed-key-file -``), never as an
+argument or a file; with ``--keychain`` and no key in the environment,
+``sign_update`` reads the maintainer's login Keychain itself. ``auto`` hands
+``sign_update`` only a plain 32-byte seed (the one form it reads) and uses the
+built-in signer for a 64-byte keypair or a PKCS#8 PEM, or when ``sign_update``
+fails. Whatever signs, when the key is in the environment the signature is checked
+against its public key before the appcast is written.
 """
 from __future__ import annotations
 
@@ -18,6 +28,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -186,6 +197,15 @@ def _load_seed(raw_key: str) -> bytes:
     raise AppcastError("EdDSA private key must be 32-byte seed, 64-byte keypair, or PKCS#8 PEM")
 
 
+def is_plain_seed(raw_key: str) -> bool:
+    """True for the base64 32-byte seed Sparkle's ``generate_keys -x`` writes (the only
+    form its ``sign_update`` reads); False for a 64-byte keypair, a PEM or anything else."""
+    try:
+        return len(base64.b64decode(raw_key.strip(), validate=True)) == 32
+    except ValueError:
+        return False
+
+
 def public_key_b64(raw_private_key: str) -> str:
     """Return the base64 raw 32-byte Ed25519 public key for ``SUPublicEDKey``."""
     return base64.b64encode(_ed25519_public_bytes(_load_seed(raw_private_key))).decode("ascii")
@@ -207,6 +227,54 @@ def verify_signature(archive: Path, signature_b64: str, pubkey_b64: str) -> None
     pub_bytes = base64.b64decode(pubkey_b64.strip(), validate=True)
     sig_bytes = base64.b64decode(signature_b64.strip(), validate=True)
     _ed25519_verify(pub_bytes, sig_bytes, archive.read_bytes())
+
+
+# --- Sparkle's sign_update --------------------------------------------------
+
+# Where SwiftPM unpacks Sparkle's binary package: build-support/pipeline.py builds
+# with --scratch-path .harbor-build/swift; a plain `swift build` in app/ uses app/.build.
+SIGN_UPDATE_SEARCH = (Path(".harbor-build/swift/artifacts"), Path("app/.build/artifacts"))
+_SIGN_UPDATE_OUTPUT = re.compile(r'sparkle:edSignature="([A-Za-z0-9+/=]+)"\s+length="(\d+)"')
+
+
+def find_sign_update(root: Path, search: tuple[Path, ...] = SIGN_UPDATE_SEARCH) -> Path | None:
+    """The first executable Sparkle ``bin/sign_update`` under the SwiftPM artifact folders."""
+    for base in search:
+        folder = root / base
+        if not folder.is_dir():
+            continue
+        for candidate in sorted(folder.rglob("sign_update")):
+            if candidate.parent.name == "bin" and candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
+def sign_with_sign_update(archive: Path, tool: Path, raw_private_key: str | None) -> str:
+    """Run Sparkle's ``sign_update`` and return its base64 ``edSignature``.
+
+    The key goes to the tool on stdin (``--ed-key-file -``); with no key the tool
+    uses the login Keychain. Its output is never echoed: it is parsed, and the
+    length it reports must be the archive's.
+    """
+    if not archive.is_file() or archive.stat().st_size == 0:
+        raise AppcastError(f"Release archive not found or empty: {archive}")
+    command = [str(tool)]
+    if raw_private_key is not None:
+        command += ["--ed-key-file", "-"]
+    command.append(str(archive))
+    stdin = raw_private_key.strip() + "\n" if raw_private_key is not None else None
+    try:
+        result = subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AppcastError(f"sign_update could not run: {type(exc).__name__}") from None
+    if result.returncode != 0:
+        raise AppcastError(f"sign_update failed with exit code {result.returncode}")
+    match = _SIGN_UPDATE_OUTPUT.search(result.stdout)
+    if not match:
+        raise AppcastError("sign_update printed no edSignature")
+    if int(match.group(2)) != archive.stat().st_size:
+        raise AppcastError("sign_update reported a length that is not the archive's")
+    return match.group(1)
 
 
 def render_appcast(
@@ -274,14 +342,55 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minimum-macos", default="14.0")
     parser.add_argument("--release-notes-url", default=None)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--sign-update", default=None, metavar="PATH|auto",
+                        help="sign with Sparkle's sign_update; 'auto' looks in SwiftPM's artifacts "
+                             "and falls back to the built-in signer when none is there")
+    parser.add_argument("--keychain", action="store_true",
+                        help=f"with --sign-update and no {ENV_PRIVATE_KEY}: let sign_update read the Keychain")
+    parser.add_argument("--public-key", default=None,
+                        help="base64 SUPublicEDKey to check the signature against")
     args = parser.parse_args(argv)
 
     raw_key = os.environ.pop(ENV_PRIVATE_KEY, "")
-    if not raw_key.strip():
+    tool: Path | None = None
+    auto = args.sign_update == "auto"
+    if auto:
+        tool = find_sign_update(Path.cwd())
+        if tool is None:
+            print("Sparkle sign_update not found; using the built-in Ed25519 signer.", file=sys.stderr)
+        elif raw_key.strip() and not is_plain_seed(raw_key):
+            # sign_update reads only the base64 32-byte seed `generate_keys -x` writes; a
+            # 64-byte keypair or a PKCS#8 PEM is signed by the built-in signer instead.
+            print("The EdDSA key is not a plain 32-byte seed; using the built-in Ed25519 signer.",
+                  file=sys.stderr)
+            tool = None
+    elif args.sign_update:
+        tool = Path(args.sign_update)
+    use_keychain = bool(args.keychain and tool is not None and not raw_key.strip())
+    if not raw_key.strip() and not use_keychain:
         print(f"Skipping appcast generation: {ENV_PRIVATE_KEY} is not set.", file=sys.stderr)
         return 0
     try:
-        signature = sign_archive(args.archive, raw_key)
+        public_key = args.public_key or (public_key_b64(raw_key) if raw_key.strip() else None)
+        signature = None
+        if tool is not None:
+            try:
+                signature = sign_with_sign_update(args.archive, tool, None if use_keychain else raw_key)
+                if public_key:
+                    verify_signature(args.archive, signature, public_key)
+            except (AppcastError, ValueError) as exc:
+                # In auto mode the signed ZIP may already be published: with the key at hand,
+                # sign it with the built-in signer rather than leave the release without a feed.
+                if not (auto and raw_key.strip()):
+                    raise
+                print(f"sign_update did not give a valid signature ({exc}); using the built-in Ed25519 signer.",
+                      file=sys.stderr)
+                signature = None
+        if signature is None:
+            signature = sign_archive(args.archive, raw_key)
+        # Whatever signed it, nothing is written unless the signature matches the public key.
+        if public_key:
+            verify_signature(args.archive, signature, public_key)
         xml = render_appcast(
             version=args.version,
             build_number=args.build_number,
@@ -293,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(xml, encoding="utf-8")
-    except (AppcastError, OSError) as exc:
+    except (AppcastError, OSError, ValueError) as exc:
         print(f"APPCAST ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

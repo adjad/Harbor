@@ -368,6 +368,10 @@ PROFILE_TESTS = {
 # is classified here; this prevents an innocently named live test from entering
 # an offline release gate without review.
 ADDITIONAL_FULL_TESTS = {
+    # Distribution wiring (Homebrew cask, Sparkle appcast, the release job's secret gate):
+    # an invented ZIP and throwaway Ed25519 keys under tmp_path, a stand-in sign_update
+    # child Python, and the gate's shell run with fake HAS_* flags. No real key or network.
+    "tests/test_distribution_cask_appcast.py",
     # The second bug sweep's own modules: source-text checks on the Swift app, the root
     # conftest's environment scrub (a child Python, no network), and the Brief cycle over fakes.
     "tests/test_proactive_cycle.py",
