@@ -177,6 +177,9 @@ Text me texts and the events Day's calendar sync writes are not in it.
 4. Open it. Harbor isn't notarized by Apple, so when macOS says it can't verify the app, choose
    **Done**, then go to System Settings › Privacy & Security and choose **Open Anyway**.
 
+Homebrew (`brew install --cask harbor`) is for notarized releases only; see
+[docs/install-homebrew.md](docs/install-homebrew.md).
+
 ### First run
 
 A short setup window downloads the model in the background and offers the permissions Harbor can

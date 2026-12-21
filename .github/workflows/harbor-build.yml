@@ -605,7 +605,34 @@ jobs:
             echo "::error::The ${RELEASE_ENVIRONMENT} environment has no required reviewers. Add them in repository Settings > Environments, then run this again."
             exit 1
           fi
+      # Developer ID signing, notarization and stapling need all six Apple secrets. When any is
+      # missing (a fork, or before the owner adds them) every later step is skipped and the job
+      # ends green without publishing: use publish_ad_hoc for an ad-hoc release instead. Only
+      # whether each secret is set reaches this step, never its value.
+      - name: Check Developer ID signing and notarization secrets
+        id: signing
+        env:
+          HAS_HARBOR_SIGNING_P12_BASE64: ${{ secrets.HARBOR_SIGNING_P12_BASE64 != '' }}
+          HAS_HARBOR_SIGNING_P12_PASSWORD: ${{ secrets.HARBOR_SIGNING_P12_PASSWORD != '' }}
+          HAS_HARBOR_SIGNING_IDENTITY: ${{ secrets.HARBOR_SIGNING_IDENTITY != '' }}
+          HAS_HARBOR_APPLE_API_KEY_BASE64: ${{ secrets.HARBOR_APPLE_API_KEY_BASE64 != '' }}
+          HAS_HARBOR_APPLE_KEY_ID: ${{ secrets.HARBOR_APPLE_KEY_ID != '' }}
+          HAS_HARBOR_APPLE_ISSUER_ID: ${{ secrets.HARBOR_APPLE_ISSUER_ID != '' }}
+        run: |
+          missing=""
+          for name in HARBOR_SIGNING_P12_BASE64 HARBOR_SIGNING_P12_PASSWORD HARBOR_SIGNING_IDENTITY HARBOR_APPLE_API_KEY_BASE64 HARBOR_APPLE_KEY_ID HARBOR_APPLE_ISSUER_ID; do
+            flag="HAS_${name}"
+            if [ "${!flag}" != "true" ]; then missing="${missing} ${name}"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::Skipping Developer ID signing, notarization and publication: not configured:${missing}"
+            echo "Signed release skipped: missing secrets:${missing}" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.signing.outputs.ready == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -613,10 +640,12 @@ jobs:
       # Rebuild without an untrusted artifact handoff or restored dependency cache.
       # Credentials are exposed only to the explicit external release step.
       - name: Rebuild approved source with strict validation
+        if: steps.signing.outputs.ready == 'true'
         env:
           HARBOR_GOOGLE_OAUTH_CLIENT: ${{ secrets.HARBOR_GOOGLE_OAUTH_CLIENT }}
         run: ./scripts/harbor-build all --strict-toolchain --fetch-engine --output dist/candidate
       - name: Sign, notarize, verify and publish
+        if: steps.signing.outputs.ready == 'true'
         env:
           HARBOR_RELEASE_APPROVED: 'true'
           HARBOR_SIGNING_P12_BASE64: ${{ secrets.HARBOR_SIGNING_P12_BASE64 }}
@@ -631,10 +660,12 @@ jobs:
       # The notarized ZIP is made and published inside the step above, so it is attested right
       # after. Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
       - name: Attest the published app ZIP
+        if: steps.signing.outputs.ready == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/candidate-signed/*.zip
       - name: Generate and publish EdDSA-signed Sparkle appcast
+        if: steps.signing.outputs.ready == 'true'
         env:
           HARBOR_SPARKLE_EDDSA_KEY: ${{ secrets.HARBOR_SPARKLE_EDDSA_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -652,8 +683,22 @@ jobs:
           build_num="$(python3 -c 'import json; print(json.load(open("dist/candidate-signed/provenance.json"))["source"]["build_number"])')"
           download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${zip_name}"
           notes_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
-          .harbor-build/test-env/bin/python -I -B build-support/sparkle_appcast.py --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --download-url "$download_url" --release-notes-url "$notes_url" --output dist/candidate-signed/appcast.xml
+          # Sparkle's own sign_update (unpacked by SwiftPM with Sparkle.framework) signs when it is
+          # there, the key on its stdin; otherwise the script's built-in Ed25519 signer does.
+          .harbor-build/test-env/bin/python -I -B build-support/sparkle_appcast.py --sign-update auto --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --download-url "$download_url" --release-notes-url "$notes_url" --output dist/candidate-signed/appcast.xml
           gh release upload "$tag" dist/candidate-signed/appcast.xml --clobber
+      # The filled cask is kept with the receipts, not published: a maintainer commits it as
+      # Casks/harbor.rb (docs/install-homebrew.md) so `brew install --cask` gets this release.
+      - name: Fill the Homebrew cask for the notarized ZIP
+        if: steps.signing.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          zip_path="$(ls dist/candidate-signed/*.zip | head -n 1)"
+          version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
+          min_macos="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["minimum_macos"])')"
+          build_num="$(python3 -c 'import json; print(json.load(open("dist/candidate-signed/provenance.json"))["source"]["build_number"])')"
+          .harbor-build/test-env/bin/python -I -B build-support/homebrew_cask.py --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --output dist/candidate-signed/harbor.rb
+          { echo '### Homebrew cask'; echo; echo 'Commit this as `Casks/harbor.rb`:'; echo; echo '```ruby'; cat dist/candidate-signed/harbor.rb; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload release receipts and diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -664,6 +709,7 @@ jobs:
             .harbor-build/run-*/*.json
             dist/candidate-signed/*.json
             dist/candidate-signed/SHA256SUMS
+            dist/candidate-signed/harbor.rb
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 30

@@ -678,6 +678,13 @@ reviewers on that environment before enabling it. Only a manual dispatch with
 builds and tags perform local ad-hoc signing only; they do not use Developer ID
 credentials, notarize, or publish a release.
 
+When any of the six Developer ID / notarization secrets is missing from that
+environment, the release job notes which ones and skips signing, notarization and
+publication, ending green. With them, it also signs a Sparkle `appcast.xml` (when
+`HARBOR_SPARKLE_EDDSA_KEY` is set) and fills the Homebrew cask `Casks/harbor.rb`. See
+[install-homebrew.md](install-homebrew.md) for the secrets, `brew install --cask harbor`
+and the steps after a release.
+
 `create_public_draft` in `build-support/release.py` puts a short note directly under
 the first-line download link, and which note depends on the signature:
 
