@@ -3934,7 +3934,7 @@ async def run_agent(
         # a permission, so a model answer here could only be a claim.
         from service.model_only import OWN_SWITCH_ANSWER, own_question, own_switch_request
         from service.model_only import pure_writing as _own_writing
-        from service.router.router import mask_quoted as _own_mask
+        from service.utterance_shape import mask_quoted as _own_mask
         own_text = ""
         if _own_writing(memory_query):
             pass  # "Write IT an email asking them to enable full access" is writing
@@ -4003,7 +4003,7 @@ async def run_agent(
     _ask_wanted_change = False
     if ask_quality:
         from service.router.model_led import answers_offer as _answers_offer
-        from service.router.router import has_write_intent as _has_write_intent
+        from service.router.turn_guards import has_write_intent as _has_write_intent
         from service.model_only import only_asks_replies_owed as _only_asks_replies_owed
         # "Anything in my email I still need to reply to?" asks for no change: read as one, a
         # correct answer ("the review was moved to Thursday") looked like an unbacked claim.
@@ -6028,7 +6028,7 @@ async def run_agent(
                              and "calculate" not in attempted_tools)
                     and not (ask_quality and not ask_mail_read_forced
                              and _ask_plan_needs_mail_read() and _ask_mail_reads())):
-                from service.router.router import has_write_intent as _step_write_intent
+                from service.router.turn_guards import has_write_intent as _step_write_intent
                 from service.model_only import only_asks_replies_owed as _step_replies_owed
                 _past_read_q = bool(_PAST_TENSE_READ_Q.match((memory_query or "").strip()))
                 _step_write_requested = (
@@ -6420,7 +6420,7 @@ async def run_agent(
                     # `get_my_day_plan(day='tomorrow')` printed in the answer.
                     audit("ask_call_text", step=_step)
                     text, wrote_call = plain, wrote_call or not plain
-                from service.router.router import has_write_intent
+                from service.router.turn_guards import has_write_intent
                 asks_change = has_write_intent(memory_query)
                 if (wrote_call and not text and not ask_text_call_nudged and _step < max_steps - 1
                         and not asks_change and not attempted_tools

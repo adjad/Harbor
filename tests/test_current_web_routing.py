@@ -5,6 +5,7 @@ router never names a model id of its own (see router._web_route_model).
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import json
 import sys
@@ -21,6 +22,15 @@ from service.router.pinning import apply_session_pin  # noqa: E402
 from service.config import role_to_model  # noqa: E402
 from service.router.router import _classify_web_request, route  # noqa: E402
 
+
+@contextmanager
+def _patch_router(name, *args, **kwargs):
+    """Patch `name` in router.py and in turn_guards.py, where the shared guards
+    and RouteDecision builders moved in 5C.1; both see the same mock."""
+    with patch(f"service.router.router.{name}", *args, **kwargs) as mock, \
+            patch(f"service.router.turn_guards.{name}", new=mock):
+        yield mock
+
 # `_AGENT_MODEL` is the real roster's answer for the agent role; `_CONFIGURED_AGENT`
 # stands in for a user-configured one and must be honored, not overridden.
 _AGENT_MODEL = role_to_model("agent")
@@ -31,7 +41,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def assert_direct_web_search(self, prompt: str, *,
                                         last_user: str | None = None,
                                         query: str | None = None) -> None:
-        with patch("service.router.router.role_to_model", return_value=_CONFIGURED_AGENT):
+        with _patch_router("role_to_model", return_value=_CONFIGURED_AGENT):
             decision = await route(prompt, last_user=last_user)
         query = query if query is not None else prompt
 
@@ -139,7 +149,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_route_runs_on_the_configured_agent_model(self) -> None:
         # Regression for 2026-10-13: a literal model id here went stale and
         # oMLX returned 404 on load, then 409 on the next turns.
-        with patch("service.router.router.role_to_model",
+        with _patch_router("role_to_model",
                    return_value=_CONFIGURED_AGENT):
             decision = await route("what's happening in Iran")
         self.assertEqual(decision.model, _CONFIGURED_AGENT)
@@ -297,7 +307,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.source, source)
                 self.assertFalse(request.private)
                 self.assertEqual(request.delivery.text, delivery)
-                with patch("service.router.router.role_to_model", return_value=_CONFIGURED_AGENT):
+                with _patch_router("role_to_model", return_value=_CONFIGURED_AGENT):
                     d = await route(prompt)
                 self.assertEqual(d.model, _CONFIGURED_AGENT)
                 self.assertEqual(d.tool_argument_bindings["web_search"], {"query": source})
@@ -352,7 +362,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(decision.tool_subset, ["web_search"], decision.reason)
 
     async def assert_offline(self, prompt: str) -> None:
-        with patch("service.router.router.role_to_model", return_value=_CONFIGURED_AGENT):
+        with _patch_router("role_to_model", return_value=_CONFIGURED_AGENT):
             d = await route(prompt)
         self.assertFalse(d.needs_tools)
         self.assertEqual(d.model, _CONFIGURED_AGENT)
@@ -571,8 +581,8 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def assert_public_delivery(self, prompt: str, query: str, *, prior: str | None = None,
                                      effect: str = "send_email", address: str | None = None,
                                      contact: bool = True) -> None:
-        with patch("service.router.router._classify_web_request", wraps=_classify_web_request) as classify_spy:
-            with patch("service.router.router.role_to_model", return_value=_CONFIGURED_AGENT):
+        with _patch_router("_classify_web_request", wraps=_classify_web_request) as classify_spy:
+            with _patch_router("role_to_model", return_value=_CONFIGURED_AGENT):
                 d = await route(prompt, last_user=prior)
         self.assertEqual(classify_spy.call_count, 1)
         expected = ["web_search"] + (["lookup_contact"] if contact else []) + [effect]
@@ -612,7 +622,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
             for separator in (" and ", "; ", " afterwards "):
                 prompt = source + separator + action
                 with self.subTest(prompt=prompt):
-                    with patch("service.router.router._classify_web_request", wraps=_classify_web_request) as classify_spy:
+                    with _patch_router("_classify_web_request", wraps=_classify_web_request) as classify_spy:
                         d = await route(prompt)
                     self.assertEqual(classify_spy.call_count, 1)
                     self.assertEqual(d.model, _AGENT_MODEL)
@@ -692,7 +702,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
             source = "search the web for " + topic
             for action in ("save", "log"):
                 prompt = f"{source}{separator}{action} it to {destination}"
-                with self.subTest(prompt=prompt), patch("service.router.router._classify_web_request", wraps=_classify_web_request) as classify:
+                with self.subTest(prompt=prompt), _patch_router("_classify_web_request", wraps=_classify_web_request) as classify:
                     d = await route(prompt)
                     self.assertEqual(classify.call_count, 1)
                     self.assertEqual(d.model, _AGENT_MODEL)
@@ -1007,8 +1017,8 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
 
         async def check_case(family, prompt, predicate, expectation, *, prior=None, assistant=None):
             req = _classify_web_request(prompt, prior, last_assistant=assistant)
-            with patch("service.router.router._classify_web_request", wraps=_classify_web_request) as spy, \
-                 patch("service.router.router.role_to_model", return_value="audit-model"), \
+            with _patch_router("_classify_web_request", wraps=_classify_web_request) as spy, \
+                 _patch_router("role_to_model", return_value="audit-model"), \
                  patch("service.router.router._semantic_core", new=AsyncMock(return_value=[])):
                 d = await route(prompt, last_user=prior, last_assistant=assistant)
             self.assertEqual(spy.call_count, 1, prompt)
@@ -1275,7 +1285,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
 
             async def one(family, prompt, predicate, expected, *, prior=None, assistant=None):
                 req = _classify_web_request(prompt, prior, last_assistant=assistant)
-                with patch("service.router.router.role_to_model", return_value="audit-model"), \
+                with _patch_router("role_to_model", return_value="audit-model"), \
                      patch("service.router.router._semantic_core", new=AsyncMock(return_value=[])):
                     d = await route(prompt, last_user=prior, last_assistant=assistant)
                 ok = predicate(req, d)
@@ -1489,7 +1499,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
 
             async def check(family, prompt, predicate, expectation, prior=None, assistant=None):
                 request = _classify_web_request(prompt, prior, last_assistant=assistant)
-                with patch("service.router.router.role_to_model", return_value="audit-model"), patch(
+                with _patch_router("role_to_model", return_value="audit-model"), patch(
                     "service.router.router._semantic_core", new=AsyncMock(return_value=[])
                 ):
                     decision = await route(prompt, last_user=prior, last_assistant=assistant)
@@ -1694,7 +1704,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
 
             async def check(family, prompt, predicate, expected, *, prior=None, assistant=None):
                 req = _classify_web_request(prompt, prior, last_assistant=assistant)
-                with patch("service.router.router.role_to_model", return_value="audit-model"), \
+                with _patch_router("role_to_model", return_value="audit-model"), \
                      patch("service.router.router._semantic_core", new=AsyncMock(return_value=[])):
                     decision = await route(prompt, last_user=prior, last_assistant=assistant)
                 ok = predicate(req, decision)
@@ -1862,7 +1872,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
             fails=[]
             for family, prompt, expect_web in CASES:
                 req=_classify_web_request(prompt)
-                with patch("service.router.router.role_to_model", return_value="audit-model"), patch("service.router.router._semantic_core", new=AsyncMock(return_value=[])):
+                with _patch_router("role_to_model", return_value="audit-model"), patch("service.router.router._semantic_core", new=AsyncMock(return_value=[])):
                     d=await route(prompt)
                 got=web_reachable(d)
                 ok=got == expect_web
@@ -1950,7 +1960,7 @@ class CurrentWebRoutingTests(unittest.IsolatedAsyncioTestCase):
 
         async def main():
             failures = []
-            with patch('service.router.router.role_to_model', return_value='synthetic-Ornith'), patch(
+            with _patch_router("role_to_model", return_value='synthetic-Ornith'), patch(
                     'service.router.router._semantic_core', new=AsyncMock(return_value=[])):
                 for label, prompt, expected, prior in cases:
                     parsed = classify(prompt, last_user=prior)

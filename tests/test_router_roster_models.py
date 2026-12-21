@@ -19,6 +19,7 @@ Three properties keep that from recurring:
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ast
 import asyncio
 import os
@@ -37,7 +38,18 @@ os.environ["HARBOR_HOME"] = _scratch.name
 from service.config import models_config, role_to_model  # noqa: E402
 from service.router.router import route  # noqa: E402
 
+
+@contextmanager
+def _patch_router(name, *args, **kwargs):
+    """Patch `name` in router.py and in turn_guards.py, where the shared guards
+    and RouteDecision builders moved in 5C.1; both see the same mock."""
+    with patch(f"service.router.router.{name}", *args, **kwargs) as mock, \
+            patch(f"service.router.turn_guards.{name}", new=mock):
+        yield mock
+
 ROUTER_PATH = Path(__file__).resolve().parents[1] / "service" / "router" / "router.py"
+# Part of router.py moved to turn_guards.py (5C.1); the sentinel covers both.
+TURN_GUARDS_PATH = ROUTER_PATH.with_name("turn_guards.py")
 
 # Every model family that has ever been rostered or served by oMLX here. A
 # literal matching any of these inside router.py is a model id by another name.
@@ -112,7 +124,8 @@ def test_scanner_recognizes_the_literal_that_caused_the_outage():
 
 
 def test_router_source_names_no_model_id():
-    found = _model_literals(ROUTER_PATH.read_text())
+    found = [(path.name, *hit) for path in (ROUTER_PATH, TURN_GUARDS_PATH)
+             for hit in _model_literals(path.read_text())]
     assert found == [], (
         "router.py must resolve models through config.role_to_model, never a "
         f"literal id (a literal goes stale when oMLX's served set changes): {found}"
@@ -131,7 +144,7 @@ def _rostered_models() -> set[str]:
 @pytest.mark.parametrize("prompt", _PROMPTS)
 def test_every_route_resolves_its_model_through_the_roster(prompt: str):
     sentinel = "Roster-Sentinel-Model"
-    with patch("service.router.router.role_to_model", return_value=sentinel):
+    with _patch_router("role_to_model", return_value=sentinel):
         decision = asyncio.run(route(prompt))
     assert decision.model == sentinel, (
         f"{prompt!r} reached {decision.model!r} without role_to_model: {decision.reason}"
@@ -150,7 +163,7 @@ def test_routed_model_is_in_the_configured_roster(prompt: str):
 def test_web_routes_follow_a_reconfigured_agent_role():
     """The agent role, not a frozen id, decides where web lookups run."""
     configured = "Configured-Agent-test"
-    with patch("service.router.router.role_to_model", return_value=configured):
+    with _patch_router("role_to_model", return_value=configured):
         web = asyncio.run(route("what's happening in Iran"))
         opted_out = asyncio.run(route("latest news about Iran; do not browse"))
     assert web.model == configured
