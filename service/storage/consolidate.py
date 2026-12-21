@@ -776,6 +776,8 @@ ERASE_PENDING_NAME = ".migrated-legacy-erase-pending"
 ERASE_PENDING_TMP = ERASE_PENDING_NAME + ".tmp"
 ERASE_PENDING_LOCK = ERASE_PENDING_NAME + ".lock"
 ERASE_LOCK_WAIT_S = 30.0
+# The lock files an erase or a move takes in the Harbor home: bookkeeping, never data.
+BOOKKEEPING_NAMES = frozenset({LOCK_NAME, ERASE_PENDING_LOCK})
 
 
 @dataclasses.dataclass

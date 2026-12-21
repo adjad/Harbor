@@ -597,8 +597,16 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     # A failure is reported; the plain delete below still removes the files.
     archive_erase = ""
     try:
-        from service.storage.consolidate import erase_archives
-        erased = erase_archives(root)
+        from service.storage.consolidate import BOOKKEEPING_NAMES, erase_archives
+        had = {name for name in BOOKKEEPING_NAMES if os.path.lexists(root / name)}
+        try:
+            erased = erase_archives(root)
+        finally:
+            # The lock files that erase took for itself are its own bookkeeping, not data
+            # the reset removed: gone again, and not listed. One a move left is listed.
+            for name in BOOKKEEPING_NAMES - had:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(root / name)
         archive_erase = "" if erased.ok else erased.reason or "failed"
     except Exception as exc:  # noqa: BLE001
         archive_erase = type(exc).__name__

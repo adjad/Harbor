@@ -136,6 +136,18 @@ def world(tmp_path):
     return {"user": user, "home": home, "outside": outside}
 
 
+def test_a_move_lock_left_in_the_home_is_removed_and_listed(world):
+    """The lock files a reset's own archive erase takes are not listed (above); one a
+    storage move left before the reset is an ordinary leftover: removed and listed."""
+    home, user = world["home"], world["user"]
+    (home / ".consolidate.lock").write_bytes(b"")
+    result = R.erase_home(home, user)
+    assert result["failed"] == []
+    assert set(result["removed"]) == DELETED | {".consolidate.lock", "engine/engine.log",
+                                                 "engine/engine.log.1"}
+    assert {p.name for p in home.iterdir()} == KEPT
+
+
 def test_reset_removes_exactly_the_delete_list_and_keeps_the_model(world):
     home, user = world["home"], world["user"]
     assert {p.name for p in home.iterdir()} == DELETED | KEPT
