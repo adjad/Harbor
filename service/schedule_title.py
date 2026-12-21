@@ -249,9 +249,11 @@ def align_schedule_when(when_iso: str, user_text: str, *, now: datetime | None =
     model_day, (model_h, model_m) = parsed
     if model_day == resolved.date() and (model_h, model_m) == (resolved.hour, resolved.minute):
         return normalized
-    # Only repair when the clock minute matches and the error is a date slip or
-    # 12-hour AM/PM flip on the user's explicit phrase.
-    if model_m != resolved.minute or (model_h % 12) != (resolved.hour % 12):
+    # Only repair when the clock minute matches, the error is a 12-hour AM/PM
+    # flip or a nearby (±2 days) relative-day slip (e.g. "tonight at 9" put on
+    # tomorrow), and never rewrite dates far from `ref` (e.g. fixed test dates).
+    if (model_m != resolved.minute or (model_h % 12) != (resolved.hour % 12)
+            or abs((model_day - resolved.date()).days) > 2):
         return normalized
     # Keep explicit timezone offsets intact only when they already match local wall time;
     # otherwise emit naive local wall time matching add_reminder / add_calendar_event.

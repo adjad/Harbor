@@ -108,6 +108,8 @@ def test_align_schedule_when_repairs_day_and_ampm_slips(when_iso, user_text, exp
     ("2026-12-21T19:00", "Dinner tonight at 7pm and call at 9pm"),
     # No explicit clock (bare "tonight") -> untouched
     ("2026-12-21T21:30", "Add dinner tonight"),
+    # Distant fixed/synthetic date (more than 2 days away from now) -> untouched
+    ("2026-10-21T09:15", "Remind me tomorrow at 9:15 to call Mom"),
 ])
 def test_align_schedule_when_leaves_ambiguous_or_lead_times_untouched(when_iso, user_text):
     assert align_schedule_when(when_iso, user_text, now=NOW) == when_iso
