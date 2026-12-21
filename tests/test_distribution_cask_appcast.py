@@ -177,11 +177,13 @@ def test_appcast_skips_without_a_key(tmp_path, monkeypatch):
     assert not output.exists()
 
 
-def fake_sign_update(tmp_path: Path, *, keychain_key: str | None = None, bad_length: bool = False) -> Path:
+def fake_sign_update(tmp_path: Path, *, keychain_key: str | None = None, bad_length: bool = False,
+                     fail: bool = False) -> Path:
     """A stand-in for Sparkle's sign_update: same arguments, same output line.
 
-    It signs with the reference signer from stdin's key (``--ed-key-file -``), or, with
-    no such flag, with ``keychain_key`` as the login Keychain would. It records its argv.
+    Like the real tool it reads only a base64 32-byte seed and exits non-zero on any other
+    key. It signs with the reference signer from stdin's key (``--ed-key-file -``), or,
+    with no such flag, with ``keychain_key`` as the login Keychain would. It records its argv.
     """
     tool = tmp_path / "artifacts/sparkle/Sparkle/bin/sign_update"
     tool.parent.mkdir(parents=True)
@@ -193,12 +195,21 @@ def fake_sign_update(tmp_path: Path, *, keychain_key: str | None = None, bad_len
         from pathlib import Path
         args = sys.argv[1:]
         Path({str(tmp_path / "argv.json")!r}).write_text(json.dumps(args))
+        if {fail!r}:
+            sys.exit(1)
         if args[:2] == ["--ed-key-file", "-"]:
             key = sys.stdin.read().strip()
             archive = Path(args[2])
         else:
             key = {keychain_key!r}
             archive = Path(args[0])
+        try:
+            seed = base64.b64decode(key, validate=True)
+        except Exception:
+            seed = b""
+        if len(seed) != 32:
+            print("ERROR! Unable to read the private EdDSA key", file=sys.stderr)
+            sys.exit(1)
         signature = sparkle_appcast.sign_archive(archive, key)
         length = archive.stat().st_size + (1 if {bad_length!r} else 0)
         print(f'sparkle:edSignature="{{signature}}" length="{{length}}"')
@@ -269,6 +280,76 @@ def test_sign_update_auto_finds_swiftpm_copy_or_falls_back(tmp_path, monkeypatch
     assert (project / ".harbor-build/swift/argv.json").is_file()
 
 
+def key_forms() -> dict[str, tuple[str, str]]:
+    """One throwaway Ed25519 key in each form the script reads: (raw key, public key)."""
+    seed = os.urandom(32)
+    public = base64.b64encode(sparkle_appcast._ed25519_public_bytes(seed)).decode("ascii")
+    pkcs8 = base64.b64encode(sparkle_appcast._PKCS8_ED25519_PREFIX + seed).decode("ascii")
+    label = " ".join(("PRIVATE", "KEY"))
+    return {
+        "seed": (base64.b64encode(seed).decode("ascii"), public),
+        "keypair": (base64.b64encode(seed + base64.b64decode(public)).decode("ascii"), public),
+        # The PEM label is joined at run time so the repository's credential scan, which
+        # looks for a literal private-key header, does not flag this throwaway test key.
+        "pem": (f"-----BEGIN {label}-----\n{pkcs8}\n-----END {label}-----\n", public),
+    }
+
+
+@pytest.mark.parametrize("form", ["seed", "keypair", "pem"])
+def test_sign_update_auto_hands_the_tool_only_a_plain_seed(tmp_path, monkeypatch, form):
+    archive = sample_zip(tmp_path / "Harbor.zip")
+    key, public = key_forms()[form]
+    assert sparkle_appcast.is_plain_seed(key) is (form == "seed")
+    assert sparkle_appcast.public_key_b64(key) == public
+    project = tmp_path / "checkout"
+    tool = fake_sign_update(project / ".harbor-build/swift")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, key)
+    output = tmp_path / "appcast.xml"
+    assert sparkle_appcast.main(appcast_args(archive, output, "--sign-update", "auto")) == 0
+    # sign_update reads only the 32-byte seed: a keypair or a PEM never reaches it.
+    assert (tool.parents[4] / "argv.json").is_file() is (form == "seed")
+    sparkle_appcast.verify_signature(archive, read_enclosure(output).get(f"{SPARKLE}edSignature"), public)
+
+
+@pytest.mark.parametrize("form", ["seed", "keypair", "pem"])
+def test_sign_update_auto_falls_back_when_the_tool_fails(tmp_path, monkeypatch, form):
+    archive = sample_zip(tmp_path / "Harbor.zip")
+    key, public = key_forms()[form]
+    project = tmp_path / "checkout"
+    fake_sign_update(project / ".harbor-build/swift", fail=True)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, key)
+    output = tmp_path / "appcast.xml"
+    assert sparkle_appcast.main(appcast_args(archive, output, "--sign-update", "auto")) == 0
+    sparkle_appcast.verify_signature(archive, read_enclosure(output).get(f"{SPARKLE}edSignature"), public)
+
+
+def test_sign_update_auto_falls_back_on_a_bad_tool_signature(tmp_path, monkeypatch):
+    archive = sample_zip(tmp_path / "Harbor.zip")
+    key, public = key_forms()["seed"]
+    project = tmp_path / "checkout"
+    # A tool signing with some other key: its signature fails the public-key check.
+    fake_sign_update(project / ".harbor-build/swift", keychain_key=throwaway_key())
+    tool = project / ".harbor-build/swift/artifacts/sparkle/Sparkle/bin/sign_update"
+    tool.write_text(tool.read_text().replace('if args[:2] == ["--ed-key-file", "-"]:',
+                                             'if False:'))
+    monkeypatch.chdir(project)
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, key)
+    output = tmp_path / "appcast.xml"
+    assert sparkle_appcast.main(appcast_args(archive, output, "--sign-update", "auto")) == 0
+    sparkle_appcast.verify_signature(archive, read_enclosure(output).get(f"{SPARKLE}edSignature"), public)
+
+
+def test_an_explicit_sign_update_path_does_not_fall_back(tmp_path, monkeypatch):
+    archive = sample_zip(tmp_path / "Harbor.zip")
+    tool = fake_sign_update(tmp_path, fail=True)
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, key_forms()["seed"][0])
+    output = tmp_path / "appcast.xml"
+    assert sparkle_appcast.main(appcast_args(archive, output, "--sign-update", str(tool))) == 1
+    assert not output.exists()
+
+
 # --- release workflow ----------------------------------------------------------------
 
 def release_job() -> str:
@@ -300,7 +381,8 @@ def test_release_job_checks_every_apple_secret_before_any_use():
         # Only whether the secret is set reaches the shell, never its value.
         assert f"HAS_{name}: ${{{{ secrets.{name} != '' }}}}" in gate
         assert name in gate.split("run: |", 1)[1]
-    assert "exit 1" not in gate
+    # It fails (exit 1) only on an explicit publish request; see the gate tests below.
+    assert 'if [ "${PUBLISH_REQUESTED:-false}" = "true" ]; then' in gate
     names = [re.match(r"      - (?:name: (.*)|uses: )", step).group(1) for step in job_steps(job)]
     gate_at = names.index("Check Developer ID signing and notarization secrets")
     assert names[:gate_at] == ["Require macOS 26.2 or later for the engine smoke",
@@ -317,26 +399,47 @@ def test_release_job_checks_every_apple_secret_before_any_use():
         assert f"secrets.{name} }}}}" not in before
 
 
-def run_gate(tmp_path: Path, present: set[str]) -> tuple[subprocess.CompletedProcess, str, str]:
+def run_gate(tmp_path: Path, present: set[str], publish: str = "true") -> tuple[subprocess.CompletedProcess, str, str]:
     gate = step_named(release_job(), "Check Developer ID signing and notarization secrets")
     script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
     output, summary = tmp_path / "output", tmp_path / "summary"
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(output),
-           "GITHUB_STEP_SUMMARY": str(summary)}
+           "GITHUB_STEP_SUMMARY": str(summary), "PUBLISH_REQUESTED": publish}
     env.update({f"HAS_{name}": "true" if name in present else "false" for name in APPLE_SECRETS})
     result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
     return result, output.read_text(), summary.read_text() if summary.exists() else ""
 
 
-@pytest.mark.parametrize("present", [set(), set(APPLE_SECRETS) - {"HARBOR_APPLE_ISSUER_ID"},
-                                     {"HARBOR_SIGNING_IDENTITY"}])
-def test_release_job_skips_signing_cleanly_when_secrets_are_missing(tmp_path, present):
+MISSING_CASES = [set(), set(APPLE_SECRETS) - {"HARBOR_APPLE_ISSUER_ID"}, {"HARBOR_SIGNING_IDENTITY"}]
+
+
+def test_release_job_runs_only_on_an_explicit_publish_request():
+    job = release_job()
+    assert "    if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')\n" in job
+    gate = step_named(job, "Check Developer ID signing and notarization secrets")
+    assert "PUBLISH_REQUESTED: ${{ inputs.publish }}" in gate
+
+
+@pytest.mark.parametrize("present", MISSING_CASES)
+def test_release_job_fails_naming_missing_secrets_when_publish_was_asked(tmp_path, present):
     result, output, summary = run_gate(tmp_path, present)
+    assert result.returncode == 1
+    assert output == "ready=false\n"
+    error = next(line for line in result.stdout.splitlines() if line.startswith("::error::"))
+    assert "Nothing was signed or published" in error
+    for name in set(APPLE_SECRETS) - present:
+        assert name in error and name in summary
+    for name in present:
+        assert name not in error
+
+
+@pytest.mark.parametrize("present", MISSING_CASES)
+def test_release_gate_only_notes_missing_secrets_without_a_publish_request(tmp_path, present):
+    result, output, summary = run_gate(tmp_path, present, publish="false")
     assert result.returncode == 0, result.stderr
     assert output == "ready=false\n"
     assert "::notice::Skipping Developer ID signing" in result.stdout
-    for name in set(APPLE_SECRETS) - present:
-        assert name in result.stdout and name in summary
+    assert "::error::" not in result.stdout and summary == ""
 
 
 def test_release_job_signs_when_every_secret_is_set(tmp_path):

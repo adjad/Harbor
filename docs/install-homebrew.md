@@ -30,17 +30,19 @@ publish** runs the `release` job in the protected `release` environment. After i
 host and reviewer checks it looks at which secrets are set (only whether each is set,
 never its value):
 
-- If any of the six Developer ID / notarization secrets is missing, it writes a notice
-  naming the missing ones and skips every later step. The job ends green and nothing is
-  signed or published. Builds on pull requests, `main` and tags never read these secrets.
+- If any of the six Developer ID / notarization secrets is missing, the job **fails**
+  with an error naming the missing secrets (never their values) and skips every later
+  step, so nothing is signed or published and the run cannot pass for a release. Builds
+  on pull requests, `main` and tags never read these secrets.
 - With all six, it rebuilds the tag, signs with the Developer ID certificate,
   submits with `xcrun notarytool submit --wait`, staples with `xcrun stapler staple`,
   verifies and publishes (`build-support/release.py`), attests the ZIP, then:
   - **Sparkle appcast**: when `HARBOR_SPARKLE_EDDSA_KEY` is also set,
     `build-support/sparkle_appcast.py --sign-update auto` signs the ZIP with Sparkle's
     `sign_update` (the copy SwiftPM unpacks with Sparkle.framework; the key goes to its
-    stdin, never to a file or argument) or, if that tool is not there, with the script's
-    built-in Ed25519 signer. It checks the signature against the key's public half, then
+    stdin, never to a file or argument) or with the script's built-in Ed25519 signer when
+    that tool is not there, when the key is a 64-byte keypair or a PKCS#8 PEM rather than
+    the 32-byte seed `generate_keys -x` writes, or when `sign_update` fails. It checks the signature against the key's public half, then
     uploads `appcast.xml` to the release, where the app's feed URL
     (`releases/latest/download/appcast.xml`) finds it. Without the key the step says so
     and skips.
@@ -72,7 +74,7 @@ of `HARBOR_SPARKLE_EDDSA_KEY`.
 1. Push the `v<version>` tag and let **Full verified artifact** pass.
 2. Dispatch **Harbor build** on that tag with **Sign, notarize and publish** checked and
    approve the `release` environment.
-3. Check the job summary: no "Signed release skipped" notice, the appcast step uploaded
+3. Check the job summary: the job passed, the appcast step uploaded
    `appcast.xml`, and the filled cask is shown.
 4. Open a pull request that replaces `Casks/harbor.rb` with the filled cask from the
    summary (or the `harbor-release-receipts-<sha>` artifact). Once merged,

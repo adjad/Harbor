@@ -606,12 +606,14 @@ jobs:
             exit 1
           fi
       # Developer ID signing, notarization and stapling need all six Apple secrets. When any is
-      # missing (a fork, or before the owner adds them) every later step is skipped and the job
-      # ends green without publishing: use publish_ad_hoc for an ad-hoc release instead. Only
-      # whether each secret is set reaches this step, never its value.
+      # missing, an explicit publish request fails here, naming the missing secrets, so a run
+      # that published nothing never looks like a release; every later step is skipped. Use
+      # publish_ad_hoc for an ad-hoc release. Only whether each secret is set reaches this
+      # step, never its value.
       - name: Check Developer ID signing and notarization secrets
         id: signing
         env:
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
           HAS_HARBOR_SIGNING_P12_BASE64: ${{ secrets.HARBOR_SIGNING_P12_BASE64 != '' }}
           HAS_HARBOR_SIGNING_P12_PASSWORD: ${{ secrets.HARBOR_SIGNING_P12_PASSWORD != '' }}
           HAS_HARBOR_SIGNING_IDENTITY: ${{ secrets.HARBOR_SIGNING_IDENTITY != '' }}
@@ -625,9 +627,13 @@ jobs:
             if [ "${!flag}" != "true" ]; then missing="${missing} ${name}"; fi
           done
           if [ -n "$missing" ]; then
-            echo "::notice::Skipping Developer ID signing, notarization and publication: not configured:${missing}"
-            echo "Signed release skipped: missing secrets:${missing}" >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
+            if [ "${PUBLISH_REQUESTED:-false}" = "true" ]; then
+              echo "::error::Publish was requested, but Developer ID signing and notarization are not configured. Missing secrets in the release environment:${missing}. Nothing was signed or published."
+              echo "Signed release NOT published: missing secrets:${missing}" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "::notice::Skipping Developer ID signing, notarization and publication: not configured:${missing}"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi

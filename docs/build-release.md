@@ -679,8 +679,8 @@ builds and tags perform local ad-hoc signing only; they do not use Developer ID
 credentials, notarize, or publish a release.
 
 When any of the six Developer ID / notarization secrets is missing from that
-environment, the release job notes which ones and skips signing, notarization and
-publication, ending green. With them, it also signs a Sparkle `appcast.xml` (when
+environment, the release job fails before the rebuild, naming the missing secrets, and
+signs, notarizes and publishes nothing. With them, it also signs a Sparkle `appcast.xml` (when
 `HARBOR_SPARKLE_EDDSA_KEY` is set) and fills the Homebrew cask `Casks/harbor.rb`. See
 [install-homebrew.md](install-homebrew.md) for the secrets, `brew install --cask harbor`
 and the steps after a release.

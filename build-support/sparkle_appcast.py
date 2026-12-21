@@ -12,9 +12,11 @@ With ``--sign-update PATH`` (or ``auto``, which looks for the copy SwiftPM unpac
 with Sparkle.framework) the signature comes from Sparkle's own ``sign_update``
 tool instead. The key then reaches it on stdin (``--ed-key-file -``), never as an
 argument or a file; with ``--keychain`` and no key in the environment,
-``sign_update`` reads the maintainer's login Keychain itself. Either way, when the
-key is in the environment the signature is checked against its public key before
-the appcast is written.
+``sign_update`` reads the maintainer's login Keychain itself. ``auto`` hands
+``sign_update`` only a plain 32-byte seed (the one form it reads) and uses the
+built-in signer for a 64-byte keypair or a PKCS#8 PEM, or when ``sign_update``
+fails. Whatever signs, when the key is in the environment the signature is checked
+against its public key before the appcast is written.
 """
 from __future__ import annotations
 
@@ -195,6 +197,15 @@ def _load_seed(raw_key: str) -> bytes:
     raise AppcastError("EdDSA private key must be 32-byte seed, 64-byte keypair, or PKCS#8 PEM")
 
 
+def is_plain_seed(raw_key: str) -> bool:
+    """True for the base64 32-byte seed Sparkle's ``generate_keys -x`` writes (the only
+    form its ``sign_update`` reads); False for a 64-byte keypair, a PEM or anything else."""
+    try:
+        return len(base64.b64decode(raw_key.strip(), validate=True)) == 32
+    except ValueError:
+        return False
+
+
 def public_key_b64(raw_private_key: str) -> str:
     """Return the base64 raw 32-byte Ed25519 public key for ``SUPublicEDKey``."""
     return base64.b64encode(_ed25519_public_bytes(_load_seed(raw_private_key))).decode("ascii")
@@ -342,10 +353,17 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_key = os.environ.pop(ENV_PRIVATE_KEY, "")
     tool: Path | None = None
-    if args.sign_update == "auto":
+    auto = args.sign_update == "auto"
+    if auto:
         tool = find_sign_update(Path.cwd())
         if tool is None:
             print("Sparkle sign_update not found; using the built-in Ed25519 signer.", file=sys.stderr)
+        elif raw_key.strip() and not is_plain_seed(raw_key):
+            # sign_update reads only the base64 32-byte seed `generate_keys -x` writes; a
+            # 64-byte keypair or a PKCS#8 PEM is signed by the built-in signer instead.
+            print("The EdDSA key is not a plain 32-byte seed; using the built-in Ed25519 signer.",
+                  file=sys.stderr)
+            tool = None
     elif args.sign_update:
         tool = Path(args.sign_update)
     use_keychain = bool(args.keychain and tool is not None and not raw_key.strip())
@@ -353,11 +371,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Skipping appcast generation: {ENV_PRIVATE_KEY} is not set.", file=sys.stderr)
         return 0
     try:
-        if tool is not None:
-            signature = sign_with_sign_update(args.archive, tool, None if use_keychain else raw_key)
-        else:
-            signature = sign_archive(args.archive, raw_key)
         public_key = args.public_key or (public_key_b64(raw_key) if raw_key.strip() else None)
+        signature = None
+        if tool is not None:
+            try:
+                signature = sign_with_sign_update(args.archive, tool, None if use_keychain else raw_key)
+                if public_key:
+                    verify_signature(args.archive, signature, public_key)
+            except (AppcastError, ValueError) as exc:
+                # In auto mode the signed ZIP may already be published: with the key at hand,
+                # sign it with the built-in signer rather than leave the release without a feed.
+                if not (auto and raw_key.strip()):
+                    raise
+                print(f"sign_update did not give a valid signature ({exc}); using the built-in Ed25519 signer.",
+                      file=sys.stderr)
+                signature = None
+        if signature is None:
+            signature = sign_archive(args.archive, raw_key)
+        # Whatever signed it, nothing is written unless the signature matches the public key.
         if public_key:
             verify_signature(args.archive, signature, public_key)
         xml = render_appcast(
