@@ -150,9 +150,11 @@ MAC_ONLY_TOOLS = {
     "describe_me": _NO_PROFILE,
     "study_make": _NO_STUDY,
     "study_slides": _NO_STUDY,
+    # Reads and drives the front window through macOS Accessibility.
+    "use_app": "App control works through macOS Accessibility, so the Linux build of Harbor doesn't have it.",
 }
 # Dropped on Linux for good. No feature file may name these.
-DROPPED_TOOLS = frozenset({"run_applescript"})
+DROPPED_TOOLS = frozenset({"run_applescript", "use_app"})
 # Registered only on Linux (the desktop part's tools), so the Mac's tool list stays as it is.
 LINUX_ONLY_TOOLS = frozenset({"set_level", "media_control", "lock_or_sleep"})
 

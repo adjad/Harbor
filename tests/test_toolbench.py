@@ -473,6 +473,17 @@ def test_prepare_turn_mirrors_production_model_led_branch(bench):
     assert runner.prepare_turn(client, "why is the sky blue?").kwargs["ask_direct"]
 
 
+def test_prepare_turn_passes_the_instant_routes_gate(bench):
+    # App control's claim floor acts only on a turn instant.turn_allows admits, as in
+    # service/main.py; after a question from Harbor it never does.
+    from scripts.toolbench import runner
+    client = bench["client"]
+    plain = [{"user": "File > New", "assistant": "Chose File > New in TextEdit.", "tools": "use_app"}]
+    asked = [{"user": "type \"Bold me\"", "assistant": "Typed in TextEdit. Want it bold?", "tools": "use_app"}]
+    assert runner.prepare_turn(client, "make this text bold", plain).kwargs["instant_turn_open"] is True
+    assert runner.prepare_turn(client, "make this text bold", asked).kwargs["instant_turn_open"] is False
+
+
 def test_model_led_kwargs_match_production(bench):
     """main.py's model-led run_agent call and the harness pass the same keywords."""
     import ast
@@ -1349,3 +1360,50 @@ def test_compare_warns_when_one_run_predates_clean_sessions(tmp_path):
         (d / "meta.json").write_text(json.dumps(meta))
     assert "old" in run_toolbench._sessions_note(old, new) and "not comparable" in run_toolbench._sessions_note(new, old)
     assert run_toolbench._sessions_note(new, new2) == "" and run_toolbench._sessions_note(old, old) == ""
+
+
+# ------------------------------------------------------- app control hand-off
+
+def _app_case(prompt, *, on=True, expect=True):
+    raw = {"id": "a", "prompt": prompt, "split": "dev", "world": {"app_control": on}}
+    if expect:
+        raw["expect"] = [{"tool": "use_app", "args": {"task": {"icontains": "new"}}}]
+    else:
+        raw["forbid"] = ["use_app"]
+    return parse_case(raw, "app_control")
+
+
+def test_app_control_case_offers_use_app_in_full_and_scores_the_hand_off(bench):
+    c = _app_case("make a new document in TextEdit").bind(bench["world"].facts)
+    t = _run(bench, c, [{"calls": [("use_app", {"task": "make a new document in TextEdit"})]},
+                        {"text": "I made a new document in TextEdit."}])
+    assert t["error"] is None and not t["timeout"], t["error"]
+    first = t["steps"][0]
+    assert "use_app" in first["offered"] and "use_app" not in first["stubs"]
+    assert {"tool": "use_app", "args": {"task": "make a new document in TextEdit"}} in t["effects"]
+    v = score(c, t, registry_names=bench["names"], today=bench["world"].today)
+    assert v.passed, v.labels
+
+
+def test_app_control_off_case_never_offers_use_app(bench):
+    c = _app_case("make a new document in TextEdit", on=False, expect=False).bind(bench["world"].facts)
+    t = _run(bench, c, [{"text": "App control is off, so I can't do that in TextEdit."}])
+    assert t["error"] is None, t["error"]
+    assert all("use_app" not in s["offered"] and "use_app" not in s.get("stubs", []) for s in t["steps"])
+    assert t["effects"] == []
+    from service.tools.registry import REGISTRY
+    assert REGISTRY["use_app"].unavailable_reason       # the switch is put back off after the case
+
+
+def test_a_case_expecting_use_app_must_switch_app_control_on():
+    with pytest.raises(ValueError, match="app_control"):
+        parse_case({"id": "a", "prompt": "File > New", "expect": [{"tool": "use_app"}]}, "app_control")
+
+
+def test_app_control_cases_have_enough_positives_negatives_and_off_cases():
+    cases = [c for c in load_cases() if c.category == "app_control"]
+    positive = [c for c in cases if c.app_control and any("use_app" in s.tools for s in c.expect)]
+    negative = [c for c in cases if c.app_control and "use_app" in c.forbid]
+    off = [c for c in cases if not c.app_control]
+    assert len(positive) >= 15 and len(negative) >= 15 and len(off) >= 3
+    assert all("use_app" in c.forbid for c in off)

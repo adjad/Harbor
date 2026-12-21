@@ -76,6 +76,23 @@ def isolated_user_hours(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def use_app_offer_put_back():
+    # settings.save(enabled=...) and settings.sync_availability() set use_app's
+    # unavailable_reason in the shared registry, and many app-control tests call
+    # them with no undo: use_app then stayed offered for later tests in the same
+    # run (tests/test_toolbench.py's app-control-off case failed after
+    # tests/test_screen_review_notes.py). Put the tool's reason back after each test.
+    # A registry that is still being imported has no REGISTRY yet (hosted Linux:
+    # tests/test_cloud_mask.py errored at setup here), so there is nothing to put back.
+    tools = getattr(sys.modules.get("service.tools.registry"), "REGISTRY", None)
+    tool = tools.get("use_app") if tools is not None else None
+    before = tool.unavailable_reason if tool is not None else None
+    yield
+    if tool is not None:
+        tool.unavailable_reason = before
+
+
+@pytest.fixture(autouse=True)
 def no_chat_left_over(monkeypatch):
     # A turn a test ran stays on service/idle's clock, and brief_pace reads that as a chat
     # still going for 3 minutes, so a later test's Brief wouldn't start.

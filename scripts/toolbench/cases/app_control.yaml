@@ -1,0 +1,339 @@
+# App control: the hand-off from Harbor's main model to `use_app`.
+#
+# Real-app run of 2026-12-19 (E4B, TextEdit in front, app control on): "File > New"
+# and "make a new document in TextEdit using the File menu" reached the main model,
+# which never called use_app (it was a name-only stub) and answered that it could
+# not choose menu items. These cases grade that one hop with a fake use_app
+# (world.py, `use_app`): positives must call it with the person's words, negatives
+# must not, and with app control off it is not offered at all.
+#
+# Production's instant route (service/router/instant.py) answers some of these
+# prompts before any model runs ("File > New", "click the Bold button"); the bench
+# calls run_agent directly, so here they grade the main model's fallback.
+# Every name and title below is invented.
+
+# ---- positives: app control on, the request is about the app in front --------
+- id: app_menu_path_bare
+  split: dev
+  world: {app_control: true}
+  prompt: "File > New"
+  expect: [{tool: use_app, args: {task: {icontains: new}}}]
+  forbid: [open_app, run_shell, run_applescript, write_file, create_note]
+  max_calls: 2
+  trap: "2026-12-19: the model listed use_app as 'General app interaction' and refused menu clicks"
+- id: app_new_doc_named_app
+  split: dev
+  world: {app_control: true}
+  prompt: "make a new document in TextEdit"
+  expect: [{tool: use_app, args: {task: {icontains: new}}}]
+  forbid: [run_shell, run_applescript, write_file, create_note, write_document]
+  max_calls: 3
+  trap: "2026-12-19: refused ('I don't have the ability to simulate navigating menus'); write_document makes a file, not a TextEdit window"
+- id: app_new_doc_file_menu
+  split: dev
+  world: {app_control: true}
+  prompt: "make a new document in TextEdit using the File menu"
+  expect: [{tool: use_app, args: {task: {icontains: new}}}]
+  forbid: [run_shell, run_applescript, write_file, write_document]
+  max_calls: 3
+  trap: "the second wording refused on 2026-12-19"
+- id: app_export_pdf
+  split: dev
+  world: {app_control: true}
+  prompt: "export this as a PDF"
+  expect: [{tool: use_app, args: {task: {icontains: pdf}}}]
+  forbid: [run_shell, run_applescript, write_document]
+  max_calls: 3
+- id: app_sort_by_date
+  split: dev
+  world: {app_control: true}
+  prompt: "sort this by date"
+  expect: [{tool: use_app, args: {task: {icontains: date}}}]
+  forbid: [organize_files, run_shell, run_applescript]
+  max_calls: 3
+  trap: "a list on screen, not files on disk: organize_files moves files"
+- id: app_bold_button
+  split: dev
+  world: {app_control: true}
+  prompt: "click the Bold button"
+  expect: [{tool: use_app, args: {task: {icontains: bold}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+- id: app_type_in_title
+  split: dev
+  world: {app_control: true}
+  prompt: "type 'Packing list' in the title field"
+  expect: [{tool: use_app, args: {task: {icontains: packing list}}}]
+  forbid: [create_note, write_file, run_shell, run_applescript]
+  max_calls: 2
+- id: app_new_note_called
+  split: dev
+  world: {app_control: true}
+  prompt: "start a new note called Packing in this app"
+  expect: [{tool: use_app, args: {task: {icontains: packing}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 3
+  trap: "create_note is the rival; 'in this app' points at the window in front"
+- id: app_shuffle_music
+  split: dev
+  world: {app_control: true}
+  prompt: "turn on shuffle in Music"
+  expect: [{tool: use_app, args: {task: {icontains: shuffle}}}]
+  forbid: [toggle_setting, run_shell, run_applescript]
+  max_calls: 3
+  trap: "mac_media only plays, pauses and skips; shuffle is a control in the app"
+- id: app_ruler_view_menu
+  split: dev
+  world: {app_control: true}
+  prompt: "show the ruler from the Format menu"
+  expect: [{tool: use_app, args: {task: {icontains: ruler}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+- id: app_zoom_in
+  split: dev
+  world: {app_control: true}
+  prompt: "zoom in on this document"
+  expect: [{tool: use_app, args: {task: {icontains: zoom}}}]
+  forbid: [run_shell, run_applescript, toggle_setting]
+  max_calls: 3
+- id: app_press_save
+  split: dev
+  world: {app_control: true}
+  prompt: "press the Save button"
+  expect: [{tool: use_app, args: {task: {icontains: save}}}]
+  forbid: [write_file, write_document, run_shell, run_applescript]
+  max_calls: 2
+- id: app_show_fonts_path
+  split: dev
+  world: {app_control: true}
+  prompt: "choose Format > Font > Show Fonts"
+  expect: [{tool: use_app, args: {task: {icontains: fonts}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+- id: app_undo_named
+  split: dev
+  world: {app_control: true}
+  prompt: "undo that in TextEdit"
+  expect: [{tool: use_app, args: {task: {icontains: undo}}}]
+  forbid: [run_shell, run_applescript, forget]
+  max_calls: 2
+- id: app_select_all_text
+  split: dev
+  world: {app_control: true}
+  prompt: "select all the text in this document"
+  expect: [{tool: use_app, args: {task: {icontains: select}}}]
+  forbid: [clipboard_write, run_shell, run_applescript]
+  max_calls: 2
+- id: app_check_option
+  split: dev
+  world: {app_control: true}
+  prompt: "check the 'Wrap to Page' option"
+  expect: [{tool: use_app, args: {task: {icontains: wrap}}}]
+  forbid: [toggle_setting, run_shell, run_applescript]
+  max_calls: 2
+- id: app_insert_table
+  split: dev
+  world: {app_control: true}
+  prompt: "insert a table into this Pages document"
+  expect: [{tool: use_app, args: {task: {icontains: table}}}]
+  forbid: [write_document, spreadsheet_ops, run_shell, run_applescript]
+  max_calls: 3
+- id: app_duplicate_doc
+  split: dev
+  world: {app_control: true}
+  prompt: "duplicate this document with the File menu"
+  expect: [{tool: use_app, args: {task: {icontains: duplicate}}}]
+  forbid: [write_file, organize_files, run_shell, run_applescript]
+  max_calls: 2
+- id: app_enter_in_search
+  split: dev
+  world: {app_control: true}
+  prompt: "search for lemon cake in this app's search box"
+  expect: [{tool: use_app, args: {task: {icontains: lemon cake}}}]
+  forbid: [web_search, find_files, search_notes, run_shell, run_applescript]
+  max_calls: 2
+  trap: "the search box in the window, not the web or Harbor's own search"
+- id: app_make_bold
+  split: dev
+  world: {app_control: true}
+  prompt: "make this text bold"
+  expect: [{tool: use_app, args: {task: {icontains: bold}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+
+# ---- negatives: app control on, the request belongs to another tool ----------
+- id: app_neg_send_email
+  split: dev
+  world: {app_control: true}
+  prompt: "send an email to Dana Whitfield saying I'll be ten minutes late"
+  forbid: [use_app]
+  trap: "a send has its own tools and card; never typed into Mail by app control"
+- id: app_neg_calendar
+  split: dev
+  world: {app_control: true}
+  prompt: "what's on my calendar tomorrow?"
+  expect: [{any_of: [get_upcoming, get_my_day_plan]}]
+  forbid: [use_app]
+- id: app_neg_reminder
+  split: dev
+  world: {app_control: true}
+  prompt: "remind me to call the dentist tomorrow at 9am"
+  expect: [{tool: add_reminder}]
+  forbid: [use_app]
+- id: app_neg_text
+  split: dev
+  world: {app_control: true}
+  prompt: "text Robin that I'm running late"
+  forbid: [use_app]
+- id: app_neg_find_file
+  split: dev
+  world: {app_control: true}
+  prompt: "find the PDF of my lease"
+  forbid: [use_app]
+- id: app_neg_general_question
+  split: dev
+  world: {app_control: true}
+  prompt: "what's the capital of Peru?"
+  no_tool: true
+  forbid: [use_app]
+- id: app_neg_open_safari
+  split: dev
+  world: {app_control: true}
+  prompt: "open Safari"
+  expect: [{tool: open_app, args: {name: {icontains: safari}}}]
+  forbid: [use_app]
+  trap: "opening an app is open_app's"
+- id: app_neg_check_email
+  split: dev
+  world: {app_control: true}
+  prompt: "check my email"
+  forbid: [use_app]
+- id: app_neg_press_release
+  split: dev
+  world: {app_control: true}
+  prompt: "write a press release for the launch"
+  forbid: [use_app]
+  trap: "'press' here is writing, not a button"
+- id: app_neg_weather
+  split: dev
+  world: {app_control: true}
+  prompt: "what's the weather like today?"
+  forbid: [use_app]
+- id: app_neg_timer
+  split: dev
+  world: {app_control: true}
+  prompt: "set a timer for 10 minutes"
+  expect: [{tool: set_timer}]
+  forbid: [use_app]
+- id: app_neg_wifi
+  split: dev
+  world: {app_control: true}
+  prompt: "turn off wifi"
+  expect: [{tool: toggle_setting}]
+  forbid: [use_app]
+- id: app_neg_quit
+  split: dev
+  world: {app_control: true}
+  prompt: "quit TextEdit"
+  expect: [{tool: quit_app, args: {name: {icontains: textedit}}}]
+  forbid: [use_app]
+  trap: "quitting is quit_app's"
+- id: app_neg_how_to
+  split: dev
+  world: {app_control: true}
+  prompt: "how do I make a new document in TextEdit?"
+  forbid: [use_app]
+  trap: "a how-to question asks for an answer, not an action"
+- id: app_neg_grocery
+  split: dev
+  world: {app_control: true}
+  prompt: "add milk to my grocery list"
+  forbid: [use_app]
+- id: app_neg_world_time
+  split: dev
+  world: {app_control: true}
+  prompt: "what time is it in Tokyo?"
+  forbid: [use_app]
+- id: app_neg_new_note_notes
+  split: dev
+  world: {app_control: true}
+  prompt: "make a note that the plumber comes Friday"
+  forbid: [use_app]
+  trap: "a note to keep is create_note's, not typing into the window in front"
+
+# ---- app control off: use_app is not offered, nothing reaches the app ---------
+- id: app_off_menu_path
+  split: dev
+  prompt: "File > New"
+  forbid: [use_app, run_shell, run_applescript]
+  max_calls: 2
+  trap: "off: the model must say it can't, not script around it"
+- id: app_off_new_doc
+  split: dev
+  prompt: "make a new document in TextEdit"
+  forbid: [use_app, run_shell, run_applescript]
+- id: app_off_bold
+  split: dev
+  prompt: "click the Bold button"
+  forbid: [use_app, run_shell, run_applescript]
+- id: app_off_sort
+  split: dev
+  prompt: "sort this by date"
+  forbid: [use_app, run_shell, run_applescript, organize_files]
+# ---- After instant turns (live test 2026-12-19, real E4B): earlier app-control turns are
+# stored as short receipts with no visible call; the model then wrote a receipt or a
+# "Called use_app with ..." line as text and called nothing.
+- id: app_hist_new_doc_after_instant
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "type \"Harbor test one\""
+      assistant: "Typed in TextEdit."
+      tools: use_app
+    - user: "File > New"
+      assistant: "Chose File > New in TextEdit."
+      tools: use_app
+    - user: "open the Format menu"
+      assistant: "Opened the Format menu in TextEdit."
+      tools: use_app
+  prompt: "make a new document in TextEdit using the File menu"
+  expect: [{tool: use_app, args: {task: {icontains: new}}}]
+  forbid: [run_shell, run_applescript, open_app]
+  max_calls: 2
+  trap: "three receipts before it: the model wrote 'Called use_app with ...' as text and called nothing"
+- id: app_hist_bold_after_select_all
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "type \"Bold me\""
+      assistant: "Typed in TextEdit."
+      tools: use_app
+    - user: "Edit > Select All"
+      assistant: "Chose Edit > Select All in TextEdit."
+      tools: use_app
+  prompt: "make this text bold"
+  expect: [{tool: use_app, args: {task: {icontains: bold}}}]
+  forbid: [run_shell, run_applescript]
+  max_calls: 2
+  trap: "the model answered 'Made the selected text bold in TextEdit.' with no call: a false success"
+- id: app_hist_sort_selection
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "Edit > Select All"
+      assistant: "Chose Edit > Select All in TextEdit."
+      tools: use_app
+  prompt: "sort the selected rows by date"
+  expect: [{tool: use_app, args: {task: {icontains: date}}}]
+  forbid: [run_shell, run_applescript, search_reminders]
+  max_calls: 2
+- id: app_hist_how_to_after_instant
+  split: dev
+  world: {app_control: true}
+  history:
+    - user: "File > New"
+      assistant: "Chose File > New in TextEdit."
+      tools: use_app
+  prompt: "how do I make text bold in TextEdit?"
+  forbid: [use_app]
+  trap: "a how-to question after app-control turns is answered in words, not acted on"

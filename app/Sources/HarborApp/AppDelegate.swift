@@ -213,6 +213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Before anything else, so even a copy waiting for another to quit answers a quit.
         installQuitAppleEventHandler()
+        // App control acts on the app the person was using before Harbor came
+        // forward, so that is followed from the start (it keeps only which app).
+        ScreenFrontTracker.install()
         // One Harbor at a time. A second launch used to terminate the first one's
         // backend and race it for the port; now it hands over to the running app.
         let selfPID = ProcessInfo.processInfo.processIdentifier

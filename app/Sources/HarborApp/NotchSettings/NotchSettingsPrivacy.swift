@@ -68,6 +68,7 @@ struct NotchSettingsPrivacy: View {
                     NotchSettingsChrome.hairline
                     macPermissionsRows
                 }
+                NotchSettingsChrome.card { NotchSettingsAppControl(refreshes: refreshes) }
                 NotchSettingsChrome.groupTitle("What Harbor reads")
                 NotchSettingsPrivacySources(settings: settings, refreshes: refreshes)
                 NotchSettingsChrome.groupTitle("Memory & security")

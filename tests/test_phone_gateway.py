@@ -362,16 +362,19 @@ def test_hello_with_backend_down_is_still_200(env):
 def test_agent_body_is_filtered_and_debug_forced_off(env):
     r = env.client.post("/phone/v1/agent", headers=env.auth, json={
         "prompt": "hello", "session_id": "abc_123-X", "debug": True, "test_mode": True,
-        "model": "evil", "extra": {"a": 1}})
+        "model": "evil", "extra": {"a": 1}, "origin": "mac"})
     assert r.status_code == 200
-    assert env.upstream.body() == {"prompt": "hello", "session_id": "abc_123-X", "debug": False}
+    # "origin" is the gateway's own marker (app control refuses phone turns); a
+    # phone's attempt to set it is dropped like any other field.
+    assert env.upstream.body() == {"prompt": "hello", "session_id": "abc_123-X", "debug": False,
+                                   "origin": "phone"}
     assert env.upstream.requests[-1].url.path == "/agent"
     assert "authorization" not in env.upstream.requests[-1].headers
 
 
 def test_agent_without_session_id_sends_none(env):
     env.client.post("/phone/v1/agent", headers=env.auth, json={"prompt": "hi", "session_id": None})
-    assert env.upstream.body() == {"prompt": "hi", "debug": False}
+    assert env.upstream.body() == {"prompt": "hi", "debug": False, "origin": "phone"}
 
 
 def test_agent_sse_passes_through_in_order(env):
@@ -881,3 +884,58 @@ def test_forwarded_requests_carry_the_gateway_link_key(tmp_path, monkeypatch):
 def test_without_a_link_key_no_header_is_sent(env):
     env.client.get("/phone/v1/sessions", headers=env.auth)
     assert "x-harbor-gateway-key" not in env.upstream.requests[-1].headers
+
+
+# ---------------------------------------------------------------- origin of a turn (app control)
+
+def _request(headers):
+    from starlette.requests import Request
+    return Request({"type": "http", "method": "POST", "path": "/agent",
+                    "headers": [(k.lower().encode(), v.encode()) for k, v in headers]})
+
+
+APP_KEY = "a" * 64          # invented
+LINK_KEY = "b" * 64         # invented
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_a_turn_is_on_this_mac_only_when_it_came_in_with_the_app_key(monkeypatch, required):
+    from service import credential_pipe, main
+    monkeypatch.setattr(credential_pipe, "app_key_state", lambda: (required, APP_KEY if required else None))
+    app_key = ("x-harbor-app-key", APP_KEY)
+    link_key = ("x-harbor-gateway-key", LINK_KEY)
+    # the phone gateway's key marks a phone turn, whatever the body says
+    assert main._asked_on_this_mac({"prompt": "x"}, _request([link_key])) is False
+    assert main._asked_on_this_mac({"prompt": "x", "origin": "mac"}, _request([link_key, app_key])) is False
+    # the gateway's own body marker still counts
+    assert main._asked_on_this_mac({"prompt": "x", "origin": "phone"}, _request([app_key])) is False
+    # the Harbor app's key: this Mac
+    assert main._asked_on_this_mac({"prompt": "x"}, _request([app_key])) is True
+    # no key at all: this Mac only when the backend requires none (started by hand, tests)
+    assert main._asked_on_this_mac({"prompt": "x"}, _request([])) is (not required)
+
+    assert main._asked_on_this_mac({"prompt": "x"}, _request([("x-harbor-app-key", "c" * 64)])) is (not required)
+    # an in-process call (no HTTP request)
+    assert main._asked_on_this_mac({"prompt": "x"}, None) is True
+
+
+def test_the_icloud_relay_marks_its_turns_as_phone_turns(monkeypatch):
+    # The Mac app itself posts an iPhone's request from the iCloud relay to /agent, and the app
+    # adds its own key to every local request, so the body marker is all that says "phone"
+    # (review 14: without it "File > New" from a phone away from home reached the front app).
+    import re
+    source = (Path(__file__).resolve().parents[1] / "app/Sources/HarborApp/PhoneICloudRelay.swift").read_text()
+    posts = source.index('appendingPathComponent("agent")')       # the one request to /agent
+    assert source.count('appendingPathComponent("agent")') == 1
+    run = source[source.rindex("func runAgent(", 0, posts):posts]
+    literal = re.search(r"var body: \[String: Any\] = \[(.*?)\]\n", run, re.S).group(1)
+    assert '"origin": "phone"' in literal
+    # nothing in the file sets the marker from elsewhere or takes it out
+    assert 'body["origin"]' not in source and 'forKey: "origin"' not in source
+    from service import credential_pipe, main
+    monkeypatch.setattr(credential_pipe, "app_key_state", lambda: (True, APP_KEY))
+    app_key = ("x-harbor-app-key", APP_KEY)
+    relayed = {"prompt": "File > New", "debug": False, "origin": "phone", "session_id": "s1"}
+    assert main._asked_on_this_mac(relayed, _request([app_key])) is False
+    # the same request without the marker would count as this Mac: the marker is what holds
+    assert main._asked_on_this_mac({"prompt": "File > New", "debug": False}, _request([app_key])) is True

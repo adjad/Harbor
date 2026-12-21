@@ -2187,3 +2187,29 @@ def test_pytest_unconfigure_goes_through_the_clean_up_helper():
     import inspect
     source = inspect.getsource(_root_conftest().pytest_unconfigure)
     assert "_clean_up_after(_stop_background_writers, _PYTEST_STATE.cleanup)" in source
+
+
+def test_app_control_model_calls_are_never_recorded(log, monkeypatch):
+    """App control's inner model reads another app's window, field values included
+    (service/screen/host.py LocalCompleter): nothing of it may reach the use log."""
+    from service.screen import host
+    seen = {}
+
+    async def fake_chat(self, model, msgs, **k):
+        seen.update(k)
+        return {"choices": [{"message": {"role": "assistant", "content": "press 3"}}]}
+    monkeypatch.setattr(OMLXClient, "_chat", fake_chat)
+    window = [{"role": "system", "content": "You use the app in front."},
+              {"role": "user", "content": 'Mail\n2 field "To:" ="ada@example.test"\nRequest: click Send'}]
+
+    async def run():
+        with cloud_mask.conversation("conv-1"):
+            return await host.LocalCompleter(_client(), "gemma")(window, grammar="", max_tokens=40)
+    assert asyncio.run(run()).text == "press 3"
+    use_log.flush()
+    assert _lines(log) == [] and not log.exists()
+    assert "record_use" not in seen                        # the switch never reaches the engine
+    # The same client and conversation still record an ordinary Ask exchange.
+    _fake_engine(monkeypatch)
+    _ask(_client(), MSGS)
+    assert len(_lines(log)) == 1

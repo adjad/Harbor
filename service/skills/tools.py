@@ -320,7 +320,39 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
 
     run._harbor_completion = _COMPLETION_TOKEN
     run._harbor_tool_name = name
+    # Where a bundled skill's tool comes from, set only here and only when the
+    # skill was loaded from BUNDLED_SKILLS_DIR (skills._scan). Read by
+    # bundled_skill_tool; a skill cannot set it, whatever its frontmatter says.
+    run._harbor_bundled_dir = skill_dir if bundled else None
     return run
+
+
+def bundled_skill_tool(name: str, folder: str) -> bool:
+    """Whether REGISTRY[name] is the tool of that name from the skill that ships
+    inside Harbor in BUNDLED_SKILLS_DIR/<folder>, as loaded now.
+
+    False for a same-named tool from a user-installed or imported skill, for a
+    user's own copy of a bundled skill (it loads with bundled=False), and for
+    anything this module did not build. policy.bundled_control keys on this."""
+    tool = REGISTRY.get(name)
+    if tool is None or not authentic_completion_tool(tool):
+        return False
+    where = getattr(tool.func, "_harbor_bundled_dir", None)
+    if where is None:
+        return False
+    from service import skills as _skills
+    try:
+        expected = (Path(_skills.BUNDLED_SKILLS_DIR) / folder).resolve()
+        if Path(where).resolve() != expected:
+            return False
+    except (OSError, RuntimeError):
+        return False
+    loaded = next((s for s in _skills.all_skills().values()
+                   if _skills._same_path(s.path, expected)), None)
+    return bool(loaded is not None and loaded.bundled and not loaded.from_user_folder
+                and loaded.enabled and not loaded.error
+                and any(isinstance(spec, dict) and str(spec.get("name") or "").strip().lower() == name
+                        for spec in loaded.tools))
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:

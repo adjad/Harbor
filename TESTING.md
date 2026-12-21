@@ -250,6 +250,7 @@ Test the same prompts across modes.
 | `system_read` | "what's my volume at" / "what's my battery health" | allowed always; battery health via `ioreg`, not misread `pmset` log noise |
 | `system_write` | "set my volume to 20" / "turn wifi off" | auto-runs in full-access; confirm prompt with full-access off |
 | `app_control` | "open Safari" / "quit TextEdit" / "play some music" | auto-runs in full-access; confirm prompt with full-access off; Spotify vs Apple Music routed correctly by name |
+| `screen_control` (`use_app`) | with App control on: "click Export" in Preview / "type hello in the search field" | the first use of each app asks (Always allow remembers it); a send, delete, pay or submit step asks every time, even in full-access; off or in view-only it is refused; after a mail, page or window was read in the turn, the call itself asks |
 | `network_active` | "run a speed test" | **always** confirms, even in full-access |
 | `web_read` | "what's the weather in Austin" / "bitcoin price" / "what's Vicor Corp's stock at" (needs ticker resolution first) / "what's in the news about AI" | auto-runs (GET only); company-name-to-ticker two-step actually happens instead of a guessed symbol |
 | `codegen` | "write a python function to reverse a linked list" | no confirmation, code shown inline |

@@ -58,9 +58,9 @@ _log = logging.getLogger(__name__)
 # skill and MCP runtimes, which never start in a remote-only build (and their
 # content must not leave the Mac). Everything else is left to the normal
 # safety policy, never to this list. Email attachments stay too: their contents
-# must not leave the Mac.
+# must not leave the Mac. So does what app control reads from a window (use_app).
 _REMOTE_EXCLUDED = frozenset({"create_tool", "use_skill", "harbor_skills", "harbor_mcp",
-                              "read_email_attachments", "read_message_attachments"})
+                              "read_email_attachments", "read_message_attachments", "use_app"})
 
 # Every limit the user's profile must state, with the range Harbor accepts.
 LIMITS = {

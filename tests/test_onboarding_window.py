@@ -103,8 +103,9 @@ def test_prompts_only_follow_a_click():
 def test_screen_recording_and_accessibility_prompt_only_from_a_click():
     """Screen Recording and Accessibility show macOS's question only inside
     Permissions' request functions, once (then the Settings page), and those are
-    called only from a click: the setup window's row, More Access…'s button, and
-    the search panel's button. PageReader's own prompt is never called."""
+    called only from a click: the setup window's row, More Access…'s button, the
+    search panel's button, and the Allow… button on app control's settings page.
+    PageReader's own prompt is never called."""
     sources = _sources()
     perms = sources["Permissions.swift"]
     screen = _body(perms, "static func requestScreenRecording()")
@@ -121,7 +122,11 @@ def test_screen_recording_and_accessibility_prompt_only_from_a_click():
         assert "PageReader.requestAccessibility(" not in text, name
     # Who may call Permissions' two requests (or request(_ extra), which wraps them).
     callers = {name: len(EXTRA_REQUESTS.findall(text)) for name, text in sources.items() if EXTRA_REQUESTS.search(text)}
-    assert set(callers) == {"Permissions.swift", "FirstRunSetupView.swift", "SearchPanel.swift"}, callers
+    app_control = "NotchSettings/NotchSettingsAppControl.swift"
+    assert set(callers) == {"Permissions.swift", "FirstRunSetupView.swift", "SearchPanel.swift", app_control}, callers
+    # App control's settings page asks from its own Allow… button and nowhere else.
+    assert callers[app_control] == 1
+    assert len(EXTRA_REQUESTS.findall(_body(sources[app_control], 'NotchSettingsChrome.pill("Allow…", primary: true)'))) == 1
     assert len(EXTRA_REQUESTS.findall(_body(perms, "static func request(_ extra: Extra)"))) == callers["Permissions.swift"] == 2
     setup = sources["FirstRunSetupView.swift"]
     request = _body(setup, "func request(_ item: Item) async")

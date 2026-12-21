@@ -1613,6 +1613,7 @@ async def _compound_route(text: str, *, clauses: tuple[str, ...] | None = None,
         "messages_send", "messages_write", "network_active", "network_write",
         "notes_write", "scheduled_send", "shell", "system_write",
         "timer_write", "tool_authoring", "chats_send", "browser_action",
+        "screen_control",
     })
     broad_action = re.compile(
         r"\b(?:add|append|archive|cancel|clear|complete|copy|create|delete|"

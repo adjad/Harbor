@@ -411,6 +411,11 @@ def _linux_host() -> bool:
     return hostplatform.IS_LINUX
 
 
+def _digest_names(digest: str | None, tool: str) -> bool:
+    """A stored turn's tool digest ("use_app, open_app") names `tool`."""
+    return tool in {part.strip() for part in str(digest or "").split(",")}
+
+
 def _fresh_personal_scope(prompt: str, last_tools: str) -> dict | None:
     """What personal source this answer must be read from, or None where this computer has
     no such source to read (a Linux Harbor with no calendar, say; never a Mac)."""
@@ -980,6 +985,8 @@ from service.memory_saver_api import native_only, router as memory_saver_router
 app.include_router(memory_saver_router)
 from service.use_log_api import router as use_log_router
 app.include_router(use_log_router)
+from service.screen.api import router as app_control_router  # noqa: E402
+app.include_router(app_control_router)   # Settings: App control
 from service.corpus import router as corpus_router
 app.include_router(corpus_router)
 from service.corpus_prompts import router as corpus_prompts_router
@@ -3300,8 +3307,40 @@ def _task_step_tool(plan, call_id: str) -> str:
                  if f"task_{plan.id}_{step.id}_{plan.revision}" == call_id), "")
 
 
+async def _instant_tool_call(client, model, prompt, emit, approver, tool_name, tool_args, reply, debug):
+    """One instant command's tool call (service/router/instant.py): the named tool with
+    the arguments read from the person's words, through the same policy, approval and
+    receipt path as any tool call, with no model step before it and none of the saved
+    context a model would need."""
+    return await run_agent(
+        client, model, [{"role": "user", "content": prompt}], emit, approver,
+        tools=[tool_name], direct_calls=[(tool_name, tool_args)],
+        instant_reply=reply, include_identity_context=False,
+        include_memory_context=False, debug=debug)
+
+
+def _asked_on_this_mac(body: dict[str, Any], request: Request | None) -> bool:
+    """Whether app control may run for this /agent turn: only a turn asked on this Mac.
+
+    Taken from how the request came in, not only from the body: a request that
+    carries the phone gateway's link key (service/gateway_link.py) is a phone turn,
+    and while the backend requires the Harbor app's per-launch key, only a request
+    holding that key counts as this Mac. The gateway's own body marker
+    (`"origin": "phone"`) is honoured too. An in-process call (no HTTP request) is
+    this Mac."""
+    if body.get("origin") == "phone":
+        return False
+    if request is None:
+        return True
+    from service.gateway_link import GATEWAY_KEY_HEADER
+    from service.local_http import app_key_problem
+    if request.headers.getlist(GATEWAY_KEY_HEADER):
+        return False
+    return app_key_problem("/agent", request.headers) is None
+
+
 @app.post("/agent")
-async def agent(body: dict[str, Any]):
+async def agent(body: dict[str, Any], request: Request = None):
     """Route the request and run it, streaming events over SSE.
 
     Conversation continuity: pass `session_id` to continue a chat (history is
@@ -3371,6 +3410,7 @@ async def agent(body: dict[str, Any]):
                   else "[screen capture attached]" if body.get("image_source") == "screen"
                   else "[image attached]")
         stored_prompt = f"{prompt}\n{marker}" if prompt.strip() else marker
+    on_this_mac = _asked_on_this_mac(body, request)
     test_mode = bool(body.get("test_mode"))
     force_cloud = bool(body.get("force_cloud"))
     cloud_consent_confirmed = bool(body.get("cloud_consent_confirmed"))
@@ -4112,6 +4152,53 @@ async def agent(body: dict[str, Any]):
                 turn_client = TurnInferenceClient(
                     client, (lambda: _prepare_remote_inference(client))
                     if remote_only_profile() is not None else ensure_omlx, emit=emit)
+            # INSTANT COMMANDS (service/router/instant.py): "mute", "next song",
+            # "open Safari" name one tool call outright. It runs through run_agent's
+            # direct dispatch (policy, card, execution, audit) and answers from its
+            # result, with no model call. Only a fresh message in a plain state.
+            from service.router import instant
+            from service.safety.policy import read_only as _view_only, review_only as _review_run
+            from service.memory.subject import awaiting_send as _awaiting_send
+            instant_turn_open = instant.enabled() and instant.turn_allows(
+                    test_mode=test_mode, attachments=vision_media, picture=picture_reading is not None,
+                    review=_review_run(), read_only=_view_only(),
+                    last_assistant=last_assistant,
+                    pending_card=any(s.get("sid") == sid and getattr(s.get("approver"), "_pending", None)
+                                     for key, s in list(SESSIONS.items()) if key != req_id),
+                    task=existing_task, workflow=latest_workflow,
+                    awaiting_send=bool(sess and _awaiting_send(store, sid)),
+                    awaiting_forget=bool(forget_listed), active_skill=active_skill,
+                    unresolved_action=bool(sess and store.unresolved_action(sid)),
+                    pending_effects=bool(pending_model_effects), literal_envelope=literal_envelope,
+                    remote_only=remote_only_profile() is not None,
+                    owner_question=task_owner_verdict != "none" or owned_inference_client is not None)
+            if instant_turn_open:
+                from service.tools.registry import REGISTRY as _instant_registry
+                instant_tools = {name for name, tool in _instant_registry.items()
+                                 if not tool.unavailable_reason and name not in model_led_forbidden}
+                found = instant.match(prompt, tools=instant_tools,
+                                      app_control=instant.app_control_enabled(),
+                                      known_apps=instant.installed_app_names,
+                                      conversation=bool(last_assistant))
+                if found is not None:
+                    if trace is not None:
+                        trace.event("routed", route_source="instant")
+                    instant_model = model_led_target.model if model_led_turn else role_to_model("agent")
+
+                    async def instant_dispatch(tool_name, tool_args, reply, final):
+                        return await _instant_tool_call(
+                            turn_client, instant_model, prompt,
+                            emit if final else instant.quiet(emit), approver,
+                            tool_name, tool_args, reply, debug)
+                    said = await instant.run(found, instant_dispatch, emit)
+                    persist_user_turn()
+                    store.add_turn(sid, "assistant", captured["text"] or said,
+                                   tool_digest=", ".join(dict.fromkeys(captured["tools"])) or None)
+                    assistant_reply_stored = True
+                    if model_led_turn:
+                        from service.memory.subject import record_turn
+                        record_turn(store, sid, captured["tool_calls"], captured["tool_results"])
+                    return
             # Optional embedding/reranker routing needs the engine before it
             # can retrieve a menu. The default lexical provider uses no model;
             # leave it cold until a real generation is needed.
@@ -4745,6 +4832,9 @@ async def agent(body: dict[str, Any]):
                                                              if ask_quality else None),
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
+                                        instant_turn_open=bool(instant_turn_open and model_led_turn
+                                                               and not test_mode),
+                                        app_turn_before=_digest_names(last_tools, "use_app"),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
                                         fresh_personal_scope=(_fresh_personal_scope(prompt, last_tools or "")
                                                               if model_led_turn else None),
@@ -5056,8 +5146,12 @@ async def agent(body: dict[str, Any]):
     async def runner():
         from service.inference.power_tier import CHAT, power_tier
         from service.safety.cloud_mask import conversation as cloud_mask_conversation
+        from service.screen.turn import started_here as app_control_started_here
         # A cloud model's identifier placeholders are numbered per conversation.
-        with diagnostics.use(trace), power_tier(CHAT), cloud_mask_conversation(sid):
+        # App control runs only for a turn asked on this Mac (_asked_on_this_mac:
+        # the key the request came in with, and the gateway's own marker).
+        with diagnostics.use(trace), power_tier(CHAT), cloud_mask_conversation(sid), \
+                app_control_started_here(on_this_mac):
             if not test_mode:
                 from service.inference.use_log import note_user_message
                 note_user_message(sid, prompt)     # links to this conversation's last exchange

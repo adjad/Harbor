@@ -1,8 +1,11 @@
 """The bundled mac-controls skill: volume, mute, lock and playback.
 
 These replaced the get_volume/set_volume/lock_screen/music built-ins removed in
-PR #224. As skill tools (category skill_tool) they are confirmed in the default
-mode, allowed in full-access mode and denied in view-only mode, and their script accepts only a closed set of words or a 0-100 integer, because the
+PR #224. They are skill tools (category skill_tool). Volume, mute and playback
+calls with in-range arguments run without a card in the default and full access
+modes, and view-only refuses the ones that change something (policy.bundled_control,
+owner decision 2026-12-18); every other call, and mac_lock_screen always, asks.
+Their script accepts only a closed set of words or a 0-100 integer, because the
 values end up inside AppleScript source — a second interpreter that the skill
 runner's one-argv-word rule does not protect.
 
@@ -83,20 +86,36 @@ def test_runner_reports_a_rejected_level_without_acting(loaded, monkeypatch) -> 
     assert "0 to 100" in out
 
 
-@pytest.mark.parametrize("read_only,full_access,tier", [
-    (False, False, "CONFIRM"), (False, True, "CONFIRM"), (True, False, "DENY")])
+# The tier of each tool's typical call in each mode. Before the owner's
+# 2026-12-18 decision every call asked even with full access; now only the lock,
+# and any call whose arguments are not one of the fixed values, still does.
+_CALLS = {"mac_get_volume": {}, "mac_set_volume": {"level": 40}, "mac_mute": {"state": "on"},
+          "mac_media": {"action": "pause"}, "mac_lock_screen": {}}
+_TIERS = {
+    (False, False): {"mac_get_volume": "ALLOW", "mac_set_volume": "ALLOW", "mac_mute": "ALLOW",
+                     "mac_media": "ALLOW", "mac_lock_screen": "CONFIRM"},
+    (False, True): {"mac_get_volume": "ALLOW", "mac_set_volume": "ALLOW", "mac_mute": "ALLOW",
+                    "mac_media": "ALLOW", "mac_lock_screen": "CONFIRM"},
+    (True, False): {"mac_get_volume": "ALLOW", "mac_set_volume": "DENY", "mac_mute": "DENY",
+                    "mac_media": "DENY", "mac_lock_screen": "DENY"},
+}
+
+
+@pytest.mark.parametrize("read_only,full_access", [(False, False), (False, True), (True, False)])
 def test_policy_tier_follows_the_access_mode(loaded, monkeypatch, tmp_path,
-                                             read_only, full_access, tier) -> None:
-    # Pins what each mode actually does. Skill tools ask even with full access
-    # (policy._ALWAYS_CONFIRM_EXTENSION, Release Auditor rc1 follow-up d).
+                                             read_only, full_access) -> None:
     from service.safety import grants, policy
     monkeypatch.setattr(grants, "GRANTS_PATH", tmp_path / "grants.json")
     monkeypatch.setattr(grants, "_CACHE", {})
     monkeypatch.setattr(policy, "_FULL_ACCESS", full_access, raising=False)
     monkeypatch.setattr(policy, "_READ_ONLY", read_only, raising=False)
     for name in TOOLS:
-        decision = policy.decide(REGISTRY[name].category, {}, tool=name)
-        assert decision.tier.name == tier, (name, decision)
+        decision = policy.decide(REGISTRY[name].category, _CALLS[name], tool=name)
+        assert decision.tier.name == _TIERS[(read_only, full_access)][name], (name, decision)
+    if not read_only:
+        # A call with no arguments is not one of the fixed values: it asks.
+        for name in ("mac_set_volume", "mac_mute", "mac_media"):
+            assert policy.decide("skill_tool", {}, tool=name).tier.name == "CONFIRM", name
     assert "asks the user to confirm first, as every skill tool does" not in loaded["mac-controls"].body
 
 

@@ -23,6 +23,12 @@ final class HarborWindowController {
     init(backend: ChatBackend, launchers: ChatLaunchers, debug: @escaping () -> Bool = { false }) {
         store = ChatStore(backend: backend, debug: debug)
         self.launchers = launchers
+        // App control put the app it uses over this window; its card is here, so
+        // the window comes forward for it. The next step gives that app the front again.
+        store.appControlCardShown = { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.present()
+        }
     }
 
     /// On screen or in the Dock, and not closing.
