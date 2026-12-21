@@ -221,6 +221,33 @@ def test_forget_keeps_a_memory_changed_since_it_was_shown(world):
     assert facts.get(fid)['status'] == 'forgotten'
 
 
+def test_forget_keeps_a_memory_replaced_since_and_its_replacement(world):
+    facts, client, _ = world
+    old = facts.add('I work at Acme.')['id']
+    shown = facts.get(old)['updated_at']
+    # The user corrects it in Ask before the Forget lands: a new memory supersedes it.
+    new = facts.add('I work at Beta.', origin='automatic', evidence=chat_evidence('I work at Beta.'))['id']
+    facts.review(new, 'confirm', supersedes_id=old)
+    assert facts.get(old)['status'] == 'superseded'
+    late = client.delete(f'/memory/facts/{old}', params={'expect_updated_at': shown})
+    assert late.status_code == 409
+    assert facts.get(new)['status'] == 'active' and facts.get(new)['text'] == 'I work at Beta.'
+    # Mail memory retiring the slot in favour of a newer fact does the same.
+    a = facts.add('I live in Porto.', origin='mail', subject='user', predicate='residence',
+                  evidence=[{**mail_evidence(1, 'I live in Porto.')[0], 'source_id': 'acct-test:p'}])['id']
+    a_version = facts.get(a)['updated_at']
+    b = facts.add('I live in Braga.', origin='mail', subject='user', predicate='residence',
+                  evidence=[{**mail_evidence(1, 'I live in Braga.')[0], 'source_id': 'acct-test:b'}])['id']
+    facts.retire_slot('user', 'residence', keep_id=b)
+    assert client.delete(f'/memory/facts/{a}', params={'expect_updated_at': a_version}).status_code == 409
+    assert facts.get(b)['status'] == 'active'
+    # Already forgotten: a quiet no-op, not an error.
+    gone = facts.add('I prefer chai.', 'preference')['id']
+    v = facts.get(gone)['updated_at']
+    facts.delete(gone)
+    assert client.delete(f'/memory/facts/{gone}', params={'expect_updated_at': v}).json() == {'ok': False}
+
+
 def test_storage_route_is_the_banner(world):
     _, client, _ = world
     assert client.get('/memory/storage').json()['line'] == 'Stored locally on your Mac · Never sent to cloud models'

@@ -534,10 +534,15 @@ final class MemoryForgetQueue: ObservableObject {
         let outcome = await send(id, version: job.version)
         sending.remove(id)
         switch outcome {
-        case .done, .kept:
+        case .done, .kept, .refused:
             jobs.removeValue(forKey: id)
-            if outcome == .kept { error = "That memory changed since you chose Forget, so it was kept." }
-            else { NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil) }
+            switch outcome {
+            case .kept: error = "That memory changed since you chose Forget, so it was kept."
+            case .refused: error = "Harbor couldn't forget that memory, so it was kept."
+            default:
+                if !jobs.values.contains(where: { $0.attempts > 0 }) { error = "" }
+                NotificationCenter.default.post(name: .harborForgetChatDebugArchive, object: nil)
+            }
             save()
             NotificationCenter.default.post(name: .harborMemoryForgetSettled, object: nil)
         case .failed(let why):
@@ -550,7 +555,7 @@ final class MemoryForgetQueue: ObservableObject {
         }
     }
 
-    private enum Outcome: Equatable { case done, kept, failed(String) }
+    private enum Outcome: Equatable { case done, kept, refused, failed(String) }
 
     private func send(_ id: Int, version: Double?) async -> Outcome {
         var components = URLComponents()
@@ -565,6 +570,7 @@ final class MemoryForgetQueue: ObservableObject {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(code) { return .done }
             if code == 409 { return .kept }
+            if (400..<500).contains(code) { return .refused }   // retrying can't help: settle, show it again
             return .failed("Harbor couldn't forget that memory yet; it will try again.")
         } catch {
             return .failed("Harbor couldn't forget that memory yet; it will try again.")
@@ -583,16 +589,22 @@ final class MemoryForgetQueue: ObservableObject {
     }
 
     /// Forgets saved by a Harbor that ended before they settled: sent when their time is up.
+    /// Each entry on its own, so one bad entry loses nothing else. A bare time is an
+    /// entry saved before versions were (no version: forgotten as it stands).
     private func resumeSaved() {
-        guard let saved = defaults.dictionary(forKey: Self.savedKey) as? [String: [String: Double]] else {
-            defaults.removeObject(forKey: Self.savedKey)
-            return
-        }
-        for (key, entry) in saved {
+        guard let saved = defaults.dictionary(forKey: Self.savedKey) else { return }
+        for (key, value) in saved {
             guard let id = Int(key), id > 0, jobs[id] == nil else { continue }
-            jobs[id] = Job(due: entry["due"] ?? 0, version: entry["version"])
+            if let entry = value as? [String: Double] {
+                jobs[id] = Job(due: entry["due"] ?? 0, version: entry["version"])
+            } else if let due = value as? Double {
+                jobs[id] = Job(due: due, version: nil)
+            } else {
+                continue
+            }
             schedule(id)
         }
+        save()
     }
 }
 
