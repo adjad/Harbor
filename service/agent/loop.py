@@ -3804,8 +3804,9 @@ async def run_agent(
                                              managed=bool(getattr(client, "managed", False)))
     except Exception:  # noqa: BLE001
         _mail_facts_ride = False
-    from service.memory.retrieval import mail_facts_allowed
+    from service.memory.retrieval import mail_facts_allowed, memory_allowed
     mail_facts_allowed.set(_mail_facts_ride)   # the recall tool follows the same rule
+    memory_allowed.set(_profile_rides)         # and the memory tools the profile's
     if not public_web_synthesis and include_identity_context:
         try:
             from service.memory.identity import identity_prompt_block
@@ -4017,8 +4018,10 @@ async def run_agent(
         if not isinstance(symbols, list):
             return args  # Existing schema validation rejects malformed calls.
         return {**args, "symbols": permitted_stock_symbols(memory_query, symbols)}
+    # Remembered facts ride only where the profile may (_profile_rides): never to a
+    # role bound to an optional cloud model.
     memory_hint = (prompt_blocks.memory_block(query=memory_query, mail_facts=_mail_facts_ride)
-                   if include_memory_context and not public_web_synthesis else "")
+                   if include_memory_context and not public_web_synthesis and _profile_rides else "")
 
     if model_led_discovery and memory_hint:
         private_shell_read_only = True

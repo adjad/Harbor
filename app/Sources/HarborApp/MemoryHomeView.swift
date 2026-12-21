@@ -19,6 +19,7 @@ struct MemoryHomeView: View {
                     Text("What Harbor knows about you, and where it learned it.")
                         .font(.harbor(.body, on: .window)).foregroundStyle(ChatTheme.text3)
                 }
+                MemoryStorageBanner()
                 Picker("Memory", selection: $navigation.memoryTab) {
                     ForEach(HarborRoute.MemoryFocus.allCases, id: \.self) { tab in
                         Text(tab == .review && unreviewed > 0 ? "Review · \(unreviewed)" : tab.title).tag(tab)

@@ -407,6 +407,10 @@ class FactStore:
             row = self.get(fid)
             if not row or row['status'] == 'forgotten':
                 return False
+            if self._fts:
+                # Set when the store opens too; again here so that no forget can run on an
+                # index whose secure-delete was lost (a rebuilt or restored file).
+                secure_delete_fts(self._db, 'memory_fact_fts')
             # Forget the entire correction family, including historical wording.
             pending, visited = [fid], set()
             while pending:
@@ -422,6 +426,24 @@ class FactStore:
                 self._db.execute('DELETE FROM memory_evidence WHERE fact_id=?', (current,))
                 self._db.execute("UPDATE facts SET text='',explanation='',subject='',predicate='',object='',status='forgotten',pinned=0 WHERE id=?", (current,))
             return True
+
+    def delete_unchanged(self, fid, updated_at=None):
+        """delete(fid), only if the memory is still the active version the caller showed
+        (`updated_at`, when given): "changed" when it was edited, saved again or replaced
+        since; False when it is already gone."""
+        with self._write():
+            row = self._db.execute('SELECT status,updated_at FROM facts WHERE id=?', (fid,)).fetchone()
+            if not row or row['status'] == 'forgotten':
+                return False
+            # With a version (the Memory window's Forget of an active memory): a memory
+            # replaced since (superseded, or back under review) is kept, since forgetting
+            # it now would take its whole correction family, the newer words included; so
+            # is one edited or saved again. A version that isn't a number never matches.
+            # Without one (Forget on a correction or a proposal in the lists) it goes.
+            if updated_at is not None and (row['status'] != 'active'
+                                           or not abs(float(row['updated_at']) - float(updated_at)) <= 1e-3):
+                return 'changed'
+            return self.delete(fid)
 
     def delete_only_match(self, query):
         """`forget`'s rule: delete when exactly ONE memory has every word of the query (with its
@@ -455,6 +477,73 @@ class FactStore:
         targets = [r for r in self.search(query, 1000) if names_all_terms(query, r['text'])]
         with self._write():
             return sum(self.delete(r['id']) for r in targets)
+
+    def edit(self, fid, text, category=None):
+        """The user's own rewrite of an active memory, in place: the id stays, so the
+        Memory window (and anything else holding the id) keeps pointing at it. The fact becomes
+        the user's (pinned, reviewed), so no background extractor replaces it; its
+        origin stays, so a fact learned from mail stays local. The old wording is blocked
+        for extractors (its fact key and whole-sentence key, not fragments: the new
+        wording may contain the old), and the search index forgets it (secure-delete).
+        Its sources are not blocked: an edit is a correction, not a forget. The old
+        explanation and object go, since they may repeat the old wording; the evidence
+        rows stay, as the record of where it came from, and Forget is what removes them.
+        A rewording that no longer names a slot ("Employer: X" for "I work at X") keeps
+        the slot it had."""
+        text = _clean(text or '')
+        if not text or len(text) > 1000:
+            raise ValueError('A memory needs 1-1000 characters')
+        if category is not None and category not in CATEGORIES:
+            raise ValueError('Invalid memory category')
+        with self._write():
+            row = self.get(fid)
+            if not row or row['status'] != 'active':
+                return None
+            category = category or row['category']
+            key = _key(text)
+            if key != row['fact_key']:
+                other = self._db.execute(
+                    "SELECT id FROM facts WHERE fact_key=? AND id!=? AND status IN ('active','proposed','deferred')",
+                    (key, fid)).fetchone()
+                if other:
+                    raise ValueError('That memory is already saved')
+                self._db.execute('INSERT OR IGNORE INTO memory_suppression VALUES(?,?)', ('fact', row['fact_key']))
+                # The old wording only (its fact key): a correction, not a forget. No quote
+                # key, which would block every sentence of its email or chat turn too; its
+                # sources stay open, so a person or other fact from them is still learned.
+                # Typing the old words again later is the user's own save, as with add().
+                self._db.execute("DELETE FROM memory_suppression WHERE kind='fact' AND value=?", (key,))
+            if self._fts:
+                secure_delete_fts(self._db, 'memory_fact_fts')
+            subject, predicate = claim_slot(text)
+            if not subject:
+                subject, predicate = row['subject'], row['predicate']
+            # Mail memory reads its own marker in the explanation (profile_facts.learned_from_mail).
+            mail_marker = 'Learned from your mail'
+            explanation = mail_marker + '.' if row['explanation'].startswith(mail_marker) else ''
+            self._db.execute('''UPDATE facts SET text=?,category=?,fact_key=?,subject=?,predicate=?,
+                object='',explanation=?,pinned=1,reviewed=1,updated_at=? WHERE id=?''',
+                (text, category, key, subject, predicate, explanation, time.time(), fid))
+            return self.get(fid)
+
+    def overview_rows(self):
+        """Every active memory with what the Memory overview shows of its sources:
+        the newest evidence's type and time, the evidence count, and every source type
+        behind it. One read; no quote leaves this method."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(
+                "SELECT * FROM facts WHERE status='active' ORDER BY pinned DESC,updated_at DESC,id DESC")]
+            evidence = {}
+            for e in self._db.execute(
+                    '''SELECT e.fact_id,e.source_type,e.observed_at FROM memory_evidence e
+                       JOIN facts f ON f.id=e.fact_id WHERE f.status='active' ORDER BY e.observed_at,e.id'''):
+                evidence.setdefault(e['fact_id'], []).append((e['source_type'], e['observed_at']))
+        for row in rows:
+            items = evidence.get(row['id'], [])
+            row['evidence_count'] = len(items)
+            row['source_types'] = sorted({kind for kind, _ in items})
+            row['latest_source'] = items[-1] if items else None
+        return rows
 
     def set_pinned(self, fid, pinned):
         with self._write():
@@ -537,7 +626,7 @@ class FactStore:
         with self._write():
             rows = self._db.execute(
                 "SELECT * FROM facts WHERE subject=? AND predicate=? AND status IN ('active','proposed') "
-                "AND reviewed=0 AND origin IN ('mail','historical','connection') AND id!=?",
+                "AND reviewed=0 AND pinned=0 AND origin IN ('mail','historical','connection') AND id!=?",
                 (subject, predicate, keep_id)).fetchall()
             for row in rows:
                 # Only this wording is blocked, not its emails: the same email may also

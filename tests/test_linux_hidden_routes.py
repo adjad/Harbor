@@ -727,7 +727,8 @@ UNGATED_CHANGES = {
     "POST /meetings/{meeting_id}/windows",
     # service/memory/api.py
     "POST /memory/backfill", "POST /memory/backfill/cancel", "POST /memory/capture",
-    "POST /memory/facts", "DELETE /memory/facts/{fid}", "POST /memory/facts/{fid}/pin",
+    "POST /memory/facts", "DELETE /memory/facts/{fid}", "PATCH /memory/facts/{fid}",
+    "POST /memory/facts/{fid}/pin",
     "POST /memory/facts/{fid}/review", "POST /memory/investigations",
     "POST /memory/investigations/{jid}/cancel", "POST /memory/retry",
     # service/memory/profile_api.py

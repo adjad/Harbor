@@ -857,6 +857,9 @@ ADDITIONAL_FULL_TESTS = {
     # Mail memory's profile facts with a stand-in model, a temporary store, facts.db and settings
     # file; synthetic mail only, nothing is read from Mail and no fact reaches the real memory.
     "tests/test_mail_memory_facts.py",
+    # What Harbor knows about you: the grouped overview, edit-to-pin and Forget (secure-delete plus
+    # suppression) on a temporary facts.db with invented facts; in-process test client only.
+    "tests/test_memory_overview_and_forget.py",
     # The kept Daily Summary with an isolated file and a stand-in hub; nothing is composed, read or sent.
     "tests/test_brief_latest.py",
     # Pure identity/port policy; the shell checks skip where spawning is forbidden.

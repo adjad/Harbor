@@ -33,6 +33,10 @@ FIVE = ["get_upcoming", "add_reminder", "summarize_emails", "view_emails", "sear
 
 
 class ScriptedClient:
+    # Stands in for Harbor's own model on this Mac: remembered facts ride only where
+    # profile.may_send_to allows, and an unmarked client is an unknown target.
+    managed = True
+
     def __init__(self):
         self.requests = []
 
@@ -250,6 +254,21 @@ def test_model_led_discovery_keeps_the_skills_catalog(monkeypatch):
     assert "use_skill" not in offered  # only the discovery tool is on the table
     assert calls and calls[-1][2] is True
     assert _stable_system(client).endswith("\nIDENTITY\nMEMORY\nSKILLS")
+
+
+def test_remembered_facts_stay_off_a_model_harbor_does_not_manage(monkeypatch):
+    # A role bound to an optional cloud model (or any unknown target): the profile's
+    # rule keeps memories out of the prompt; Harbor's own model keeps them.
+    monkeypatch.setattr(config, "model_context_window", lambda model: 50_000)
+    from service.memory import profile
+    monkeypatch.setattr(profile, "_everything_host", lambda: "")
+    cloud = ScriptedClient()
+    cloud.managed = False
+    run(cloud, list(FIVE[:2]))
+    assert "\nMEMORY" not in _stable_system(cloud)
+    own = ScriptedClient()
+    run(own, list(FIVE[:2]))
+    assert "\nMEMORY" in _stable_system(own)
 
 
 def test_skills_catalog_only_when_use_skill_is_offered(monkeypatch):

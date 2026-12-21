@@ -2798,6 +2798,17 @@ def _mail_facts_ride(endpoint) -> bool:
         return False
 
 
+def _memory_rides(endpoint) -> bool:
+    """Remembered facts go where the profile may (profile.may_send_to): Harbor's own
+    model, the user's own Mac, or any model under Cloud "Everything"; never a role
+    bound to an optional cloud model. Unknown sends none."""
+    try:
+        from service.memory.profile import may_send_to
+        return bool(may_send_to(endpoint))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
@@ -4818,7 +4829,8 @@ async def agent(body: dict[str, Any]):
                     # never a role bound to an optional cloud model.
                     sysp = (ROLE_SYSTEM.get(decision.role, ROLE_SYSTEM["general"])
                             + _profile_block(target.endpoint)
-                            + memory_block(query=prompt, mail_facts=_mail_facts_ride(target.endpoint))
+                            + (memory_block(query=prompt, mail_facts=_mail_facts_ride(target.endpoint))
+                               if _memory_rides(target.endpoint) else "")
                             + (_plain_chat_skill_blocks(prompt, active_skill, role=decision.role,
                                                         literal_envelope=literal_envelope)
                                # The same rule as a tool turn's allow_skill_context:
