@@ -1,7 +1,7 @@
 {
-  "build-support/requirements-runtime.lock": "edc3644d73b2a1155820171cd93c9e5b28bfa1dbb21879f0179e47e54661e47d",
+  "build-support/requirements-runtime.lock": "044b1b0932317433b972434da1e86243f45c116bb5816f6aa2658820f44d8061",
   "build-support/requirements-test.in": "dabe53a3b9ef430fbf6a7d645d9e39b60be6aa6a05e8dc8ea5a84fff30cbf62d",
-  "build-support/requirements-test.lock": "5251c632412708b86a47a94cd8d6ec51247ef953a3f2925a5dbe2469a06394be",
+  "build-support/requirements-test.lock": "a3b6a96b483e8e864edfd70182e7aa7cd62f957cd124aaf9ba929c1a40cc755a",
   "build-support/toolchain.json": "a24ac22fffefef69357b87ae39ed20d81be13390c9efffe98e7c0c97d9520a39",
-  "requirements-runtime.txt": "be631389576514ebc0a8bc352014168c7b7da566b652c434d559089e1463c998"
+  "requirements-runtime.txt": "7be931cef5128494a341ab69fa9667898a1936164ece687c3b9ce57acc917ed6"
 }

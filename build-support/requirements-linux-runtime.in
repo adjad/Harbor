@@ -15,7 +15,7 @@ pydantic==2.13.4
 python-docx==1.2.0
 openpyxl==3.1.5
 python-pptx==1.0.2
-pypdf==6.21.4
+pypdf==7.4.2
 # Slack Socket Mode and the Discord Gateway (service/platforms), as on macOS.
 websockets==17.1
 # Linux only. Speech to text and read aloud (service/linux/voice). On a Mac, Apple's own
