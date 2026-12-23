@@ -744,8 +744,12 @@ def test_pdf_streams_are_capped_well_below_pypdfs_default():
     started = time.monotonic()
     with pytest.raises(ValueError):
         X("ops.pdf", out.getvalue())
-    import pypdf.filters
-    assert pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH == E.PDF_STREAM_BYTES
+    import pypdf
+    if hasattr(pypdf, "get_configuration"):
+        assert pypdf.get_configuration().zlib_maximum_output_length == E.PDF_STREAM_BYTES
+    else:
+        import pypdf.filters
+        assert pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH == E.PDF_STREAM_BYTES
     assert time.monotonic() - started < 20
 
 

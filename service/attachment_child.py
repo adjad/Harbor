@@ -604,13 +604,9 @@ def tiles(data: bytes, workdir: str = "") -> dict:
 def pdf_pages(data: bytes) -> dict:
     """The largest image on each of the first pages of a scanned PDF, as data URLs."""
     from PIL import Image
-    from pypdf import PdfReader, filters
+    from pypdf import PdfReader
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-    # Stream ceilings well below pypdf's 75 MB default; a scanned page is a big raster, so more than text gets.
-    for limit in ("ZLIB_MAX_OUTPUT_LENGTH", "LZW_MAX_OUTPUT_LENGTH", "RUN_LENGTH_MAX_OUTPUT_LENGTH",
-                  "JBIG2_MAX_OUTPUT_LENGTH", "MAX_DECLARED_STREAM_LENGTH", "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH"):
-        if hasattr(filters, limit):
-            setattr(filters, limit, PDF_IMAGE_STREAM_BYTES)
+    _pdf_stream_limits()
     try:
         reader = PdfReader(io.BytesIO(data))
         _unlock(reader)
@@ -688,8 +684,22 @@ def _recognition_jpeg(image, text_side: int = OCR_TEXT_SIDE) -> str:
 
 
 def _pdf_stream_limits() -> None:
-    from pypdf import filters
+    import pypdf
     # Stream ceilings well below pypdf's 75 MB default; a scanned page is a big raster, so more than text gets.
+    if hasattr(pypdf, "overwrite_configuration") and hasattr(pypdf, "get_configuration"):
+        pypdf.overwrite_configuration(
+            pypdf.get_configuration().with_overwrites(
+                zlib_maximum_output_length=PDF_IMAGE_STREAM_BYTES,
+                lzw_maximum_output_length=PDF_IMAGE_STREAM_BYTES,
+                run_length_maximum_output_length=PDF_IMAGE_STREAM_BYTES,
+                jbig2_maximum_output_length=PDF_IMAGE_STREAM_BYTES,
+                maximum_declared_stream_length=PDF_IMAGE_STREAM_BYTES,
+                array_based_stream_maximum_output_length=PDF_IMAGE_STREAM_BYTES,
+                disable_legacy_handling=True,
+            )
+        )
+        return
+    from pypdf import filters
     for limit in ("ZLIB_MAX_OUTPUT_LENGTH", "LZW_MAX_OUTPUT_LENGTH", "RUN_LENGTH_MAX_OUTPUT_LENGTH",
                   "JBIG2_MAX_OUTPUT_LENGTH", "MAX_DECLARED_STREAM_LENGTH", "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH"):
         if hasattr(filters, limit):
