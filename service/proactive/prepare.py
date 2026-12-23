@@ -332,7 +332,12 @@ async def write_draft(item: dict, method: str, reply_fn, abort, *, allowed: set[
     if local:
         built = await draft_context.build(item, now=time.time() if now is None else now, tz=tz,
                                           budget=draft_context.budget_chars(system))
-    thread, source = built if built else (f"<<<ITEM\n{raw.get('text', '')}\nITEM>>>", "")
+    sanitized_raw = guard.sanitize_untrusted_text(raw.get("text", ""))
+    thread, source = (
+        (guard.sanitize_untrusted_text(built[0]), built[1])
+        if built
+        else (f"<<<ITEM\n{sanitized_raw}\nITEM>>>", "")
+    )
     at = time.time() if now is None else now
     dates = dates_note(item, at, tz)
     material = (f"Reply to: {guard.clean(item.get('who'), 60)}\n{thread}{_notes(item) if built else ''}\n"

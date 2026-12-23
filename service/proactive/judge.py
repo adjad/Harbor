@@ -17,12 +17,13 @@ model miss never hides one.
 """
 from __future__ import annotations
 
+import inspect
 import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service.proactive import announce, guard
+from service.proactive import announce, cross_source, guard
 from service.proactive.stable import ask_key
 
 # The first number is the no-thinking budget: 8 items plus a two-sentence summary
@@ -35,6 +36,41 @@ MAX_SURVIVOR_LINES = 40
 MAX_LINE_CHARS = 260
 KINDS = ("reply", "meet", "call", "errand", "task", "read")
 _URGENCY = {"high": 0, "medium": 1, "low": 2}
+
+JUDGE_SCHEMA: dict = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "proactive_judge",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "action": {"type": "string", "enum": list(KINDS)},
+                            "why": {"type": "string"},
+                            "due": {"type": "string"},
+                            "sources": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "urgency": {"type": "string", "enum": ["high", "medium", "low"]},
+                        },
+                        "required": ["title", "action", "why", "due", "sources", "urgency"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["summary", "items"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 RULES = (
     "You pick what the user should act on next, for their daily brief. "
@@ -120,7 +156,8 @@ def build_input(survivors: list[dict], sched: dict, now: float, tz: str,
             ids[f"P{n}"] = {"kind": "calendar", "row": event}
             lines.append(f"- [P{n}] {_clock(event['when_ts'], tz, event.get('all_day'))} {guard.clean(event['title'], 80)}")
     lines += ["", "ITEMS (last 7 days):"]
-    for n, survivor in enumerate(numbered(survivors, suppressed), 1):
+    selected = numbered(survivors, suppressed)
+    for n, survivor in enumerate(selected, 1):
         item, result = survivor["item"], survivor["result"]
         ids[f"S{n}"] = {"kind": "item", "survivor": survivor}
         label = {"mail": "email", "messages": "texts", "notes": "note"}.get(item["source"], item["source"])
@@ -131,6 +168,10 @@ def build_input(survivors: list[dict], sched: dict, now: float, tz: str,
         if result.get("asks_of_me"):
             text += f" Asks: {guard.clean(result['asks_of_me'], 120)}"
         lines.append("- " + guard.clean(" · ".join(p for p in parts if p) + " — " + text, MAX_LINE_CHARS))
+    facts = cross_source.compute_facts(selected, sched, now, tz, ids=ids)
+    if facts:
+        lines += ["", "VERIFIED FACTS (computed by code — use these exact numbers and conflicts):"]
+        lines.extend(f"- {fact}" for fact in facts)
     return "\n".join(lines), ids
 
 
@@ -282,7 +323,9 @@ def action_title(kind: str, item: dict, result: dict, names: list[str]) -> str:
 def _best_quote(lines: list[str], hint: str) -> str:
     """The source line that best matches the item, copied verbatim."""
     lines = [l for l in lines or [] if not guard.source_sensitive(l)
-             and not re.search(r"details omitted", l, re.I)]   # never a withheld line on a card
+             and not re.search(r"details omitted", l, re.I)
+             and not guard.has_contact_or_link(l)
+             and not guard._INJECTION_LINE.search(l)]   # never a withheld, contact/link or injection line
     if not lines:
         return ""
     want = _content_words(guard.normalize_slang(hint))
@@ -556,6 +599,14 @@ def rank(items: list[dict], now: float) -> list[dict]:
     return sorted(items, key=key)
 
 
+def _accepts_response_format(reply_fn) -> bool:
+    try:
+        params = inspect.signature(reply_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "response_format" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 async def judge(survivors: list[dict], sched: dict, reply_fn, abort, *, now: float | None = None,
                 tz: str = "UTC", suppressed: set[str] | None = None,
                 allowed: set[str] | None = None, cached_reply: str | None = None,
@@ -575,7 +626,11 @@ async def judge(survivors: list[dict], sched: dict, reply_fn, abort, *, now: flo
         reply = cached_reply
     else:
         try:
-            reply = await reply_fn(_system(), "<<<LINES\n" + material + "\nLINES>>>", abort, TOKENS)
+            prompt = "<<<LINES\n" + material + "\nLINES>>>"
+            if _accepts_response_format(reply_fn):
+                reply = await reply_fn(_system(), prompt, abort, TOKENS, response_format=JUDGE_SCHEMA)
+            else:
+                reply = await reply_fn(_system(), prompt, abort, TOKENS)
         except Exception as exc:  # noqa: BLE001 — the rule items stand in
             from service.inference.inference_errors import is_engine_unavailable
             if is_engine_unavailable(exc):

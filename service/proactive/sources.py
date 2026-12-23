@@ -2119,6 +2119,14 @@ def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[
         rows = store.upcoming(now - 14 * 86400, days=16)
     except Exception:  # noqa: BLE001
         rows = []
+    ends_by_id: dict[str, float] = {}
+    if hasattr(store, "calendar_events_overlapping"):
+        try:
+            for row in store.calendar_events_overlapping(start, end):
+                if _finite(row.get("end_ts")) and row.get("id") is not None:
+                    ends_by_id[str(row["id"])] = float(row["end_ts"])
+        except Exception:  # noqa: BLE001
+            ends_by_id = {}
     try:
         hidden = store.hidden_commitment_ids(now)
     except Exception:  # noqa: BLE001
@@ -2136,6 +2144,11 @@ def schedule(store, now: float, tz: str, *, own: str | None = None, linked: set[
                      all_day=bool(row.get("all_day")), source=row.get("source"),
                      account=calendar_account(row, linked=linked, own=own) if row.get("source") == "calendar"
                      else own)
+        end_ts = row.get("end_ts")
+        if end_ts is None and row.get("source") == "calendar":
+            end_ts = ends_by_id.get(entry["id"])
+        if _finite(end_ts) and float(end_ts) > entry["when_ts"]:
+            entry["end_ts"] = float(end_ts)
         if not entry["title"]:
             continue
         if row.get("source") == "calendar" or row.get("kind") in ("event", "meeting"):

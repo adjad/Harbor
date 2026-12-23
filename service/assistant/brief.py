@@ -1086,7 +1086,7 @@ def _agenda(now: float) -> dict:
 
 
 def _agenda_row(item: dict, now: float, *, show_account: bool,
-                day_start: float | None = None) -> str:
+                day_start: float | None = None, overlaps: list[str] | None = None) -> str:
     when = datetime.fromtimestamp(item["when_ts"])
     delta = item["when_ts"] - now
     continued_from_prior_day = (
@@ -1133,6 +1133,11 @@ def _agenda_row(item: dict, now: float, *, show_account: bool,
     account = item.get("account_label") if item.get("source") == "google_tasks" else item.get("account")
     if show_account and account:
         extras.append(_clean(account, 24))
+    conflict_names = overlaps if overlaps is not None else item.get("overlaps")
+    if conflict_names:
+        cleaned = [_clean(name, 40) for name in conflict_names if _clean(name, 40)]
+        if cleaned:
+            extras.append(f"overlaps {', '.join(cleaned)}")
     tail = f" ({', '.join(extras)})" if extras else ""
     title = (_reminder_title(item, 90) if _is_reminder(item)
              else _clean(item["title"], 90))
@@ -1153,9 +1158,11 @@ def _schedule_section(now: float) -> str:
     states, show_account = agenda["states"], agenda["show_account"]
     lines = ["**📅 Today**"]
     if agenda["events"]:
+        from service.assistant.today import detect_overlaps
+        overlaps = detect_overlaps(agenda["events"])
         lines += [_agenda_row(item, now, show_account=show_account,
-                              day_start=day_start)
-                  for item in agenda["events"]]
+                              day_start=day_start, overlaps=overlaps.get(idx))
+                  for idx, item in enumerate(agenda["events"])]
     elif states["calendar"]["state"] == "syncing":
         lines.append("- Calendar is still syncing.")
     elif states["calendar"]["state"] == "unavailable":
@@ -2105,10 +2112,40 @@ def _first_day_section(now: float) -> str:
         return ""
 
 
+def _outage_banner(now: float) -> str:
+    """Partial-coverage notice when any daily source or connected Google mail
+    account could not be checked; empty when every source is healthy."""
+    unavailable: list[str] = []
+    try:
+        from service.assistant.sync_status import DAILY_SOURCE_IDS, source_status
+        for src in DAILY_SOURCE_IDS:
+            info = source_status(src)
+            if isinstance(info, dict) and info.get("state") == "unavailable":
+                unavailable.append(str(info.get("label") or src.title()))
+    except Exception:  # noqa: BLE001 — banner never blocks brief rendering
+        pass
+    mail_unread: list[str] = []
+    try:
+        from service.proactive import cycle
+        _read, unread_accounts, _reasons = cycle.google_mail_status(now)
+        mail_unread = [str(a) for a in unread_accounts if a]
+    except Exception:  # noqa: BLE001
+        pass
+    if not unavailable and not mail_unread:
+        return ""
+    clauses: list[str] = []
+    if unavailable:
+        clauses.append(f"Unavailable sources: {', '.join(unavailable)}")
+    if mail_unread:
+        clauses.append(f"Email accounts not checked: {', '.join(mail_unread)}")
+    return "**⚠️ Partial coverage**\n- " + "; ".join(clauses) + ". Missing items may not appear below."
+
+
 def _render_brief(now: float, messages_section: str) -> str:
-    """Greeting + the first-day note + the personal section + the three
-    sections + the sign-off. The brief's only shape."""
+    """Greeting + partial-coverage banner (when needed) + the first-day note +
+    the personal section + the three sections + the sign-off. The brief's only shape."""
     parts = [_greeting_line(now),
+             _outage_banner(now),
              _first_day_section(now),
              _keeping_in_mind(now),
              _schedule_section(now),

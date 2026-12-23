@@ -78,7 +78,7 @@ _PATH = MOE_DIR / "cache" / "mail_gists.json"
 _TIMEOUT_S = 120.0
 # Output budget when thinking is off, and for a model whose think block can't
 # be turned off (it comes out of max_tokens).
-_TOKENS = 48
+_TOKENS = 96
 _THINKING_TOKENS = 1200
 _MIN_GAP_S = 90
 _IDLE_GAP_S = 60
@@ -96,7 +96,7 @@ _MAX_LINES = 20
 # not retried until those inputs change.
 _MAX_ATTEMPTS = 2
 # The inbox summary: a short paragraph, so a bigger budget and more of the mail.
-_SUMMARY_TOKENS = 260
+_SUMMARY_TOKENS = 384
 _SUMMARY_THINKING_TOKENS = 1600
 _SUMMARY_CHARS = (40, 340)
 _SUMMARY_EMAILS = 10
@@ -752,9 +752,19 @@ def _is_unavailable_error(exc: BaseException) -> bool:
         return False
 
 
+def _is_http_400(exc: BaseException) -> bool:
+    """True when `exc` represents an HTTP 400 rejection (e.g. unsupported response_format)."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return status == 400
+
+
 async def _resident_reply(system: str, material: str, abort, *,
                           tokens: tuple[int, int] = (_TOKENS, _THINKING_TOKENS),
-                          local_only: bool = False) -> str | None:
+                          local_only: bool = False,
+                          response_format: dict | None = None) -> str | None:
     """The model's reply, or None to stand down without spending anything.
 
     Never loads or evicts: the fast-role model must already be resident, with
@@ -822,42 +832,56 @@ async def _resident_reply(system: str, material: str, abort, *,
         from service.inference.remote_policy import cloud_output_budget
         budget = cloud_output_budget(budget)        # room for a cloud model's reasoning
         from service.inference.power_tier import BRIEF, power_tier
+        chat_kwargs = dict(thinking_kwargs(model, on=False))
+        if response_format is not None:
+            chat_kwargs["response_format"] = response_format
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": material}]
         with power_tier(BRIEF):
             request = asyncio.ensure_future(client.chat(
-                model, [{"role": "system", "content": system}, {"role": "user", "content": material}],
-                max_tokens=budget, temperature=0, **thinking_kwargs(model, on=False)))
+                model, messages, max_tokens=budget, temperature=0, **chat_kwargs))
     finally:
         if request is None:
             ask_gate.release_fair(taken)
     deadline = time.monotonic() + _TIMEOUT_S
+    response = None
     try:
-        while not request.done():
-            # A turn never cancels a running call (ask_gate), nor does one that just
-            # ended: ask_busy() holds through the grace, so a turn ending between the
-            # two reads can't look like a stop. A stop that isn't a turn (Demo mode
-            # turned on, for the scheduled tick) still cancels it, so Demo mode's hold
-            # isn't stretched by a call of up to _TIMEOUT_S.
-            if abort() and not ask_gate.ask_busy():
-                request.cancel()
-                _stood_down("stopped during the call (not a turn)")
+        while True:
+            while not request.done():
+                # A turn never cancels a running call (ask_gate), nor does one that just
+                # ended: ask_busy() holds through the grace, so a turn ending between the
+                # two reads can't look like a stop. A stop that isn't a turn (Demo mode
+                # turned on, for the scheduled tick) still cancels it, so Demo mode's hold
+                # isn't stretched by a call of up to _TIMEOUT_S.
+                if abort() and not ask_gate.ask_busy():
+                    request.cancel()
+                    _stood_down("stopped during the call (not a turn)")
+                    return None
+                if time.monotonic() >= deadline:
+                    request.cancel()
+                    raise TimeoutError(f"gist reply took over {_TIMEOUT_S:.0f}s")
+                await asyncio.wait({request}, timeout=0.5)
+            try:
+                response = request.result()
+                break
+            except Exception as exc:
+                if "response_format" in chat_kwargs and _is_http_400(exc):
+                    # Older or non-xgrammar servers reject response_format with 400: retry once without it.
+                    chat_kwargs.pop("response_format", None)
+                    print("[mail_gists] server rejected response_format (HTTP 400); retrying without it", flush=True)
+                    with power_tier(BRIEF):
+                        request = asyncio.ensure_future(client.chat(
+                            model, messages, max_tokens=budget, temperature=0, **chat_kwargs))
+                    continue
+                if not _is_unavailable_error(exc):
+                    raise
+                # The engine went away, returned 404/503 (model not registered yet),
+                # or is in startup cooldown: no answer was judged, so this is a
+                # stand-down, never a failed attempt (which would let cycle/triage
+                # keep looping over every remaining item).
+                _stood_down(f"the engine isn't reachable ({type(exc).__name__})")
                 return None
-            if time.monotonic() >= deadline:
-                request.cancel()
-                raise TimeoutError(f"gist reply took over {_TIMEOUT_S:.0f}s")
-            await asyncio.wait({request}, timeout=0.5)
-        try:
-            response = request.result()
-        except Exception as exc:
-            if not _is_unavailable_error(exc):
-                raise
-            # The engine went away, returned 404/503 (model not registered yet),
-            # or is in startup cooldown: no answer was judged, so this is a
-            # stand-down, never a failed attempt (which would let cycle/triage
-            # keep looping over every remaining item).
-            _stood_down(f"the engine isn't reachable ({type(exc).__name__})")
-            return None
     finally:
-        if not request.done():
+        if request is not None and not request.done():
             request.cancel()
     choice = response["choices"][0]
     if choice.get("finish_reason") != "stop":
