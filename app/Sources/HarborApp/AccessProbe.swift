@@ -29,6 +29,25 @@ enum AccessProbe {
             case .notes: return "Notes"
             }
         }
+
+        /// The protected folder a user can grant individually in macOS 27.4+
+        /// Privacy & Security › Files & Folders (without enabling Full Disk Access).
+        var folderPath: String {
+            switch self {
+            case .messages: return "~/Library/Messages"
+            case .mail: return "~/Library/Mail"
+            case .notes: return "~/Library/Group Containers/group.com.apple.notes"
+            }
+        }
+
+        /// Short button label for copying this store's folder path.
+        var copyLabel: String {
+            switch self {
+            case .messages: return "Messages folder"
+            case .mail: return "Mail folder"
+            case .notes: return "Notes folder"
+            }
+        }
     }
 
     /// What one store said when opened.
@@ -169,9 +188,13 @@ enum AccessProbe {
     // MARK: Words
 
     /// What a partial grant says, for the permission page. Pure.
-    static func partialNote(_ unreadable: [Store]) -> String {
+    static func partialNote(_ unreadable: [Store], usesFilesAndFolders: Bool = PrivacyNames.usesFilesAndFolders) -> String {
         let names = unreadable.sorted().map(\.label)
         let list = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
+        if usesFilesAndFolders {
+            return "Harbor can read your allowed folders, but not \(list). You don't need Full Disk Access — "
+                + "add only the folders you want in Files & Folders › Harbor › + (press ⌘⇧G to enter a path)."
+        }
         return "Harbor can read some of your Mac but not \(list). Choose All Files in the page that opens."
     }
 }
@@ -195,6 +218,13 @@ enum ReopenPrompt {
     }
 
     static let title = "macOS needs Harbor to reopen"
-    static let detail = "You switched Harbor on, but macOS hasn't applied it yet. Reopen Harbor and it will."
+    static var detail: String { detail(usesFilesAndFolders: PrivacyNames.usesFilesAndFolders) }
+    static func detail(usesFilesAndFolders: Bool) -> String {
+        if usesFilesAndFolders {
+            return "If you added Messages, Mail or Notes in Files & Folders and Harbor still can't read them, "
+                + "reopen Harbor. (Desktop, Documents and Downloads only cover your files, not Messages or Mail.)"
+        }
+        return "You switched Harbor on, but macOS hasn't applied it yet. Reopen Harbor and it will."
+    }
     static let button = "Reopen Harbor"
 }

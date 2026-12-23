@@ -100,9 +100,9 @@ enum PrivacyRelaunch {
         defaults.bool(forKey: fullDiskAccessPaneKey)
     }
 
-    /// A System Settings path or URL for Full Disk Access's page, in either form. Pure.
+    /// A System Settings path or URL for Full Disk Access or Files & Folders (macOS 27.4+), in either form. Pure.
     static func isFullDiskAccessPane(_ path: String) -> Bool {
-        path.hasSuffix("?Privacy_AllFiles")
+        path.hasSuffix("?Privacy_AllFiles") || path.hasSuffix("?Privacy_FilesAndFolders")
     }
 
     static func paneOpenedAt(_ defaults: UserDefaults = .standard) -> TimeInterval? {

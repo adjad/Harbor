@@ -348,8 +348,8 @@ struct FirstRunSetupChecks {
               "Add-only is still not allowed, and its button still opens System Settings")
         check([.allowed, .notAllowed, .notOnThisMac].allSatisfy(FirstRunPermissions.isDecided)
               && ![.notAsked, .checking].contains(where: FirstRunPermissions.isDecided), "Decided means macOS has an answer")
-        check(!FirstRunPermissions.contactsUseful(messagesReadable: false) && FirstRunPermissions.contactsUseful(messagesReadable: true),
-              "Contacts waits for Messages to be readable")
+        check(FirstRunPermissions.contactsUseful(messagesReadable: false) && FirstRunPermissions.contactsUseful(messagesReadable: true),
+              "Contacts is always useful independently of Messages / Full Disk Access")
 
         // The Calendar and Reminders buttons: macOS asks once, so a turned-down row opens its page instead.
         check(FirstRunPermissions.eventKitClick(.notDetermined) == .ask
@@ -1255,9 +1255,10 @@ struct FirstRunSetupChecks {
         check(FirstRunSetup.width == 800, "800 pt wide")
         // 0.2.2 permissions audit: every row opens its own page by the current anchors, and
         // Notifications opens Harbor's own entry, not the list of every app.
+        let expectedDiskAnchor = PrivacyNames.usesFilesAndFolders ? "Privacy_FilesAndFolders" : "Privacy_AllFiles"
         let panes: [FirstRunPermissions.Item: String] = [
             .calendar: "Privacy_Calendars", .reminders: "Privacy_Reminders", .mail: "Privacy_Automation",
-            .messages: "Privacy_Automation", .fullDiskAccess: "Privacy_AllFiles", .contacts: "Privacy_Contacts",
+            .messages: "Privacy_Automation", .fullDiskAccess: expectedDiskAnchor, .contacts: "Privacy_Contacts",
             .screenRecording: "Privacy_ScreenCapture", .accessibility: "Privacy_Accessibility"]
         for item in FirstRunPermissions.Item.allCases where item != .notifications {
             let pane = FirstRunSetupView.settingsPane(item)
@@ -1599,8 +1600,8 @@ struct FirstRunSetupChecks {
         var fdaOff = everyOther
         fdaOff[.fullDiskAccess] = .notAllowed
         fdaOff[.contacts] = .notAsked
-        check(FirstRunPermissions.contactsWaits(fdaOff, messagesReadable: false),
-              "Full Disk Access still off with Messages unread: Contacts waits for it")
+        check(!FirstRunPermissions.contactsWaits(fdaOff, messagesReadable: false),
+              "Contacts is never blocked behind Full Disk Access (macOS 27.4+ per-folder access)")
         check(FirstRunPermissions.summary(fdaOff, messagesReadable: false) == "All optional · 1 still off",
               "Full Disk Access is not a setup row, so off never counts; the unasked Contacts does")
         var fdaOffContactsDone = fdaOff
@@ -1616,7 +1617,8 @@ struct FirstRunSetupChecks {
         check(!FirstRunPermissions.contactsWaits([.contacts: .allowed, .fullDiskAccess: .notAllowed], messagesReadable: false),
               "Contacts already answered never waits")
         check(FirstRunSetupView.settingsPane(.fullDiskAccess) == Permissions.fullDiskAccessPane
-              && Permissions.fullDiskAccessPane.hasSuffix("Privacy_AllFiles"), "Full Disk Access opens its own page")
+              && Permissions.fullDiskAccessPane == PrivacyNames.fullDiskAccessPane,
+              "Full Disk Access / Files & Folders opens the version-appropriate Settings page")
 
         // Screen Recording and Accessibility: rows of their own, asked once, then System Settings.
         check(FirstRunPermissions.promptOnceState(granted: true, promptedBefore: false) == .allowed

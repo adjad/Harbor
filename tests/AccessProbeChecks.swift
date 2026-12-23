@@ -48,8 +48,19 @@ struct AccessProbeChecks {
         check(P.outcome(openError: 0) == .readable && P.outcome(openError: EPERM) == .refused
                 && P.outcome(openError: EACCES) == .refused && P.outcome(openError: ENOENT) == .missing
                 && P.outcome(openError: EBUSY) == .missing, "errno to outcome: EPERM and EACCES are macOS's refusal")
-        check(P.partialNote([.mail]).contains("Mail") && P.partialNote([.mail, .notes]).contains("Mail and Notes"),
-              "the partial note names the stores")
+        check(P.partialNote([.mail], usesFilesAndFolders: false).contains("Mail")
+                && P.partialNote([.mail, .notes], usesFilesAndFolders: false).contains("Mail and Notes"),
+              "the partial note names the stores on pre-27.4")
+        check(P.partialNote([.mail, .notes], usesFilesAndFolders: true).contains("Files & Folders")
+                && !P.partialNote([.mail, .notes], usesFilesAndFolders: true).contains("Choose All Files"),
+              "macOS 27.4+ partial note points to per-folder Files & Folders, not Choose All Files")
+        check(Store.messages.folderPath == "~/Library/Messages"
+                && Store.mail.folderPath == "~/Library/Mail"
+                && Store.notes.folderPath == "~/Library/Group Containers/group.com.apple.notes",
+              "store folder paths match Apple's protected app folders")
+        check(ReopenPrompt.detail(usesFilesAndFolders: true).contains("Files & Folders")
+                && ReopenPrompt.detail(usesFilesAndFolders: true).contains("Desktop, Documents and Downloads"),
+              "macOS 27.4+ reopen detail clarifies Desktop/Documents/Downloads vs Messages/Mail/Notes")
     }
 
     /// A fake disk: `openErrors` per path (missing keys are ENOENT), `folders` listings.
@@ -125,8 +136,10 @@ struct AccessProbeChecks {
     static func reopenPromptPane() {
         for path in ["com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
                      "com.apple.preference.security?Privacy_AllFiles",
-                     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"] {
-            check(PrivacyRelaunch.isFullDiskAccessPane(path), "Full Disk Access's page: \(path)")
+                     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+                     "com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders",
+                     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"] {
+            check(PrivacyRelaunch.isFullDiskAccessPane(path), "Full Disk Access or Files & Folders page: \(path)")
         }
         for path in ["com.apple.preference.security?Privacy_Calendars", "com.apple.preference.security?Privacy_Reminders",
                      "com.apple.preference.security?Privacy_Contacts", "com.apple.preference.security?Privacy_Automation",
@@ -190,5 +203,14 @@ struct AccessProbeChecks {
         }
         check(N.era(for: v(27, 0)) == .deviceControl && N.era(for: v(27, 3)) == .accessibilityWithOverride
                 && N.era(for: v(26, 9)) == .accessibility, "the era boundaries")
+        check(!N.usesFilesAndFolders(for: v(26)) && !N.usesFilesAndFolders(for: v(27, 3))
+                && N.usesFilesAndFolders(for: v(27, 4)) && N.usesFilesAndFolders(for: v(28, 0)),
+              "Files & Folders replaces Full Disk Access deep link starting on macOS 27.4")
+        check(N.fullDiskAccess(for: v(27, 3)) == "Full Disk Access"
+                && N.fullDiskAccess(for: v(27, 4)) == "Files & Folders",
+              "disk permission name matches macOS version")
+        check(N.fullDiskAccessPane(for: v(27, 3)).hasSuffix("?Privacy_AllFiles")
+                && N.fullDiskAccessPane(for: v(27, 4)).hasSuffix("?Privacy_FilesAndFolders"),
+              "macOS 27.4+ opens Privacy_FilesAndFolders instead of blocked Privacy_AllFiles")
     }
 }
