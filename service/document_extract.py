@@ -251,12 +251,31 @@ def defuse_markers(text: str) -> str:
 _neutralise = defuse_markers
 
 
-def _pdf(data: bytes, limit: int | None = None, pages: int | None = None, markers: bool = False) -> tuple[str, bool]:
-    from pypdf import PdfReader, filters
+def _apply_pdf_stream_limits(limit: int) -> None:
+    import pypdf
+    if hasattr(pypdf, "overwrite_configuration") and hasattr(pypdf, "get_configuration"):
+        pypdf.overwrite_configuration(
+            pypdf.get_configuration().with_overwrites(
+                zlib_maximum_output_length=limit,
+                lzw_maximum_output_length=limit,
+                run_length_maximum_output_length=limit,
+                jbig2_maximum_output_length=limit,
+                maximum_declared_stream_length=limit,
+                array_based_stream_maximum_output_length=limit,
+                disable_legacy_handling=True,
+            )
+        )
+        return
+    from pypdf import filters
     for name in ("ZLIB_MAX_OUTPUT_LENGTH", "LZW_MAX_OUTPUT_LENGTH", "RUN_LENGTH_MAX_OUTPUT_LENGTH",
                  "JBIG2_MAX_OUTPUT_LENGTH", "MAX_DECLARED_STREAM_LENGTH", "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH"):
         if hasattr(filters, name):
-            setattr(filters, name, PDF_STREAM_BYTES)
+            setattr(filters, name, limit)
+
+
+def _pdf(data: bytes, limit: int | None = None, pages: int | None = None, markers: bool = False) -> tuple[str, bool]:
+    from pypdf import PdfReader
+    _apply_pdf_stream_limits(PDF_STREAM_BYTES)
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
