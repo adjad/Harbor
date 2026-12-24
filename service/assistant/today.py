@@ -355,6 +355,42 @@ def title_timed(task, day, timezone, lo, hi, now):
     return dict(task, pinned_start=stamp)
 
 
+def _block_span(block: dict) -> tuple[float, float] | None:
+    if not isinstance(block, dict) or block.get("all_day"):
+        return None
+    start = block.get("start") if block.get("start") is not None else block.get("when_ts")
+    end = block.get("end") if block.get("end") is not None else block.get("end_ts")
+    if (isinstance(start, bool) or isinstance(end, bool)
+            or not isinstance(start, (int, float)) or not isinstance(end, (int, float))
+            or not (math.isfinite(start) and math.isfinite(end)) or end <= start):
+        return None
+    return float(start), float(end)
+
+
+def detect_overlaps(blocks: list[dict]) -> dict[int, list[str]]:
+    """Return `{index: [other_title, ...]}` for every pair of timed blocks whose
+    `[start, end)` spans strictly overlap. Works for both planner blocks
+    (`start`/`end`) and calendar rows (`when_ts`/`end_ts`); ignores all-day
+    entries and items without a valid end time."""
+    overlaps: dict[int, list[str]] = {}
+    spans = [_block_span(b) for b in blocks or ()]
+    for i, span_a in enumerate(spans):
+        if span_a is None:
+            continue
+        for j in range(i + 1, len(spans)):
+            span_b = spans[j]
+            if span_b is None:
+                continue
+            if span_a[0] < span_b[1] and span_b[0] < span_a[1]:
+                title_a = str(blocks[i].get("title") or "").strip()
+                title_b = str(blocks[j].get("title") or "").strip()
+                if title_b:
+                    overlaps.setdefault(i, []).append(title_b)
+                if title_a:
+                    overlaps.setdefault(j, []).append(title_a)
+    return overlaps
+
+
 def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, held=None):
     """``held``: {flexible task id: start} from earlier plans of this day
     (day_placements). A held start is kept on every later plan until something real
@@ -442,12 +478,9 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, h
                            kind=t["kind"], task_id=t["id"], warnings=notes,
                            **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
     # Preserve conflicting pins and describe conflicts on both sides.
-    for i, a in enumerate(blocks):
-        for b in blocks[i + 1:]:
-            if (a["end"] is not None and b["end"] is not None and a["end"] > a["start"]
-                    and b["end"] > b["start"] and a["start"] < b["end"] and b["start"] < a["end"]):
-                a["warnings"].append("Overlaps " + b["title"])
-                b["warnings"].append("Overlaps " + a["title"])
+    for idx, titles in detect_overlaps(blocks).items():
+        for other in titles:
+            blocks[idx]["warnings"].append("Overlaps " + other)
     flexible = sorted((t for t in active if t.get("pinned_start") is None),
                       key=lambda t: (t["priority"], t.get("due_ts") or float("inf"), t["id"]))
     gated = (not sources["calendar"]["ready"] or unknown_duration or all_day_constraint)

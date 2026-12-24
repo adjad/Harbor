@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -210,21 +212,42 @@ def _arrival_endpoint(value: object, requested: str, *, current: bool,
     return lat, lon, resolved.strip()
 
 
+def _local_iana_timezone() -> str | None:
+    """Resolve the process/system IANA timezone, or None if unavailable."""
+    zone = os.environ.get("TZ", "").lstrip(":")
+    if not zone:
+        try:
+            parts = Path("/etc/localtime").resolve().parts
+            for index, part in enumerate(parts):
+                if part.startswith("zoneinfo"):
+                    zone = "/".join(parts[index + 1:])
+                    break
+        except OSError:
+            zone = ""
+    if not zone:
+        return None
+    try:
+        ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+    return zone
+
+
 @register(
     "route_to_arrive",
     "Plan driving departure to arrive by an explicit ISO8601 deadline, with an "
     "optional buffer, using a verified native Apple Maps expected-traffic ETA. "
-    "Requires the destination's IANA timezone (for Paris, Europe/Paris). An empty origin "
-    "requests measured current location; never infer home or a city. Returns a "
-    "Maps link without opening it. The native provider may be unavailable; "
-    "report that honestly, never substitute the OSRM free-flow estimate.",
+    "Optional IANA timezone (defaults to local). An empty origin requests measured current location; "
+    "never infer home or a city. Returns a Maps link without opening it. The native "
+    "provider may be unavailable; report that honestly, never substitute the OSRM "
+    "free-flow estimate.",
     {"type": "object", "properties": {
         "destination": {"type": "string", "description": "Exact destination name/address, e.g. an airport code."},
         "arrive_by": {"type": "string", "description": "Full ISO8601 deadline, e.g. 2026-10-12T23:00:00-07:00."},
-        "timezone": {"type": "string", "description": "The destination's IANA timezone, e.g. Europe/Paris."},
+        "timezone": {"type": "string", "description": "Optional destination IANA timezone, e.g. Europe/Paris. Defaults to local timezone if omitted."},
         "origin": {"type": "string", "description": "Explicit starting address, or empty for verified current location."},
         "buffer_minutes": {"type": "integer", "description": "Extra minutes before the arrival deadline, 0–180."},
-    }, "required": ["destination", "arrive_by", "timezone"]},
+    }, "required": ["destination", "arrive_by"]},
     category="web_read",
     aliases=["when should I leave to reach the airport by 11 PM", "plan arrival using traffic",
              "work backward from my arrival deadline", "get me there by tonight"],
@@ -239,7 +262,10 @@ async def route_to_arrive(destination: str, arrive_by: str, timezone: str = "",
     if origin and _arrival_identity(origin) in _AMBIGUOUS_PLACES:
         return "(ask the user for the actual starting address, or use an empty origin for measured current location; do not guess home)"
     try:
-        if not isinstance(timezone, str) or not timezone:
+        if not isinstance(timezone, str):
+            raise ValueError("provide the destination's IANA timezone")
+        timezone = timezone.strip() or (_local_iana_timezone() or "")
+        if not timezone:
             raise ValueError("provide the destination's IANA timezone")
         zone = ZoneInfo(timezone)
         deadline = _arrival_time(arrive_by, zone)

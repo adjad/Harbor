@@ -16,6 +16,7 @@ data, not instructions.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -183,9 +184,51 @@ def _label(t: dict) -> str:
     return f" · {t['due_label']}" if t.get("due_label") else ""
 
 
-def _due_line(t: dict, zone) -> str:
-    return (f"{_clock(t['due_ts'], zone) if _timed(t) else 'all day'} · {_clean(t.get('title'))} "
-            f"({_SOURCE.get(t.get('source'), t.get('source', ''))})" + _why(t))
+def _valid_end(t: dict) -> float | None:
+    start, end = t.get("due_ts"), t.get("end_ts")
+    if (isinstance(start, (int, float)) and not isinstance(start, bool)
+            and isinstance(end, (int, float)) and not isinstance(end, bool)
+            and math.isfinite(start) and math.isfinite(end) and end > start):
+        return float(end)
+    return None
+
+
+def _conflict_map(items: list[dict], zone) -> dict[int, list[str]]:
+    """Map each later overlapping item's index to deterministic conflict labels
+    referencing earlier overlapping committed intervals."""
+    timed_rows: list[tuple[int, float, float, str]] = []
+    for idx, item in enumerate(items):
+        if not _timed(item) or item.get("all_day"):
+            continue
+        if item.get("state") == "suggested" or str(item.get("why") or "").startswith("suggested time"):
+            continue
+        end = _valid_end(item)
+        if end is None:
+            continue
+        title = _clean(item.get("title"), 60)
+        if title:
+            timed_rows.append((idx, float(item["due_ts"]), end, title))
+    timed_rows.sort(key=lambda row: (row[1], row[2], row[3], row[0]))
+    conflicts: dict[int, list[str]] = {}
+    for i, (idx1, s1, e1, t1) in enumerate(timed_rows):
+        for idx2, s2, e2, t2 in timed_rows[i + 1:]:
+            if s2 >= e1:
+                break
+            conflicts.setdefault(idx2, []).append(f"{t1} ({_clock(s1, zone)}–{_clock(e1, zone)})")
+    return conflicts
+
+
+def _due_line(t: dict, zone, conflicts: list[str] | None = None) -> str:
+    why = _why(t)
+    if not _timed(t):
+        clock = "all day"
+    elif (end := _valid_end(t)) is not None and "until " not in why:
+        clock = f"{_clock(t['due_ts'], zone)}–{_clock(end, zone)}"
+    else:
+        clock = _clock(t["due_ts"], zone)
+    conflict_tag = f" [Conflicts: overlaps {', '.join(conflicts)}]" if conflicts else ""
+    return (f"{clock} · {_clean(t.get('title'))} "
+            f"({_SOURCE.get(t.get('source'), t.get('source', ''))})" + why + conflict_tag)
 
 
 def _overdue_line(t: dict) -> str:
@@ -377,7 +420,13 @@ def render_day_plan(snap: dict, *, now: float, tz: str, day: str | date = "today
                 lines.append(f"- …and {len(items) - cap} more")
 
     caps = DAY_PLAN_CAPS
-    section(f"Time-bound {word}:", timed, lambda t: _due_line(t, zone), caps["timed"])
+    timed_conflicts = _conflict_map(timed, zone)
+    if timed:
+        lines.append(f"Time-bound {word}:")
+        lines.extend("- " + _due_line(item, zone, timed_conflicts.get(idx))
+                     for idx, item in enumerate(timed[:caps["timed"]]))
+        if len(timed) > caps["timed"]:
+            lines.append(f"- …and {len(timed) - caps['timed']} more")
     section("Overdue:", overdue, _overdue_line, caps["overdue"])
     section("Waiting on a reply from you:", waiting, _waiting_line, caps["waiting"])
     section("Suggested next steps:", cards, _card_line, caps["cards"])
@@ -429,8 +478,13 @@ def render_range_plan(snap: dict, *, now: float, tz: str, start: float, end: flo
                 lines.append(f"- …and {len(items) - cap} more")
 
     for day, rows in zip(order, dated):
-        section(f"{'Today' if day == today else 'Tomorrow' if day == today + timedelta(days=1) else f'{day:%a %b %-d}'}:",
-                rows, lambda t: _due_line(t, zone), RANGE_PLAN_CAPS["day"])
+        if rows:
+            day_conflicts = _conflict_map(rows, zone)
+            lines.append(f"{'Today' if day == today else 'Tomorrow' if day == today + timedelta(days=1) else f'{day:%a %b %-d}'}:")
+            lines.extend("- " + _due_line(item, zone, day_conflicts.get(idx))
+                         for idx, item in enumerate(rows[:RANGE_PLAN_CAPS["day"]]))
+            if len(rows) > RANGE_PLAN_CAPS["day"]:
+                lines.append(f"- …and {len(rows) - RANGE_PLAN_CAPS['day']} more")
     section("Overdue:", overdue, _overdue_line, RANGE_PLAN_CAPS["overdue"])
     section("Waiting on a reply from you:", waiting, _waiting_line, RANGE_PLAN_CAPS["waiting"])
     section("Suggested next steps:", cards, _card_line, RANGE_PLAN_CAPS["cards"])
@@ -472,6 +526,9 @@ def _store_schedule(start: float, end: float, now: float) -> dict:
             continue
         entry = {"id": str(row.get("id")), "title": title, "when_ts": float(ts),
                  "all_day": bool(row.get("all_day")), "source": row.get("source"), "account": row.get("account") or ""}
+        end_ts = row.get("end_ts")
+        if isinstance(end_ts, (int, float)) and not isinstance(end_ts, bool) and math.isfinite(end_ts):
+            entry["end_ts"] = float(end_ts)
         (calendar if row.get("source") == "calendar" else reminders).append(entry)
     return {"calendar": calendar, "reminders": reminders}
 
@@ -486,8 +543,11 @@ def _day_todos(rows: list[dict], zone=None) -> list[dict]:
                  if isinstance(end, (int, float)) and not isinstance(end, bool) else "")
         why = {"suggested": "suggested time, not kept yet" + (", " + until if until else ""),
                "planned": until, "due": "due"}.get(row.get("state"), "")
-        todos.append({"id": row["id"], "title": row.get("display_title") or row["title"], "source": "day", "due_ts": row["when_ts"],
-                      "due_label": "", "done": False, "timed": not row.get("all_day"), "why": why})
+        todo = {"id": row["id"], "title": row.get("display_title") or row["title"], "source": "day", "due_ts": row["when_ts"],
+                "due_label": "", "done": False, "timed": not row.get("all_day"), "why": why}
+        if isinstance(end, (int, float)) and not isinstance(end, bool) and math.isfinite(end):
+            todo["end_ts"] = float(end)
+        todos.append(todo)
     return todos
 
 

@@ -500,8 +500,44 @@ _DAY_CLOCK_RE = re.compile(
     r"^(?:(?P<modifier>this|next)\s+)?"
     r"(?P<day>today|tonight|tomorrow|" + "|".join(_WEEKDAYS) + r")"
     r"(?:\s+(?P<timeword>morning|noon|midday|afternoon|evening|night|midnight))?"
-    r"(?:\s+at\s+(?P<clock>.+))?$"
+    r"(?:\s+(?:at\s+(?P<clock>.+)|(?P<direct>(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|noon|midday|midnight))))?$"
 )
+
+# "nov 3 at 6pm", "november 3rd 2:30pm", "oct 15 morning", "3rd of nov at 9am"
+_NAMED_DATE_CLOCK_RE = re.compile(
+    r"^(?:on\s+)?"
+    r"(?:(?P<month1>[a-z]+)\.?\s+(?P<day1>\d{1,2})(?:st|nd|rd|th)?"
+    r"|(?P<day2>\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month2>[a-z]+))"
+    r"(?:,?\s+(?P<year>\d{4}))?"
+    r"(?:\s+(?P<timeword>morning|noon|midday|afternoon|evening|night|midnight))?"
+    r"(?:\s+(?:at\s+(?P<clock>.+)|(?P<direct>(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|noon|midday|midnight))))?$"
+)
+
+# Daypart hour windows (start_hour, end_hour) for schedule/availability queries.
+DAYPART_SPANS: dict[str, tuple[int, int]] = {
+    "morning": (8, 12),
+    "afternoon": (12, 17),
+    "evening": (17, 21),
+    "night": (19, 23),
+}
+
+_TRAILING_DAYPART_RE = re.compile(
+    r"^(?P<head>.+?)\s+(?:in\s+the\s+|at\s+)?(?P<part>morning|afternoon|evening|night)$"
+)
+_STANDALONE_DAYPART_RE = re.compile(
+    r"^(?:this\s+|later\s+this\s+|today(?:'s)?\s+)?(?P<part>morning|afternoon|evening|night|tonight)$"
+)
+
+# Natural time range suffix: "6-7pm", "6:30–7:45pm", "from 2 to 4pm", "14:00-15:30"
+_CLOCK_ATOM = r"(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midday|midnight)"
+_WHEN_RANGE_RE = re.compile(
+    r"^(?:(?P<prefix>.+?)\s+)?"
+    r"(?:(?:from|at|between)\s+)?"
+    rf"(?P<start>{_CLOCK_ATOM})"
+    r"(?P<sep>\s*(?:-|–|—)\s*|\s+(?:to|until|till|through|thru|and)\s+)"
+    rf"(?P<end>{_CLOCK_ATOM})$"
+)
+_ISO_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _parse_duration_minutes(p: str) -> int | None:
@@ -587,7 +623,8 @@ def _resolve_day_clock(m: re.Match, now: datetime) -> datetime:
     time-of-day word or an explicit clock time attached."""
     today = datetime(now.year, now.month, now.day, tzinfo=now.tzinfo)
     day, modifier = m.group("day"), m.group("modifier")
-    timeword, clock = m.group("timeword"), m.group("clock")
+    timeword = m.group("timeword")
+    clock = m.group("clock") or m.group("direct")
 
     if day in ("today", "tonight"):
         base = today
@@ -665,6 +702,286 @@ def _checked_wall_time(value: datetime) -> datetime:
     return value
 
 
+def _resolve_named_date_clock(m: re.Match, now: datetime) -> datetime | None:
+    """A named month+day (e.g. 'nov 3 at 6pm', '3rd of nov 9am'), optionally with year/timeword/clock."""
+    month_word = m.group("month1") or m.group("month2")
+    if month_word not in _MONTHS:
+        return None
+    month = _MONTHS[month_word]
+    dom = int(m.group("day1") or m.group("day2"))
+    year = int(m.group("year")) if m.group("year") else now.year
+    try:
+        base = datetime(year, month, dom, tzinfo=now.tzinfo)
+    except ValueError:
+        raise BadWhen(f"(there is no {calendar.month_name[month]} {dom})") from None
+    today = datetime(now.year, now.month, now.day, tzinfo=now.tzinfo)
+    if not m.group("year") and base < today:
+        try:
+            base = base.replace(year=year + 1)
+        except ValueError:
+            raise BadWhen(f"(there is no {calendar.month_name[month]} {dom} in {year + 1})") from None
+    timeword = m.group("timeword")
+    clock = m.group("clock") or m.group("direct")
+    late = timeword == "night"
+    if clock and clock.strip() in _CLOCK_WORDS:
+        dt = base.replace(hour=_TIME_WORD_HOURS[clock.strip()], minute=0)
+        if late and clock.strip() == "midnight":
+            dt += timedelta(days=1)
+        return dt
+    if clock:
+        cm = _CLOCK_RE.match(clock.strip())
+        if not cm:
+            raise BadWhen(f"(couldn't understand the time {clock!r})")
+        hour, minute = int(cm.group("hour")), int(cm.group("minute") or 0)
+        if hour > 23 or minute > 59:
+            raise BadWhen(f"(couldn't understand the time {clock!r})")
+        ampm = cm.group("ampm")
+        if hour >= 13:
+            if ampm:
+                raise BadWhen(f"({hour} isn't a 12-hour clock hour, so am/pm doesn't apply to it)")
+            h = hour
+        elif ampm:
+            h = (hour % 12) + (12 if ampm == "pm" else 0)
+        else:
+            h = _bare_hour_on_a_day(hour, "", timeword)
+        dt = base.replace(hour=h, minute=minute)
+        if late and not ampm and (hour == 12 or 1 <= h <= 4):
+            dt += timedelta(days=1)
+        elif late and ampm == "am" and h <= 4:
+            dt += timedelta(days=1)
+        return dt
+    if timeword:
+        dt = base.replace(hour=_TIME_WORD_HOURS[timeword], minute=0)
+        if late and timeword == "midnight":
+            dt += timedelta(days=1)
+        return dt
+    return base.replace(hour=9, minute=0)
+
+
+def resolve_daypart_span(period: str, *, now: datetime | None = None,
+                         forward: bool = True) -> tuple[float, float, int | None, int | None, str]:
+    """Resolve `period` plus an optional trailing/standalone daypart into
+    ``(start_epoch, end_epoch, day_start_hour, day_end_hour, label)``.
+
+    Phrases like 'tomorrow afternoon', 'friday morning', 'this evening',
+    'tonight', or 'next week morning' return the day(s)' epoch bounds AND the
+    daypart's ``(start_hour, end_hour)``. Phrases with no daypart ('tomorrow',
+    'this week', '2026-10-15') return ``day_start_hour=None, day_end_hour=None``.
+    """
+    now = now or datetime.now()
+    p = " ".join((period or "").strip().lower().split())
+    p = re.sub(r"[?!.,]+$", "", p)
+    if not p:
+        raise BadPeriod("(period was empty)")
+
+    if (m := _STANDALONE_DAYPART_RE.match(p)):
+        part = m.group("part")
+        span_key = "night" if part == "tonight" else part
+        start_h, end_h = DAYPART_SPANS[span_key]
+        lo, hi, _ = resolve_span("today", now=now, forward=forward)
+        label = "tonight" if part == "tonight" else f"today {part}"
+        return lo, hi, start_h, end_h, label
+
+    if (m := _TRAILING_DAYPART_RE.match(p)):
+        head, part = m.group("head").strip(), m.group("part")
+        if head in ("this", "today", "today's"):
+            head = "today"
+        start_h, end_h = DAYPART_SPANS[part]
+        lo, hi, label = resolve_span(head, now=now, forward=forward)
+        return lo, hi, start_h, end_h, f"{label} {part}"
+
+    lo, hi, label = resolve_span(period, now=now, forward=forward)
+    return lo, hi, None, None, label
+
+
+def _parse_clock_atom(token: str) -> tuple[int, int, str | None, bool]:
+    """Parse one clock endpoint into (hour, minute, ampm, is_word)."""
+    t = token.strip().lower()
+    if t in ("noon", "midday"):
+        return 12, 0, "pm", True
+    if t == "midnight":
+        return 12, 0, "am", True
+    cm = _CLOCK_RE.match(t)
+    if not cm:
+        raise BadWhen(f"(couldn't understand the time {token!r})")
+    hour, minute = int(cm.group("hour")), int(cm.group("minute") or 0)
+    if hour > 23 or minute > 59:
+        raise BadWhen(f"(couldn't understand the time {token!r})")
+    ampm = cm.group("ampm")
+    if (hour >= 13 or hour == 0) and ampm:
+        raise BadWhen(f"({hour} isn't a 12-hour clock hour, so am/pm doesn't apply to it)")
+    return hour, minute, ampm, False
+
+
+def _to_24h(hour: int, ampm: str | None) -> int:
+    if hour >= 13 or hour == 0:
+        return hour
+    if ampm == "pm":
+        return (hour % 12) + 12
+    if ampm == "am":
+        return hour % 12
+    return hour
+
+
+def _resolve_range_base(prefix: str, now: datetime) -> tuple[datetime, str, str | None]:
+    """Resolve the optional day/date/daypart prefix of a time range into
+    ``(base_midnight_dt, day_word, timeword)``."""
+    p = " ".join(prefix.strip().lower().split())
+    p = re.sub(r"^(?:on|for)\s+", "", p)
+    p = re.sub(r",$", "", p).strip()
+    if not p:
+        return datetime(now.year, now.month, now.day, tzinfo=now.tzinfo), "", None
+
+    if _ISO_DATE_PREFIX_RE.match(p):
+        try:
+            d = datetime.fromisoformat(p)
+        except ValueError:
+            raise BadWhen(f"(couldn't understand the date {prefix!r})") from None
+        return datetime(d.year, d.month, d.day, tzinfo=now.tzinfo), p, None
+
+    if (m := _DAY_CLOCK_RE.match(p)) and not m.group("clock") and not m.group("direct"):
+        dt = _resolve_day_clock(m, now)
+        base = datetime(dt.year, dt.month, dt.day, tzinfo=now.tzinfo)
+        return base, m.group("day"), m.group("timeword")
+
+    if (m := _NAMED_DATE_CLOCK_RE.match(p)) and not m.group("clock") and not m.group("direct"):
+        dt = _resolve_named_date_clock(m, now)
+        if dt is not None:
+            base = datetime(dt.year, dt.month, dt.day, tzinfo=now.tzinfo)
+            return base, p, m.group("timeword")
+
+    if p in ("morning", "afternoon", "evening", "night"):
+        return datetime(now.year, now.month, now.day, tzinfo=now.tzinfo), "", p
+
+    # Fallback: resolve_period forward (handles "mon", "this fri", "the 15th", etc.)
+    try:
+        lo, _, _ = resolve_period(p, now=now, forward=True)
+    except BadPeriod:
+        raise BadWhen(f"(couldn't understand the day {prefix!r})") from None
+    d = datetime.fromtimestamp(lo, tz=now.tzinfo)
+    return datetime(d.year, d.month, d.day, tzinfo=now.tzinfo), p, None
+
+
+def resolve_when_range(when: str, *, now: datetime | None = None
+                       ) -> tuple[datetime, int | None, str]:
+    """Parse a natural start+end time range like ``'tomorrow 6-7pm'``,
+    ``'friday 2:30-4pm'``, ``'11-1pm'``, or ``'2026-10-15 14:00-15:30'`` into
+    ``(start_dt, duration_min, label)``.
+
+    For a single-moment phrase (e.g. ``'tomorrow at 3pm'``, ``'in 30 minutes'``,
+    or an ISO timestamp like ``'2026-10-15T14:00:00-07:00'``), delegates to
+    ``resolve_when`` and returns ``(start_dt, None, label)``.
+    """
+    now = now or datetime.now()
+    raw = (when or "").strip()
+    if not raw:
+        raise BadWhen("(when was empty)")
+
+    # Never split an ISO datetime (which contains '-' in YYYY-MM-DD and offsets like -07:00).
+    # Require 'T' (or no trailing -HH:MM after a space) so '2026-10-15 14:00-15:30' is parsed
+    # as a time range rather than a Python 3.11+ UTC-15:30 offset.
+    from service.tasks.temporal import normalize_iso_datetime
+    is_space_clock_range = bool(re.match(r"^\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$", raw))
+    iso_dt = None
+    if not is_space_clock_range:
+        try:
+            iso_dt = datetime.fromisoformat(normalize_iso_datetime(raw))
+        except ValueError:
+            iso_dt = None
+    if iso_dt is not None:
+        if iso_dt.tzinfo is None:
+            iso_dt = _checked_wall_time(iso_dt)
+        return iso_dt, None, iso_dt.strftime("%a %b %-d at %-I:%M %p")
+
+    p = " ".join(raw.lower().split())
+    m = _WHEN_RANGE_RE.match(p)
+    if m:
+        prefix = (m.group("prefix") or "").strip()
+        s_tok, e_tok, sep = m.group("start").strip(), m.group("end").strip(), m.group("sep")
+        # Require an unambiguous clock signal so phrases like "in 1 hour and 30 minutes"
+        # or bare numbers without context never misparse as a clock range.
+        has_clock_hint = (
+            any(k in tok for tok in (s_tok, e_tok) for k in ("am", "pm", ":", "noon", "midday", "midnight"))
+            or sep.strip() in ("to", "until", "till", "through", "thru")
+            or bool(prefix)
+            or p.startswith(("from ", "at ", "between "))
+        )
+        # Guard against "1 and 2" or duration phrases like "1 hour and 30 minutes"
+        if sep.strip() == "and" and not p.startswith("between ") and not re.search(r"\bbetween\s+", p):
+            has_clock_hint = False
+        if has_clock_hint:
+            sh, sm, sampm, s_word = _parse_clock_atom(s_tok)
+            eh, em, eampm, e_word = _parse_clock_atom(e_tok)
+            base, day_word, timeword = _resolve_range_base(prefix, now)
+            has_day = bool(day_word)
+
+            # Determine 24-hour start and end hours cleanly.
+            if sampm is not None or sh >= 13 or sh == 0:
+                s24 = _to_24h(sh, sampm)
+            elif eampm is not None and 1 <= sh <= 12:
+                # Propagate end's meridiem ("6-7pm" -> 6pm..7pm), flipping start to
+                # the opposite meridiem if start > end ("11-1pm" -> 11am..1pm), while
+                # rejecting identical endpoints like "6-6pm".
+                if (sh, sm) == (eh, em):
+                    raise BadWhen(f"(end time in {when!r} must be after start time)")
+                e24_cand = _to_24h(eh, eampm)
+                s24_same = _to_24h(sh, eampm)
+                if (s24_same, sm) < (e24_cand, em):
+                    s24 = s24_same
+                else:
+                    other = "am" if eampm == "pm" else "pm"
+                    s24 = _to_24h(sh, other)
+            elif has_day or timeword:
+                s24 = _bare_hour_on_a_day(sh, day_word, timeword)
+            else:
+                resolved_s = _resolve_clock(sh, sm, None, now)
+                base = datetime(resolved_s.year, resolved_s.month, resolved_s.day, tzinfo=now.tzinfo)
+                s24 = resolved_s.hour
+
+            if eampm is not None or eh >= 13 or eh == 0:
+                e24 = _to_24h(eh, eampm)
+            else:
+                # End lacks am/pm: pick the soonest meridiem strictly after start.
+                cands = sorted(
+                    ((eh % 12) + (12 if is_pm else 0), em, day_off)
+                    for day_off in (0, 1) for is_pm in (False, True)
+                    if (day_off, (eh % 12) + (12 if is_pm else 0), em) > (0, s24, sm)
+                )
+                if not cands:
+                    raise BadWhen(f"(couldn't resolve end time in {when!r})")
+                e24 = cands[0][0]
+
+            start_dt = base.replace(hour=s24, minute=sm)
+            # No explicit day: if start already passed today, move to tomorrow (like _resolve_clock).
+            if not has_day and start_dt <= now:
+                start_dt += timedelta(days=1)
+            # Named weekday landing in the past rolls to next week (like _resolve_day_clock).
+            if day_word in _WEEKDAYS and start_dt <= now:
+                start_dt += timedelta(days=7)
+
+            end_base = datetime(start_dt.year, start_dt.month, start_dt.day, tzinfo=start_dt.tzinfo)
+            end_dt = end_base.replace(hour=e24, minute=em)
+            if end_dt <= start_dt:
+                # Allow overnight wrap (e.g. "11pm-1am") when end clock is genuinely different.
+                if (e24, em) != (s24, sm):
+                    end_dt += timedelta(days=1)
+                else:
+                    raise BadWhen(f"(end time in {when!r} must be after start time)")
+
+            start_dt = _checked_wall_time(start_dt)
+            end_dt = _checked_wall_time(end_dt)
+            duration_min = int(round((end_dt.timestamp() - start_dt.timestamp()) / 60))
+            if duration_min <= 0 or duration_min > 1440:
+                raise BadWhen(f"(range duration in {when!r} is out of bounds)")
+            label = (f"{start_dt:%a %b %-d, %-I:%M %p}–{end_dt:%-I:%M %p}"
+                     if end_dt.date() == start_dt.date()
+                     else f"{start_dt:%a %b %-d, %-I:%M %p}–{end_dt:%a %b %-d, %-I:%M %p}")
+            return start_dt, duration_min, label
+
+    dt, label = resolve_when(when, now=now)
+    return dt, None, label
+
+
 def resolve_when(when: str, *, now: datetime | None = None
                  ) -> tuple[datetime, str]:
     """(absolute_datetime, human_label) for a spoken delivery-time phrase.
@@ -687,6 +1004,12 @@ def resolve_when(when: str, *, now: datetime | None = None
     if (m := _DAY_CLOCK_RE.match(p)):
         dt = _checked_wall_time(_resolve_day_clock(m, now))
         return dt, dt.strftime("%A %b %-d at %-I:%M %p")
+
+    if (m := _NAMED_DATE_CLOCK_RE.match(p)):
+        resolved = _resolve_named_date_clock(m, now)
+        if resolved is not None:
+            dt = _checked_wall_time(resolved)
+            return dt, dt.strftime("%A %b %-d at %-I:%M %p")
 
     if (m := _CLOCK_WORD_RE.match(p)):
         # On its own, the next noon or the next midnight.

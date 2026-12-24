@@ -98,14 +98,15 @@ def test_old_received_body_is_not_filtered_by_task_window():
     result = dispatch(period="tomorrow")
     row = result["sources"]["email"]["records"][0]
     assert row["body"] == "Please submit the blue form tomorrow."
-    assert row["received_at"] == STAMP - 5 * 86400
+    assert row["received_at_local_iso"] == T._local_iso(STAMP - 5 * 86400)
+    assert "received_at" not in row
     assert row["message_id"] == "one" and row["account_id"] == "native.Work"
     assert result["sources"]["email"]["receipt_date_filter_applied"] is False
-    assert result["task_window"]["start"] == NOW.replace(hour=0).timestamp() + 86400
+    assert result["task_window"]["start_date"] == (NOW.date() + dt.timedelta(days=1)).isoformat()
     assert result["sources"]["calendar"]["snapshot_started_at"] == STAMP
     reminders = result["sources"]["reminders"]["records"]
     assert {row["source_id"] for row in reminders} == {"rem.fixture", "overdue", "undated"}
-    assert next(row for row in reminders if row["source_id"] == "undated")["when_ts"] is None
+    assert next(row for row in reminders if row["source_id"] == "undated")["when_local"] is None
 
 
 def test_clock_and_source_dates_are_separate_and_absolute(monkeypatch):
@@ -113,13 +114,14 @@ def test_clock_and_source_dates_are_separate_and_absolute(monkeypatch):
     publish_messages(monkeypatch, {'text':'Send it tomorrow.', 'timestamp':'2026-10-11T12:00:00Z'},
                      {'text':'Tomorrow has no known anchor.', 'timestamp':None})
     data = dispatch(period='tomorrow')
-    assert data['reference_time']['epoch'] == STAMP
+    assert data['reference_time']['local_iso'] == T._local_iso(STAMP)
+    assert 'epoch' not in data['reference_time']
     assert data['reference_time']['local_date'] == NOW.date().isoformat()
     assert data['task_window']['start_date'] == (NOW.date() + dt.timedelta(days=1)).isoformat()
     assert data['sources']['email']['records'][0]['received_at_local_iso'] == T._local_iso(STAMP - 86400 * 5)
     rows = data['sources']['messages']['records']
-    assert dt.datetime.fromisoformat(rows[0]['original_timestamp']) == dt.datetime.fromisoformat('2026-10-11T12:00:00Z')
     assert rows[0]['original_timestamp_local_iso'] == T._local_iso('2026-10-11T12:00:00Z')
+    assert 'original_timestamp' not in rows[0]
     assert rows[1]['original_timestamp_local_iso'] is None
     assert all(source['coverage_summary']['absence_supported'] is False for source in data['sources'].values())
 
@@ -148,10 +150,12 @@ def test_same_headers_different_bodies_preserve_cancellation_and_source_ids():
     publish_mail(mail("Please submit the old form tomorrow.", mid="old"),
         mail("The old form is cancelled. Submit the new form next week.", mid="new", ts=STAMP - 1))
     result = dispatch()
-    rows = result["sources"]["email"]["records"]
+    email = result["sources"]["email"]
+    rows = email["records"]
     assert [row["message_id"] for row in rows] == ["new", "old"]
     assert "cancelled" in rows[0]["body"] and "old form" in rows[1]["body"]
-    assert all("unknown" in row["direction"] for row in rows)
+    assert "unknown" in email["direction"]
+    assert all("direction" not in row for row in rows)
 
 
 def test_messages_direction_group_owner_and_missing_relative_anchor_preserved(monkeypatch):
@@ -163,7 +167,7 @@ def test_messages_direction_group_owner_and_missing_relative_anchor_preserved(mo
     rows = result["sources"]["messages"]["records"]
     assert len(rows) == 3
     assert rows[0]["direction"] == "outgoing" and rows[0]["message_guid"] == "0"
-    assert rows[1]["original_timestamp"] is None and "Jordan" in rows[1]["text"]
+    assert rows[1]["original_timestamp_local_iso"] is None and "Jordan" in rows[1]["text"]
     assert "Cancel" in rows[2]["text"]
     assert result["sources"]["messages"]["freshness"].startswith("unknown")
     assert any("missing original timestamps" in value for value in result["limitations"])

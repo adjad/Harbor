@@ -114,12 +114,14 @@ def _birthday_in(year: int, month: int, day: int) -> datetime.date | None:
     {"type": "object",
      "properties": {
          "days": {"type": "integer", "description": "How many days ahead to look. Default 30."},
+         "period": {"type": "string",
+                    "description": "Optional time range in words ('this month', 'next month', 'this week', 'next week', 'YYYY-MM'). Overrides days."},
      }},
     category="assistant_read",
     aliases=["whose birthday is coming up", "any birthdays this month",
              "who has a birthday soon", "which of my contacts has a birthday this month"],
 )
-def contact_dates(days: int = 30) -> str:
+def contact_dates(days: int = 30, period: str = "") -> str:
     try:
         window = max(1, min(366, int(days)))
     except (TypeError, ValueError):
@@ -133,6 +135,36 @@ def contact_dates(days: int = 30) -> str:
                 "Contacts hasn't synced yet on this Mac.")
 
     today = datetime.date.today()
+    period_str = (period or "").strip()
+    if period_str:
+        from service.tools.timeranges import BadPeriod, resolve_span
+        now_dt = datetime.datetime(today.year, today.month, today.day)
+        try:
+            lo, hi, label = resolve_span(period_str, now=now_dt, forward=True)
+        except BadPeriod as exc:
+            return f"(error: {exc})"
+        start_date = datetime.datetime.fromtimestamp(lo).date()
+        end_date = datetime.datetime.fromtimestamp(hi).date()  # exclusive
+        upcoming = []
+        for key, names in table.items():
+            m = re.fullmatch(r"(\d{2})-(\d{2})", key)
+            if not m:
+                continue
+            month, day = int(m.group(1)), int(m.group(2))
+            for yr in range(start_date.year, end_date.year + 1):
+                candidate = _birthday_in(yr, month, day)
+                if candidate is not None and start_date <= candidate < end_date:
+                    upcoming.append(((candidate - today).days, candidate, names))
+        if not upcoming:
+            return f"No birthdays in {label}."
+        upcoming.sort(key=lambda t: t[1])
+        lines = []
+        for delta, when, names in upcoming:
+            when_str = ("today" if delta == 0 else "tomorrow" if delta == 1
+                       else when.strftime("%A, %B %-d"))
+            lines.append(f"  {', '.join(names)} — {when_str}")
+        return f"Birthdays ({label}):\n" + "\n".join(lines)
+
     upcoming = []
     for key, names in table.items():
         m = re.fullmatch(r"(\d{2})-(\d{2})", key)

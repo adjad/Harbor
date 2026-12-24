@@ -1213,6 +1213,16 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secrets_bus.py",
     # The Linux sandbox: its plans and system-call filter, worked out but never applied.
     "tests/test_linux_sandbox.py",
+    # Agent harness upgrades (P0-P2): pure unit/synthetic loop, prompt-injection,
+    # datetime offload, compact evidence, deterministic brief grounding, schema budget,
+    # write-intent/menu gates, and hybrid workflow routing; no live model or native IO.
+    "tests/test_brief_grounding_deterministic.py",
+    "tests/test_datetime_offload.py",
+    "tests/test_hybrid_workflow_routing.py",
+    "tests/test_proactive_injection_safety.py",
+    "tests/test_schema_budget_e2b.py",
+    "tests/test_task_evidence_compact.py",
+    "tests/test_write_intent_and_menu_gates.py",
     # The Linux safety policy: what asks, what is refused, and when Full access is offered.
     "tests/test_linux_policy.py",
     "tests/test_linux_policy_choices.py",

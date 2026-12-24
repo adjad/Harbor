@@ -376,10 +376,15 @@ def test_thinking_rules_for_the_linux_model(as_linux, engine_env):
 
 def test_thinking_rules_unchanged_on_macos(as_macos):
     from service.config import no_thinking_kwargs, thinking_after_tool_required
-    assert no_thinking_kwargs(hostplatform.LINUX_GENERAL_MODEL) == {}
-    assert not thinking_after_tool_required(hostplatform.LINUX_GENERAL_MODEL)
+    # Gemma 4 family prefixes (including E2B / QAT variants) match on every platform.
+    assert no_thinking_kwargs(hostplatform.LINUX_GENERAL_MODEL) == {
+        "chat_template_kwargs": {"enable_thinking": False}}
+    assert thinking_after_tool_required(hostplatform.LINUX_GENERAL_MODEL)
     assert no_thinking_kwargs("gemma-4-E4B-it-oQ4e-mtp") == {
         "chat_template_kwargs": {"enable_thinking": False}}
+    # Non-Gemma models remain untouched on macOS.
+    assert no_thinking_kwargs("qwen3-8b-4bit") == {}
+    assert not thinking_after_tool_required("qwen3-8b-4bit")
 
 
 # -- tools and sandboxes -----------------------------------------------------------

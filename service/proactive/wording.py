@@ -63,6 +63,7 @@ _LINUX: dict[str, str] = {
     # the app that holds a send, in "Check {where} before sending again"
     "Mail": "your mail",
     "Messages": "your messages",
+    "Notes": "your notes",
     # api.py, autoadd.py
     "Only a dated reminder can be marked done in Reminders.":
         "Only a dated reminder can be marked done in your reminders.",

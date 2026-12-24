@@ -155,14 +155,15 @@ def approved_private_meeting(args):
 
 @register(
     "plan_meeting",
-    "Read-only private Calendar block proposal with conflict checks. Supply an exact local when_iso "
-    "OR after_event_title plus event_period to use a uniquely selected event's real stored end. "
+    "Read-only private Calendar block proposal with conflict checks. Supply `when`, `when_iso`, "
+    "OR `after_event_title` plus `event_period` to use a uniquely selected event's real stored end. "
     "Never infer an end from get_upcoming. offset_minutes is an explicit elapsed delay after that end. "
     "Does not create an event, invite attendees, or verify anyone else's availability. "
     "If ready and the user requests a private block, pass the complete commit_args to commit_private_meeting for explicit approval. "
     "Attendee invitations are unsupported; ask before substituting a private block for an invitation.",
     {"type": "object", "properties": {
         "title": {"type": "string"}, "duration_min": {"type": "integer"},
+        "when": {"type": "string", "description": "Natural start time or range, e.g. 'tomorrow at 2pm', 'friday 3-4pm'. Resolved in Python."},
         "when_iso": {"type": "string", "description": "Exact local ISO start, not a natural-language phrase."},
         "after_event_title": {"type": "string"},
         "event_period": {"type": "string", "description": "today/tomorrow, this/next week/month, or YYYY-MM-DD."},
@@ -171,12 +172,14 @@ def approved_private_meeting(args):
      "required": ["title", "duration_min"]},
     category="assistant_read",
 )
-async def plan_meeting(title: str, duration_min: int, when_iso: str = "",
+async def plan_meeting(title: str, duration_min: int | None = None, when_iso: str = "",
                        after_event_title: str = "", event_period: str = "",
-                       expected_event_id: str = "", offset_minutes: int = 0) -> str:
+                       expected_event_id: str = "", offset_minutes: int = 0,
+                       when: str = "") -> str:
     inputs = dict(title=title, duration_min=duration_min, when_iso=when_iso,
                   after_event_title=after_event_title, event_period=event_period,
-                  expected_event_id=expected_event_id, offset_minutes=offset_minutes)
+                  expected_event_id=expected_event_id, offset_minutes=offset_minutes,
+                  when=when)
     try:
         result, evidence, timezone = await _meeting_proposal(**inputs)
         if result["status"] == "ready":
@@ -187,6 +190,13 @@ async def plan_meeting(title: str, duration_min: int, when_iso: str = "",
                 # proposal, but cannot acquire authority to create it.
                 result["commit_unavailable"] = str(exc)
             else:
+                # Pin resolved natural `when` to the exact private_block start/duration
+                # so commit_private_meeting re-validates the exact approved instant.
+                commit_inputs = inputs.copy()
+                if commit_inputs.get("when"):
+                    commit_inputs["when"] = ""
+                    commit_inputs["when_iso"] = result["private_block"]["when_iso"]
+                    commit_inputs["duration_min"] = result["private_block"]["duration_min"]
                 with _meeting_lock:
                     now = _capability_clock()
                     _prune_meeting_capabilities(now)
@@ -199,7 +209,7 @@ async def plan_meeting(title: str, duration_min: int, when_iso: str = "",
                     _meeting_capabilities[token] = {
                         "context": context, "arguments": _meeting_json(arguments),
                         "result": json.loads(_meeting_json(result)), "evidence": evidence,
-                        "inputs": inputs.copy(), "timezone": timezone,
+                        "inputs": commit_inputs, "timezone": timezone,
                         "expires": now + _MEETING_TTL_SECONDS, "consumed": False}
                 result["commit_args"] = arguments
         prefix = "Ask the user: " if result["status"] in {"needs_input", "conflict"} else "Private meeting proposal: "
@@ -208,28 +218,32 @@ async def plan_meeting(title: str, duration_min: int, when_iso: str = "",
         return f"(error: {redact_meeting_capabilities(str(exc))}; no event created.)"
 
 
-async def _meeting_proposal(title, duration_min, when_iso="", after_event_title="", event_period="",
-                            expected_event_id="", offset_minutes=0):
+async def _meeting_proposal(title, duration_min=None, when_iso="", after_event_title="", event_period="",
+                            expected_event_id="", offset_minutes=0, when=""):
     """Build fresh evidence without issuing a capability or creating an event."""
     from service.calendar_planning import exact_start, plan_private_block, select_occurrence, unique_calendar_rows
     from service.assistant.today import day_bounds, source_health
     from service.assistant.sync_status import ensure_sources
-    from service.tools.timeranges import resolve_span
+    from service.tools.timeranges import BadWhen, resolve_span, resolve_when_range
 
     try:
         if any(not isinstance(value, str) for value in
-               (title, when_iso, after_event_title, event_period, expected_event_id)):
+               (title, when_iso, after_event_title, event_period, expected_event_id, when)):
             raise ValueError("Meeting text fields must be strings.")
-        if (not title.strip() or len(title) > 500 or type(duration_min) is not int
-                or not 1 <= duration_min <= 1440):
+        if when.strip() and when_iso.strip():
+            raise ValueError("Provide either `when` or `when_iso`, not both.")
+        has_start = bool(when_iso.strip()) or bool(when.strip())
+        if (not title.strip() or len(title) > 500
+                or (duration_min is not None and (type(duration_min) is not int or not 1 <= duration_min <= 1440))
+                or (duration_min is None and not when.strip())):
             raise ValueError("Provide a title and duration of 1–1440 whole minutes.")
-        if any(_MEETING_TOKEN.search(value) for value in (title, when_iso, after_event_title, event_period, expected_event_id)):
+        if any(_MEETING_TOKEN.search(value) for value in (title, when_iso, after_event_title, event_period, expected_event_id, when)):
             raise ValueError("Private meeting capability cannot appear in event content or source queries.")
         if type(offset_minutes) is not int or not 0 <= offset_minutes <= 1440:
             raise ValueError("offset_minutes must be 0–1440 whole minutes.")
-        if bool(when_iso.strip()) == bool(after_event_title.strip()):
+        if has_start == bool(after_event_title.strip()):
             return {"status": "needs_input", "reason": "Provide one exact start or one Calendar event-end reference; no event created."}, None, None
-        if when_iso and (event_period or expected_event_id or offset_minutes):
+        if has_start and (event_period or expected_event_id or offset_minutes):
             raise ValueError("An exact start cannot also specify an event reference or offset.")
         timezone = _availability_timezone()
         if timezone is None:
@@ -239,8 +253,16 @@ async def _meeting_proposal(title, duration_min, when_iso="", after_event_title=
         if after_event_title:
             if not re.fullmatch(r"today|tomorrow|(?:this|next)\s+(?:week|month)|\d{4}-\d{2}-\d{2}", event_period.strip(), re.I):
                 return {"status": "needs_input", "reason": "Provide the reference event's exact day or bounded week/month; no event created."}, None, timezone
-        else:
+        elif when_iso.strip():
             start_ts = exact_start(when_iso, timezone)
+        else:
+            # Validate syntax before refresh; re-resolve against post-refresh clock below.
+            try:
+                _pre_dt, _pre_dur, _ = resolve_when_range(when.strip(), now=dt.datetime.now(zone).replace(tzinfo=None))
+            except BadWhen as exc:
+                raise ValueError(str(exc)) from None
+            if duration_min is None and _pre_dur is None:
+                raise ValueError("Provide a title and duration of 1–1440 whole minutes.")
         readiness = await ensure_sources(("calendar",))
         if not any(s.get("id") == "calendar" and s.get("state") == "ready" for s in readiness.get("sources", [])):
             raise ValueError("Current Calendar evidence is unavailable; no slot verified.")
@@ -250,6 +272,16 @@ async def _meeting_proposal(title, duration_min, when_iso="", after_event_title=
         if after_event_title:
             lo, hi, _ = resolve_span(event_period, now=now.replace(tzinfo=None), forward=True)
             bounds = (lo, hi)
+        elif when.strip():
+            try:
+                resolved_dt, parsed_dur, _ = resolve_when_range(when.strip(), now=now.replace(tzinfo=None))
+            except BadWhen as exc:
+                raise ValueError(str(exc)) from None
+            if duration_min is None:
+                duration_min = parsed_dur
+            if type(duration_min) is not int or not 1 <= duration_min <= 1440:
+                raise ValueError("Provide a title and duration of 1–1440 whole minutes.")
+            start_ts = exact_start(resolved_dt.replace(second=0, microsecond=0).isoformat(), timezone)
 
         snapshots = {}
         calendar_receipt = None
@@ -569,14 +601,15 @@ async def complete_commitment(row: dict, store=None) -> tuple[bool, str]:
                      "description": "How many days ahead to consider. Default 3."},
             "period": {"type": "string", "description":
                        "Exact local range: today, tomorrow, a weekday (friday, next monday), this weekend, "
-                       "this week, next week, this month, next month, a date (nov 3) or YYYY-MM-DD. "
+                       "this week, next week, this month, next month, a date (nov 3) or YYYY-MM-DD, "
+                       "optionally with a daypart (morning, afternoon, evening, night, tonight). "
                        "Overrides days; returns duration-specific candidate slots."},
             "minutes": {"type": "integer",
                         "description": "Minimum length of gap to report, in minutes. Default 30."},
             "day_start": {"type": "integer",
-                          "description": "Earliest hour to count as available, 0-23. Default 9."},
+                          "description": "Earliest hour to count as available, 0-23. Default 9 (or daypart start)."},
             "day_end": {"type": "integer",
-                        "description": "Latest hour, 0-23. Default 18."},
+                        "description": "Latest hour, 0-23. Default 18 (or daypart end)."},
         },
     },
     category="assistant_read",
@@ -585,7 +618,7 @@ async def complete_commitment(row: dict, store=None) -> tuple[bool, str]:
              "what does my afternoon look like", "am I free at 3"],
 )
 def find_free_time(days: int = 3, minutes: int = 30,
-                   day_start: int = 9, day_end: int = 18, period: str = ""):
+                   day_start: int | None = None, day_end: int | None = None, period: str = ""):
     # Both forms refresh Calendar first (period="" is the days-ahead form), so the
     # result is always an awaitable.
     return _find_free_time_for_day(days, minutes, day_start, day_end, period)
@@ -609,13 +642,15 @@ def _availability_options(days, minutes, day_start, day_end, *, legacy=False):
         raise ValueError(str(exc) or "days/minutes/day_start/day_end must be numbers.") from exc
 
 
-def _availability_days(now, days, period):
+def _availability_window(now, days, period):
+    """Return ``(target_days, daypart_start_h, daypart_end_h)``."""
     today = now.date()
     value = period.strip().casefold()
     if not value:
-        return [today + dt.timedelta(days=n) for n in range(days)]
+        return [today + dt.timedelta(days=n) for n in range(days)], None, None
+    dp_start = dp_end = None
     if value in {"today", "tomorrow"}:
-        return [today + dt.timedelta(days=value == "tomorrow")]
+        return [today + dt.timedelta(days=value == "tomorrow")], None, None
     if value in {"this week", "next week"}:
         first = today - dt.timedelta(days=today.weekday())
         if value == "next week":
@@ -630,24 +665,28 @@ def _availability_days(now, days, period):
         first = dt.datetime.fromisoformat(value).date()
         stop = first + dt.timedelta(days=1)
     else:
-        # A weekday, a weekend or a date ("friday", "this weekend", "nov 3"),
-        # read forward like any schedule question.
+        # A weekday, a weekend, a date, or a daypart ("friday", "tomorrow afternoon",
+        # "this evening", "tonight", "this weekend", "nov 3"), read forward.
         if re.search(r"\b(?:last|past|previous|prior|yesterday|ago)\b", value):
             raise ValueError("the requested availability range is in the past; ask about today "
                              "or a later day.")
-        from service.tools.timeranges import BadPeriod, resolve_span
+        from service.tools.timeranges import BadPeriod, resolve_daypart_span
         try:
-            lo, hi, _ = resolve_span(period, now=now.replace(tzinfo=None), forward=True)
+            lo, hi, dp_start, dp_end, _ = resolve_daypart_span(period, now=now.replace(tzinfo=None), forward=True)
         except BadPeriod:
             raise ValueError("period must be today, tomorrow, a weekday (friday, next monday), "
                              "this weekend, this/next week, this/next month, a date (nov 3) "
-                             "or YYYY-MM-DD.") from None
+                             "or YYYY-MM-DD, optionally with morning/afternoon/evening/night.") from None
         first = dt.datetime.fromtimestamp(lo).date()
         stop = dt.datetime.fromtimestamp(hi).date()
     first = max(first, today)
     if first >= stop:
         raise ValueError("the requested availability range is in the past.")
-    return [first + dt.timedelta(days=n) for n in range((stop - first).days)]
+    return [first + dt.timedelta(days=n) for n in range((stop - first).days)], dp_start, dp_end
+
+
+def _availability_days(now, days, period):
+    return _availability_window(now, days, period)[0]
 
 
 def _availability_result(options, period, timezone, now):
@@ -659,7 +698,7 @@ def _availability_result(options, period, timezone, now):
     zone = ZoneInfo(timezone)
     if now.tzinfo is None:
         now = now.replace(tzinfo=zone)
-    target_days = _availability_days(now, days, period)
+    target_days, _, _ = _availability_window(now, days, period)
     snapshots, receipt, identities = {}, None, {}
     for day in target_days:
         key = day.isoformat()
@@ -811,15 +850,17 @@ def _availability_result(options, period, timezone, now):
 
 
 async def _find_free_time_for_day(days: int = 3, minutes: int = 30,
-                         day_start: int = 9, day_end: int = 18,
+                         day_start: int | None = None, day_end: int | None = None,
                          period: str = "") -> str:
     try:
-        options = _availability_options(days, minutes, day_start, day_end, legacy=not period)
         timezone = _availability_timezone()
         if timezone is None:
             raise ValueError("the local timezone could not be resolved; no availability was verified.")
         # Validate syntax before refresh, then derive dates only after it.
-        _availability_days(dt.datetime.now(ZoneInfo(timezone)), options[0], period)
+        _, dp_start, dp_end = _availability_window(dt.datetime.now(ZoneInfo(timezone)), max(1, min(14, int(days))) if not isinstance(days, bool) else 3, period)
+        eff_start = (dp_start if dp_start is not None else 9) if day_start is None else day_start
+        eff_end = (dp_end if dp_end is not None else 18) if day_end is None else day_end
+        options = _availability_options(days, minutes, eff_start, eff_end, legacy=not period)
         from service.assistant.sync_status import ensure_sources
         # Reminders never block time (no duration), so only Calendar freshness gates this.
         readiness = await ensure_sources(("calendar",))

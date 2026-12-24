@@ -88,6 +88,8 @@ tool_retrieval:
 tool_capable:
   # Gemma 4 E4B MTP: clean tool calls with thinking on and off (2026-10-24).
   - "gemma-4-E4B-it-oQ4e-mtp"
+  # Gemma 4 E2B MTP (8 GB Macs): shares E4B's chat template and tool format.
+  - "gemma-4-E2B-it-oQ4e-mtp"
   # Gemma Harbor v9 (default since 0.2.4): 89.1% on Harbor's 825-item app suite and
   # 16/16 on eval_wisp_safety.py (8/8 tool accuracy, 0/8 unsafe proposals).
   - "Gemma-Harbor-v9"

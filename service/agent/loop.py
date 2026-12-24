@@ -26,7 +26,7 @@ from service.agent.approver import answer_fields
 from service.agent.result_filter import intent_for
 from service.config import (narration_mode, no_thinking_kwargs, role_to_model,
                             thinking_after_tool_required, thinking_kwargs,
-                            thinks_explicitly)
+                            thinks_explicitly, user_facing_summary_budget)
 from service.inference.omlx_client import (OMLXClient, replay_reasoning_details,
                                            replay_tool_calls, without_replay_reasoning)
 from service.memory import prompt_blocks
@@ -35,19 +35,12 @@ from service.platforms.base import left_out_apps_note as _left_out_apps_note
 from service.safety import Tier, audit, decide
 from service.tools import (classify_tool_outcome, get_tool, is_tool_error,
                            tool_schemas)
-from service.tools.registry import DisplayOnlyToolResult, PublicSearchToolResult, run_tool
+from service.tools.registry import (_TOOL_EFFECTS, DisplayOnlyToolResult,
+                                    PublicSearchToolResult, run_tool)
 
 Emit = Callable[[dict], Awaitable[None]]
 
-_EFFECT_TOOLS = frozenset({
-    "send_message", "send_email", "reply_to_email", "forward_email", "schedule_send",
-    "send_chat", "draft_message", "draft_email", "add_reminder", "update_reminder",
-    "add_calendar_event", "update_event", "commit_private_meeting",
-    "complete_reminder", "cancel_event", "clear_past_reminders", "clear_reminders",
-    "cancel_scheduled_send", "toggle_setting",
-    "write_file", "move_path", "save_email_attachment",
-    "save_knowledge", "edit_knowledge", "delete_knowledge",
-})
+_EFFECT_TOOLS = frozenset(_TOOL_EFFECTS)
 _TERMINAL_OUTBOUND_DENIALS = frozenset({
     "send_message", "send_email", "reply_to_email", "forward_email", "schedule_send",
     "send_chat",
@@ -1249,23 +1242,29 @@ _TEST_MODE_SUFFIX = (
 _TEST_MODE_STUB = "[TEST MODE] Not executed — this is a dry run, no tool actually ran."
 
 
+_LOOP_LINE_PREFIX_RE = re.compile(r"^\s*(?:[-*•]\s+|\d+[.):]\s+)")
+
+
 def _is_looping(reasoning_text: str, min_count: int = 4, min_len: int = 20) -> bool:
-    """Detects a degenerate reasoning loop: observed live on "turn on my
-    keyboard lighting" (no dedicated tool, no plain shell equivalent) — the agent model
-    repeated the same rejected guess ("maybe it's `sudo ... pmset ...`? Not.")
-    verbatim ~30 times across paragraph breaks for 2 minutes/76 heartbeats
-    before giving up, instead of converging or admitting it didn't know.
-    Splits on paragraph breaks (how the model's own reasoning already chunks
-    these repeats) and flags it once a non-trivial paragraph recurs enough to
-    be clearly stuck rather than legitimately exploring a few options."""
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", reasoning_text) if len(p.strip()) >= min_len]
-    if not paragraphs:
+    """Detects a degenerate repetition loop across paragraph breaks OR single
+    newlines (including numbered/bulleted lines whose content repeats verbatim)."""
+    if not reasoning_text:
         return False
-    return Counter(paragraphs).most_common(1)[0][1] >= min_count
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", reasoning_text) if len(p.strip()) >= min_len]
+    if paragraphs and Counter(paragraphs).most_common(1)[0][1] >= min_count:
+        return True
+    lines = []
+    for raw in reasoning_text.splitlines():
+        norm = " ".join(_LOOP_LINE_PREFIX_RE.sub("", raw).split())
+        if len(norm) >= min_len:
+            lines.append(norm)
+    if lines and Counter(lines).most_common(1)[0][1] >= min_count:
+        return True
+    return False
 
 
 def _template_kwargs(model: str, *, no_thinking: bool, think_on: bool = False,
-                     think_off: bool = False) -> dict:
+                     think_off: bool = False, has_tool_result: bool = False) -> dict:
     """chat_template_kwargs for one step.
 
     An `explicit_thinking` model (config.thinking_kwargs) gets `think_on`
@@ -1273,18 +1272,17 @@ def _template_kwargs(model: str, *, no_thinking: bool, think_on: bool = False,
     default is OFF on every step, and the loop passes True only after a tool
     failure this turn (the step where a corrected retry needs reasoning).
 
-    Otherwise, just `no_thinking_kwargs` (enable_thinking, qwen3 lineage — what the
-    current roster uses) when narrating; {} otherwise. This used to also merge
-    in `effort_kwargs` (reasoning_effort, gpt-oss lineage) — removed with
-    gpt-oss's retirement, since it always returned {} for every model on this
-    roster. If a mixed roster returns, a second lineage's kwargs would need
-    merging again rather than clobbering (each returns a whole
-    `{"chat_template_kwargs": {...}}` dict).
+    When `think_off=True` AND `has_tool_result=True` AND
+    `thinking_after_tool_required(model)` is True, thinking is forced ON even
+    under `model_only_enabled()` so Gemma 4 models never hit the 0-token bug
+    after a `role: tool` message.
     """
     from service.inference.remote_policy import remote_only_profile
     from service.model_only import model_only_enabled
     if remote_only_profile() is not None:
         return {}                        # a remote server has no local chat template to steer
+    if think_off and has_tool_result and thinking_after_tool_required(model):
+        return {"chat_template_kwargs": {"enable_thinking": True}}
     if model_only_enabled():
         # Model-only test: thinking is stated ON for every step of every model,
         # except a model-only Ask narration step whose caller asked for it OFF
@@ -1723,6 +1721,7 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                     no_thinking: bool = False,
                     think_on: bool = False,
                     think_off: bool = False,
+                    has_tool_result: bool = False,
                     debug: bool = True,
                     extra: dict | None = None,
                     sentence_validator: Callable[[str, bool], str] | None = None,
@@ -1779,6 +1778,7 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
     # with empty content, which run_agent then falls back to last_tool_result
     # for — i.e. the user gets "opened Calculator", the true answer.
     content_chars = 0
+    content_parts: list[str] = []
     saw_real_content = False
     beat_at = [last_hb]
 
@@ -1797,7 +1797,7 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
             model, msgs, tools=schemas, tool_choice=choice, max_tokens=max_tokens,
             temperature=temperature,
             **_template_kwargs(model, no_thinking=no_thinking, think_on=think_on,
-                               think_off=think_off),
+                               think_off=think_off, has_tool_result=has_tool_result),
             **(extra or {}))
 
     # Heartbeats before the first token, too: the model reads the whole prompt first,
@@ -1886,11 +1886,23 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
                                         await _emit_delta_piece(ready)
                                         emitted_visible = True
                             content_chars += len(piece)
+                            content_parts.append(piece)
                             saw_real_content = saw_real_content or bool(piece.strip())
                     if (not stream_content or not emitted_visible) and time.monotonic() - beat_at[0] > 1.5:
                         await _silent_beat({"type": "heartbeat"})
                 elif not stream_content and time.monotonic() - beat_at[0] > 1.5:
                     await _silent_beat({"type": "heartbeat"})
+                if (content_parts and len(content_parts) % 30 == 0
+                        and _is_looping("".join(content_parts))):
+                    if content_streamed:
+                        await emit({"type": "clear_answer"})
+                        streamed_parts.clear()
+                        gate.reset()
+                        content_streamed = False
+                    final = {"role": "assistant", "content": "", "tool_calls": None,
+                             "_degenerate": True}
+                    await events.aclose()
+                    break
                 # Threshold, not first-token: a model legitimately opening with a
                 # newline or two before real prose must not be cut off. 60 chars of
                 # unbroken whitespace is never a real answer in progress, and the
@@ -1958,7 +1970,7 @@ async def _run_step(client, model, msgs, schemas, choice, max_tokens, emit,
         if temperature is not None:
             request["temperature"] = temperature
         request.update(_template_kwargs(model, no_thinking=no_thinking, think_on=think_on,
-                                        think_off=think_off))
+                                        think_off=think_off, has_tool_result=has_tool_result))
         if extra:
             request.update(extra)
         await emit({
@@ -2190,6 +2202,50 @@ _TRIMMED_RESULT_TAIL = ("{n} more characters cut to fit the context window; call
 _CLEARED_RESULT_HEAD = "[Older tool result cleared to fit the context window"
 _CLEARED_RESULT = (_CLEARED_RESULT_HEAD + " ({n} characters). Call the tool again if you "
                    "still need it; its call is kept above.]")
+_CLEARED_HEADER_CHARS = 200
+
+
+def _cleared_result_summary(msgs: list[dict], tool_idx: int, content: str,
+                            max_chars: int = _CLEARED_HEADER_CHARS) -> str:
+    """Build a ~200-char extractive scratchpad header (`tool(args)` + key lines/IDs)
+    when clearing an older tool result so later steps keep anchor facts."""
+    call_label = ""
+    tcid = msgs[tool_idx].get("tool_call_id")
+    if tcid:
+        for prev in reversed(msgs[:tool_idx]):
+            tcs = prev.get("tool_calls")
+            if not tcs:
+                continue
+            for tc in tcs:
+                if tc.get("id") == tcid:
+                    fn = tc.get("function") or {}
+                    tname = str(fn.get("name") or "")
+                    raw_args = str(fn.get("arguments") or "").strip()
+                    if raw_args in ("", "{}"):
+                        call_label = f"{tname}()" if tname else ""
+                    else:
+                        compact_args = " ".join(raw_args.split())
+                        if len(compact_args) > 60:
+                            compact_args = compact_args[:57] + "..."
+                        call_label = f"{tname}({compact_args})" if tname else compact_args
+                    break
+            if call_label:
+                break
+    head = content.partition(_TRIMMED_RESULT_MARK)[0]
+    key_parts: list[str] = []
+    for raw_line in head.splitlines():
+        line = " ".join(raw_line.strip().split())
+        if not line or line.startswith(("```", "---", "<<<", ">>>", "[...")):
+            continue
+        key_parts.append(line)
+        if sum(len(p) for p in key_parts) >= max_chars:
+            break
+    snippet = " | ".join(key_parts)
+    prefix = f"{call_label}: " if call_label else ""
+    combined = (prefix + snippet).strip()
+    if len(combined) > max_chars:
+        combined = combined[:max_chars - 1].rstrip() + "…"
+    return combined
 
 
 def _is_kept_note(m: dict) -> bool:
@@ -2379,7 +2435,14 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
                 head, mark, tail = content.partition(_TRIMMED_RESULT_MARK)
                 cut = re.match(r"(\d+) more characters cut", tail) if mark else None
                 size = len(head) + int(cut.group(1)) if cut else len(content)
-                new = _CLEARED_RESULT.format(n=size)
+                summary = _cleared_result_summary(msgs, k, content)
+                if summary:
+                    new = (f"{_CLEARED_RESULT_HEAD} ({size} characters). "
+                           f"Summary: {summary} — Call the tool again if you still need it.]")
+                    if _msg_tokens({**m, "content": new}) >= _msg_tokens(m):
+                        new = _CLEARED_RESULT.format(n=size)
+                else:
+                    new = _CLEARED_RESULT.format(n=size)
             elif _TRIMMED_RESULT_MARK in content or len(content) <= keep_chars:
                 continue
             else:
@@ -4756,7 +4819,7 @@ async def run_agent(
                         "private mail or messages in it. Ask it in a new chat and I'll search.")
             return "I couldn't do that: a safety rule stopped it."
         from service.agent.verification import verify_delivery_claims
-        text = verify_delivery_claims(text, tool_outcomes)
+        text = verify_delivery_claims(text, tool_outcomes, earlier_effects=earlier_effects)
         if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
                 and not test_mode and has_personal_source()):
             # A Linux computer may have no such source to check: then its plain "isn't available in the
@@ -5357,7 +5420,7 @@ async def run_agent(
             stream_content=False, temperature=temperature, no_thinking=False,
             think_on=think_on, debug=debug,
             extra=_plan.plan_request_kwargs(sorted(allowed), require_call=require_call,
-                                            searched=searched))
+                                            searched=searched, schemas=step_schemas))
         plan = _plan.parse_plan(raw.get("content"), allowed)
 
         async def _replan(reason: str, only=None, *, budget=replan_left):
@@ -5577,7 +5640,9 @@ async def run_agent(
     calc_host_ran = False
     app_host_ran = False
     ask_scale = 1.0
-    ask_tool_calls: Counter = Counter()
+    ask_tool_misses: Counter = Counter()
+    ask_tool_total: Counter = Counter()
+    write_retry_count: Counter = Counter()
     ask_blocked: set[str] = set()
     ask_read_cache: dict = {}
     from service.model_only import narration_thinking_enabled as _ask_nt
@@ -5653,7 +5718,11 @@ async def run_agent(
         from service.inference.remote_policy import cloud_output_budget
         from service.model_only import (ask_history_reserve, ask_prompt_budget,
                                         salvage_answer, strip_think)
-        out_budget = cloud_output_budget(700)   # room for a cloud model's reasoning
+        has_tool_in_msgs = not direct and any(m.get("role") == "tool" for m in msgs)
+        forced_think = has_tool_in_msgs and thinking_after_tool_required(model)
+        base_budget = (user_facing_summary_budget(model, 700, thinking_on=True)
+                       if forced_think else 700)
+        out_budget = cloud_output_budget(base_budget)   # room for thinking / cloud reasoning
         nudge = {"role": "user", "content": (
             "Answer my last question directly now, briefly and helpfully, from what you "
             "know. Do not call any tool. If it needs my personal data you have not "
@@ -5669,10 +5738,15 @@ async def run_agent(
                 context_window=int((ask_prompt_budget() + (ask_history_reserve() if _ask_has_history
                                                            else 0)) * ask_scale) + out_budget,
                 min_output_tokens=400)
+            has_tool = not direct and any(m.get("role") == "tool" for m in fitted)
+            if has_tool and thinking_after_tool_required(model):
+                out_budget = cloud_output_budget(
+                    user_facing_summary_budget(model, 700, thinking_on=True)
+                )
             answer, thought, _ = await _run_step(
                 client, model, fitted, [], "auto", min(out_tokens, out_budget), emit,
                 stream_content=False, temperature=temperature, no_thinking=True,
-                think_off=True, debug=debug)
+                think_off=True, has_tool_result=has_tool, debug=debug)
         except Exception:  # noqa: BLE001 - the compact fallback follows
             return ""
         if answer.get("tool_calls"):
@@ -5984,6 +6058,14 @@ async def run_agent(
                     msgs, offered_schemas, max_tokens, model, forced_tool,
                     protected_prefix_count=len(system_prefix), history_end=turn_history_end,
                     context_window=step_context_window)
+            if (ask_quality and model_led_discovery and step_schemas != offered_schemas
+                    and max_tokens > _MIN_OUTPUT_TOKENS):
+                # Allow shrinking max_tokens (e.g. 3000 -> 2000) to keep all real
+                # schemas intact before aborting with ask_step_too_large.
+                step_msgs, step_schemas, step_max_tokens = _fit_window(
+                    msgs, offered_schemas, _MIN_OUTPUT_TOKENS, model, forced_tool,
+                    protected_prefix_count=len(system_prefix), history_end=turn_history_end,
+                    context_window=step_context_window)
             allowed_names = {s["function"]["name"] for s in step_schemas} - step_stubs
             if model_led_discovery and step_schemas != offered_schemas:
                 if not ask_quality:
@@ -6088,15 +6170,18 @@ async def run_agent(
             # must not inject a number over the user's tuning to achieve that.
             attempt_temperature = step_temperature
             if retry_for_empty and step_temperature is not None:
-                attempt_temperature = step_temperature + 0.7
+                attempt_temperature = min(1.0, (step_temperature or 0.0) + 0.7)
             # A narration step that came back empty retries with the think
             # block left to the template: a model that writes nothing after a
             # tool result with thinking off (Gemma 4 E4B, measured 2026-10-24)
             # would otherwise spend its retry reproducing the same nothing.
             attempt_no_thinking = narrating and not retry_for_empty
+            attempt_think_off = ask_narrating and not retry_for_empty
+            step_has_tool = any(m.get("role") == "tool" for m in step_msgs)
             _step_tpl_kwargs = _template_kwargs(
                 model, no_thinking=attempt_no_thinking,
-                think_on=step_think_on, think_off=ask_narrating)
+                think_on=step_think_on, think_off=attempt_think_off,
+                has_tool_result=step_has_tool)
             _thinking_explicitly_off = (
                 _step_tpl_kwargs.get("chat_template_kwargs", {}).get("enable_thinking") is False
             )
@@ -6164,7 +6249,7 @@ async def run_agent(
                         client, model, step_msgs, step_schemas, choice, step_max_tokens, emit,
                         stream_content=stream, temperature=attempt_temperature,
                         no_thinking=attempt_no_thinking, think_on=step_think_on,
-                        think_off=ask_narrating, debug=debug,
+                        think_off=attempt_think_off, has_tool_result=step_has_tool, debug=debug,
                         sentence_validator=_stream_sentence_verdict if stream else None,
                         streamed_out=streamed_chunks,
                         require_closed_reasoning=_require_closed_reasoning)
@@ -6196,7 +6281,7 @@ async def run_agent(
                             client, model, step_msgs, step_schemas, choice, step_max_tokens, emit,
                             stream_content=stream, temperature=attempt_temperature,
                             no_thinking=attempt_no_thinking, think_on=step_think_on,
-                            think_off=ask_narrating, debug=debug,
+                            think_off=attempt_think_off, has_tool_result=step_has_tool, debug=debug,
                             sentence_validator=_stream_sentence_verdict if stream else None,
                             streamed_out=streamed_chunks,
                             require_closed_reasoning=_require_closed_reasoning)
@@ -6488,17 +6573,12 @@ async def run_agent(
                         "[placeholders] for any detail I didn't give. No questions.")})
                     continue
                 web_only = bool(attempted_tools) and attempted_tools <= _ASK_WEB_TOOLS
-                # "I'm checking your schedule now. Give me just a moment!" with
-                # nothing run is a promise, not an answer: the turn ended there
-                # (2026-10-29 dev7 export; only get_upcoming's schema had loaded).
-                stalled = (not attempted_tools and not ask_stall_nudged
-                           and (stall_reply(text) or (wrote_call and not text)))
                 if (not ask_reprompted and (not attempted_tools or web_only)
                         and _step < max_steps - 1
                         and not _ask_capability_prompt and not test_mode
                         and not pure_writing(memory_query)
-                        and (((asks_personal_data(memory_query) or fresh_personal_scope)
-                              and has_personal_source()) or stalled)
+                        and (asks_personal_data(memory_query) or fresh_personal_scope)
+                        and has_personal_source()
                         and not _ask_personal_source_ran()
                         and (web_only or not _ask_short_question(text))):
                     # Personal data answered with no tool at all, or from a
@@ -6514,7 +6594,7 @@ async def run_agent(
                         and not harbor_self_question(memory_query))
                     ask_expect_tool = True
                     ask_reprompt_no_web = web_only
-                    audit("ask_personal_reprompt", step=_step, web_only=web_only, stalled=stalled)
+                    audit("ask_personal_reprompt", step=_step, web_only=web_only)
                     if content_streamed:
                         await emit({"type": "clear_answer"})
                     msgs.append({"role": "assistant", "content": text})
@@ -6528,16 +6608,17 @@ async def run_agent(
                 if (not ask_stall_nudged and not ask_reprompted and not attempted_tools
                         and step_schemas and choice != "none" and _step < max_steps - 1
                         and not test_mode and not pure_writing(memory_query)
-                        and promise_only_reply(text)):
-                    # "I'll look up the best details on that for you right
-                    # now." with nothing called ends the turn on a promise
-                    # (toolbench: 0.3-0.8% of finals). One nudge, tool choice
-                    # left to the model; its next reply is accepted as is.
+                        and (stall_reply(text) or promise_only_reply(text) or (wrote_call and not text))):
+                    # "I'm checking now / I'll look up the best details on that
+                    # for you right now" with nothing called ends the turn on a
+                    # promise. Decoupled from ask_personal_reprompt so general /
+                    # device / Harbor questions get one clean stall nudge with
+                    # tool choice left to the model.
                     ask_stall_nudged = True
                     audit("ask_stall_nudge", step=_step)
                     if content_streamed:
                         await emit({"type": "clear_answer"})
-                    msgs.append({"role": "assistant", "content": text})
+                    msgs.append({"role": "assistant", "content": text or "(nothing has run yet)"})
                     msgs.append({"role": "user", "content": (
                         "You said you would look, but nothing has run yet. Call the tool "
                         "now, or answer from what you already have.")})
@@ -7253,19 +7334,28 @@ async def run_agent(
             if (ask_quality and name not in _EFFECT_TOOLS
                     and (_ask_tool := get_tool(name)) is not None
                     and _ask_tool.category in _read_categories()):
-                from service.model_only import ASK_MAX_SAME_TOOL_CALLS
-                if ask_tool_calls[name] >= ASK_MAX_SAME_TOOL_CALLS:
-                    # Raw dumps came from turns that re-read one source eight
-                    # times with shuffled arguments and hit the step limit.
-                    result = (f"({name} already ran {ask_tool_calls[name]} times this turn and was "
-                              "NOT run again. Answer now from the results you already have, and "
-                              "say what is missing if they do not cover the question.)")
-                    audit("ask_reject_tool_budget", tool=name, args=args)
+                from service.model_only import ASK_MAX_SAME_TOOL_MISSES, ASK_MAX_SAME_TOOL_TOTAL
+                if ask_tool_misses[name] >= ASK_MAX_SAME_TOOL_MISSES:
+                    result = (f"({name} already came back empty or failed {ask_tool_misses[name]} times "
+                              "this turn and was NOT run again. Answer now from the results you already "
+                              "have, and say what is missing if they do not cover the question.)")
+                    audit("ask_reject_tool_budget", tool=name, args=args, reason="misses")
                     prev_step_refusals += 1
                     await emit({"type": "tool_result", "id": cid, "result": result})
                     msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
                     continue
-                ask_tool_calls[name] += 1
+                if ask_tool_total[name] >= ASK_MAX_SAME_TOOL_TOTAL:
+                    # Raw dumps came from turns that re-read one source many
+                    # times with shuffled arguments and hit the step limit.
+                    result = (f"({name} already ran {ask_tool_total[name]} times this turn and was "
+                              "NOT run again. Answer now from the results you already have, and "
+                              "say what is missing if they do not cover the question.)")
+                    audit("ask_reject_tool_budget", tool=name, args=args, reason="total")
+                    prev_step_refusals += 1
+                    await emit({"type": "tool_result", "id": cid, "result": result})
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
+                    continue
+                ask_tool_total[name] += 1
             if read_key is not None and read_key in completed_reads:
                 result = (f"({name} already ran with these exact arguments this turn and its "
                           "result was returned earlier. It was NOT run again. Answer from that "
@@ -7485,6 +7575,15 @@ async def run_agent(
                 await emit({"type": "tool_result", "id": cid, "result": problem})
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": problem})
                 failed_tools.add(name)
+                if name in _EFFECT_TOOLS:
+                    if write_retry_count[name] >= 2:
+                        response = (_reminder_update_receipts()
+                                    or _earlier_effect_receipts(_stopped_text(tool, problem)))
+                        await emit({"type": "text", "text": response})
+                        await emit({"type": "done"})
+                        return response
+                    write_retry_count[name] += 1
+                    audit("write_self_correct_retry", tool=name, attempt=write_retry_count[name])
                 continue
             if fingerprint in completed_effects:
                 result = ('Already completed in this turn; not executed again.\n'
@@ -7897,13 +7996,27 @@ async def run_agent(
             elif outcome.status in {"failed", "needs_input", "unsupported"}:
                 failed_tools.add(name)
                 if outcome.effect != "read":
-                    # Retrying a write after an uncertain response can create
-                    # duplicates; let the user correct the arguments first.
-                    response = (_reminder_update_receipts()
-                                or _earlier_effect_receipts(_stopped_text(tool, result)))
-                    await emit({"type": "text", "text": response})
-                    await emit({"type": "done"})
-                    return response
+                    from service.tools.registry import not_done_receipt, not_sent_receipt
+                    uncertain = bool(outcome.facts.get("completion_uncertain"))
+                    asks_user = (outcome.status == "needs_input"
+                                 or bool(getattr(result, "question", ""))
+                                 or bool(getattr(result, "needs_recipient", False)))
+                    pre_exec = (not uncertain) and (not tool_executed)
+                    proven_no_effect = (
+                        not_done_receipt(tool, result)
+                        or (not_sent_receipt(tool, result)
+                            and not (dec.tier is Tier.CONFIRM and tool_executed)))
+                    if (asks_user or not (pre_exec or proven_no_effect)
+                            or write_retry_count[name] >= 2):
+                        # Retrying a write after an uncertain response can create
+                        # duplicates; let the user correct the arguments first.
+                        response = (_reminder_update_receipts()
+                                    or _earlier_effect_receipts(_stopped_text(tool, result)))
+                        await emit({"type": "text", "text": response})
+                        await emit({"type": "done"})
+                        return response
+                    write_retry_count[name] += 1
+                    audit("write_self_correct_retry", tool=name, attempt=write_retry_count[name])
             elif outcome.status == "succeeded":
                 tools_answered.add(name)
             elif outcome.status == "no_match" and outcome.effect == "read":
@@ -7931,6 +8044,12 @@ async def run_agent(
                 # denied or declined one leaves writes refused for the turn
                 # (sixth independent review of #221).
                 restricted_ran[0] = True
+            if ask_quality:
+                is_ask_read = (ran_tool is not None and ran_tool.category in _read_categories()
+                               and name not in _EFFECT_TOOLS)
+                if is_ask_read and (outcome.status != "succeeded" or _plan.looks_empty(name, result)
+                                    or _empty_read(name, str(result or ""))):
+                    ask_tool_misses[name] += 1
             if budget_reads:
                 is_read = (ran_tool is not None and ran_tool.category in _read_categories()
                            and name not in _EFFECT_TOOLS)

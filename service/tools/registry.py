@@ -466,7 +466,13 @@ _TOOL_EFFECTS = {
     "organize_files": "moved", "save_email_attachment": "saved",
     "commit_private_meeting": "created",
     "save_knowledge": "created", "edit_knowledge": "updated", "delete_knowledge": "deleted",
-    "delete_note": "deleted", "browser_action": "changed",
+    "create_note": "created", "append_note": "updated", "delete_note": "deleted",
+    "remember": "saved", "forget": "deleted",
+    "manage_contacts": "updated",
+    "set_timer": "created", "email_triage": "updated",
+    "write_document": "written", "spreadsheet_ops": "written",
+    "clipboard_write": "written", "study_make": "created",
+    "browser_action": "changed",
 }
 
 
@@ -600,7 +606,17 @@ def classify_tool_outcome(tool_name: str, result: str, *, planned: bool = False,
         "draft_message": "message draft prepared in harbor",
         "commit_private_meeting": "private calendar block created: ",
         "save_knowledge": "saved knowledge: ", "edit_knowledge": "updated knowledge: ",
-        "delete_knowledge": "deleted knowledge: ", "delete_note": "deleted the note ",
+        "delete_knowledge": "deleted knowledge: ",
+        "create_note": "created the ", "append_note": "added it to ",
+        "delete_note": ("deleted the note ", "moved the note "),
+        "remember": "saved memory ",
+        "forget": ("forgot ", "no exact matching memories were forgotten.",
+                   "nothing was forgotten: ", "already forgotten: "),
+        "manage_contacts": ("created contact ", "added phone to ", "added email to "),
+        "set_timer": ("timer set for ", "alarm set for ", "playback will pause in "),
+        "email_triage": ("marked as ", "moved to archive.", "flagged.", "unflagged."),
+        "write_document": "created ", "spreadsheet_ops": "created ",
+        "clipboard_write": "copied ", "study_make": "made ",
     }
     if tool_name in receipts and not low.startswith(receipts[tool_name]):
         return ToolOutcome("failed", text, effect)
@@ -849,6 +865,10 @@ def runnable_stub_call(tool: Tool | None, args: object) -> bool:
     if tool is None or not isinstance(args, dict) or tool.unavailable_reason:
         return False
     if _validate_args(tool, args) is not None:
+        return False
+    # Empty-arg stub slips on harbor_admin / assistant_read zero-required-arg
+    # tools should load the real schema first instead of auto-executing.
+    if not args and tool.category in {"harbor_admin", "assistant_read"}:
         return False
     from service.router.model_led import effectful_call
     return bool(args) or not effectful_call(tool, args)

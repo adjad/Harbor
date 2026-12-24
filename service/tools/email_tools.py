@@ -2983,7 +2983,29 @@ def _raw_account_scope(rows: list[dict], account: str | None) -> tuple[list[dict
                                                   str(row.get("account_id") or "")) in keys], ""
 
 
-def _email_body_block(row: dict) -> str:
+def _has_multiple_accounts(rows: list[dict] | None = None) -> bool:
+    """True when more than one distinct mail account is linked or present in `rows`."""
+    bound_native = {str(item.get("mail_account_id") or item.get("inferred_native_id") or "")
+                    for item in _external_accounts.values()} - {""}
+    ids: set[str] = {addr.casefold() for addr in _external_accounts}
+    inv = raw_email_inventory()
+    if inv is not None:
+        for aid, _ in inv.account_inventory:
+            if aid and aid not in bound_native:
+                ids.add(aid)
+    for acct in native_email_accounts():
+        aid = str(acct.get("id") or "")
+        if aid and aid not in bound_native:
+            ids.add(aid)
+    if rows:
+        for r in rows:
+            key = str(r.get("account_id") or r.get("account") or "").strip()
+            if key and key not in bound_native:
+                ids.add(key)
+    return len(ids) > 1
+
+
+def _email_body_block(row: dict, *, show_account_id: bool | None = None) -> str:
     """Render a body (verbatim, or a labelled digest of a long one) with its
     account and message identities.
 
@@ -2997,7 +3019,8 @@ def _email_body_block(row: dict) -> str:
     them is defused as well; nothing else about them changes."""
     when = datetime.fromtimestamp(row["ts"]).strftime("%a %b %-d, %Y %-I:%M %p")
     account = f"Account: {row['account']}\n" if row.get("account") else ""
-    native_id = f"Account-ID: {row['account_id']}\n" if row.get("account_id") else ""
+    emit_id = _has_multiple_accounts([row]) if show_account_id is None else show_account_id
+    native_id = f"Account-ID: {row['account_id']}\n" if emit_id and row.get("account_id") else ""
     message_id = f"Message-ID: {row['message_id']}\n" if row.get("message_id") else ""
     header = neutralize(f"{account}{native_id}From: {row['sender']}\nTo: {_clip(row['to'], 240)}\n"
                         f"Subject: {row['subject']}\nDate: {when}\n{message_id}")
@@ -4820,10 +4843,12 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
     omitted = len(left_out)
     omitted_kind = ("older" if not left_out or max(r["ts"] for r in left_out) <= min(r["ts"] for r in rows)
                     else "lower-ranked")
+    multi_account = _has_multiple_accounts(rows)
     if corpus_identifier is not None:
         # Corpus runs keep their own path: raw rows, no digest, the loop's cap.
         coverage = _omission_line(query, len(rows), available, limit, omitted, omitted_kind)
-        return note + coverage + "\n\n---\n\n".join(_email_body_block(r) for r in rows)
+        return note + coverage + "\n\n---\n\n".join(
+            _email_body_block(r, show_account_id=multi_account) for r in rows)
     if not ranked:
         rows = await asyncio.to_thread(
             lambda listed: [{**r, "body": readable_body(r.get("body") or "")} for r in listed], rows)
@@ -4852,13 +4877,14 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
                 + (sum(map(len, extra_lines)) + 200 if extra_lines else 0))
     budget = result_budget_chars() if whole else RESULT_BUDGET_CHARS
     fitted = fit_rows(rows, query=query, budget=budget - reserved, best_first=ranked,
-                      header_chars=lambda r: len(_email_body_block({**r, "body": ""})))
+                      header_chars=lambda r: len(_email_body_block({**r, "body": ""},
+                                                                   show_account_id=multi_account)))
     line_rows = fitted.header_only[:MAX_HEADER_LINES]
     coverage = _omission_line(query, len(rows), available, limit, omitted, omitted_kind,
                               ranked=ranked, by_words=by_words, unread=unread, searched=searched,
                               scope=scope, header_only=len(fitted.header_only),
                               listed=len(line_rows), cut=fitted.cut)
-    blocks = [_email_body_block(r) for r in fitted.rows]
+    blocks = [_email_body_block(r, show_account_id=multi_account) for r in fitted.rows]
     trailer = ""
     if line_rows:
         trailer += ("\n\nNo room for the text of these (look one up on its own to read it):\n"

@@ -109,7 +109,7 @@ def test_ambiguous_origin_does_not_become_a_guessed_address(origin, monkeypatch)
 
 @pytest.mark.parametrize("deadline,zone", [
     ("11", ZONE), ("11 PM tonight", ZONE), ("2026-10-12", ZONE),
-    (DEADLINE, ""), (DEADLINE, "not/a/timezone"),
+    (DEADLINE, "not/a/timezone"),
     ("2026-10-12T11:00:00-07:00", ZONE), ("2026-10-21T23:00:00-07:00", ZONE),
     ("2026-10-12T23:00:00-04:00", ZONE), ("2026-02-30T23:00:00Z", ZONE),
 ])
@@ -118,6 +118,14 @@ def test_invalid_ambiguous_past_or_excessive_deadline_abstains(deadline, zone, m
         pytest.fail("invalid deadline reached provider")
     monkeypatch.setattr(travel, "_arrival_provider", fail)
     assert "clarify" in asyncio.run(travel.route_to_arrive("SFO", deadline, zone))
+
+
+def test_empty_timezone_defaults_to_local_iana_timezone(monkeypatch):
+    monkeypatch.setenv("TZ", ZONE)
+    calls = fake_provider(monkeypatch)
+    result = asyncio.run(travel.route_to_arrive("SFO", DEADLINE, ""))
+    assert len(calls) == 1 and calls[0]["timezone"] == ZONE
+    assert "leave by" in result and "PDT" in result
 
 
 @pytest.mark.parametrize("buffer", [-1, 181, True, 1.5, "30"])

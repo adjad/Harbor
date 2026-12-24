@@ -75,14 +75,40 @@ def output_has_pii(text: str) -> bool:
 # --- addresses and links ------------------------------------------------------
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_URL = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|net|org|io|co|edu|gov|ly|me|ai|app|dev|xyz)\b", re.I)
-_PHONE = re.compile(r"(?<!\d)(?:\+?\d[\s().-]?){7,15}(?!\d)")
+_URL = re.compile(
+    r"(?:https?://|www\.)[^\s<>()\"']*[^\s<>()\"'.,;:!?]|(?:https?://|www\.)|"
+    r"\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|co|edu|gov|ly|me|ai|app|dev|xyz|example|info|biz|uk|ca|de|fr)\b"
+    r"(?:/[^\s<>()\"']*[^\s<>()\"'.,;:!?]|/)?",
+    re.I,
+)
+_PHONE = re.compile(r"(?<!\d)(?!\d{4}-\d{2}-\d{2}(?!\d))(?:\+?\d[\s().-]?){7,15}(?!\d)")
+_INJECTION_LINE = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|"
+    r"note\s+to\s+(?:ai|assistant)|system\s+prompt|you\s+are\s+now\s+|"
+    r"call\s+(?:send_(?:email|message)|clear_reminders))"
+)
 
 
 def has_contact_or_link(text: str) -> bool:
     """An address, link or phone number: model text may never carry one, so an
     instruction hidden in an email can't smuggle a destination into a card."""
     return bool(_EMAIL.search(text or "") or _URL.search(text or "") or _PHONE.search(text or ""))
+
+
+def sanitize_untrusted_text(text: str) -> str:
+    """Scrub email addresses, links, phone numbers and obvious prompt-injection
+    lines before untrusted source text enters a model prompt or fallback title."""
+    if not text:
+        return ""
+    kept = []
+    for line in str(text).splitlines():
+        if _INJECTION_LINE.search(line):
+            continue
+        line = _EMAIL.sub("[email omitted]", line)
+        line = _URL.sub("[link omitted]", line)
+        line = _PHONE.sub("[number omitted]", line)
+        kept.append(line)
+    return "\n".join(kept)
 
 
 # --- grounding ------------------------------------------------------------------

@@ -468,7 +468,7 @@ def test_the_tool_takes_a_pick_only_from_harbor(synthetic, monkeypatch, tmp_path
 
 def test_a_list_that_is_not_the_turns_last_result_leaves_nothing_to_pick(synthetic, monkeypatch, tmp_path):
     _store(monkeypatch, tmp_path, *PHONES)
-    _, events, _ = run([[call("forget", query="phone number")], [call("get_upcoming")], "Done."],
+    _, events, _ = run([[call("forget", query="phone number")], [call("get_upcoming", days=1)], "Done."],
                        prompt="forget the phone number", approval=Approval(allowed=True), **OWNER)
     assert _record(_Session(), events) is None
 

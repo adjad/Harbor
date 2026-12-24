@@ -207,7 +207,10 @@ KEEP = [
     ("Let me take a look at how you're feeling: I'm glad you said hi!", 2, SECOND),
     ("Added all three.", 1, SAME),
     ("I'll remind you at 5 PM.", 1, SAME),
-    ("Let me check that for you, one moment!", 2, mo.ASK_UNKNOWN_MESSAGE),
+    # Stalled non-personal reply gets nudged via ask_stall_nudge (not
+    # ask_personal_reprompt), so the follow-up answer is kept instead of being
+    # overwritten with ASK_UNKNOWN_MESSAGE.
+    ("Let me check that for you, one moment!", 2, SECOND),
     # Near misses: a tool named, but not an unmade call.
     ("15% of 80 is 12.", 1, SAME),
     ("I used `calculate`: 15% of 80 is 12.", 1, SAME),

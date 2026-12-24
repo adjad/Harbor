@@ -134,7 +134,7 @@ def test_a_stalled_reply_is_still_nudged_on_linux(synthetic, model_only, monkeyp
                              "Nothing I can read here records that."],
                             "What's my backpack's weight?", model_led_preload=["get_upcoming"])
     assert len(client.requests) == 2
-    assert "no tool has been called yet" in client.requests[1]["messages"][-1]["content"]
+    assert "nothing has run yet" in client.requests[1]["messages"][-1]["content"]
 
 
 # -- the /agent route (service/main.py) --------------------------------------------

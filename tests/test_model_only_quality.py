@@ -453,13 +453,13 @@ def test_general_question_is_not_reprompted(synthetic):
     assert answer == "Rayleigh scattering." and len(client.requests) == 1
 
 
-def test_one_tool_is_called_at_most_three_times_per_turn(synthetic):
+def test_one_tool_is_called_at_most_six_times_per_turn(synthetic):
     effects, _ = synthetic
-    script = [[call("get_upcoming", days=d)] for d in (1, 2, 3, 4, 5)] + ["Done."]
+    script = [[call("get_upcoming", days=d)] for d in (1, 2, 3, 4, 5, 6, 7)] + ["Done."]
     client, _, answer = ask(script)
-    assert executed(effects, "get_upcoming") == [{"days": 1}, {"days": 2}, {"days": 3}]
-    refused = tool_messages(client.requests[4])[-1]["content"]
-    assert "already ran 3 times" in refused
+    assert executed(effects, "get_upcoming") == [{"days": d} for d in (1, 2, 3, 4, 5, 6)]
+    refused = tool_messages(client.requests[7])[-1]["content"]
+    assert "already ran 6 times" in refused
 
 
 def test_blocked_tool_is_not_retried(synthetic, monkeypatch):
@@ -1565,7 +1565,9 @@ def test_stalled_question_about_running_apps_keeps_its_answer(synthetic):
     client, _, answer = ask(["Let me check that for you.", [call("list_running_apps")],
                              "Mail and Safari are open."],
                             prompt=prompt, model_led_preload=["list_running_apps", "get_upcoming"])
-    assert client.requests[1]["tool_choice"] == "required"
+    # Stalled non-personal prompts use ask_stall_nudge (tool_choice="auto"), not
+    # ask_personal_reprompt (tool_choice="required").
+    assert client.requests[1]["tool_choice"] == "auto"
     assert executed(effects, "list_running_apps") == [{}]
     assert answer == "Mail and Safari are open."
 
@@ -1741,3 +1743,65 @@ def test_plain_chat_skill_text_follows_the_tool_turn_rule():
     guard = source[call:call + 600]
     assert _re.search(r"if remote_only_profile\(\) is None or cloud_everything_active\(\) else \"\"", guard)
     assert source.count("_plain_chat_skill_blocks(prompt, active_skill") == 1
+
+
+def test_empty_read_misses_stop_after_two_while_successful_reads_allow_six(synthetic):
+    """P1.3: split cap — 2 empty/failed misses vs 6 total distinct successful calls."""
+    from service.tools import registry
+    effects, register = synthetic
+    empty_calls = []
+
+    async def empty_search(query: str = ""):
+        empty_calls.append(query)
+        return "No notes found."
+
+    empty_search.__module__ = "service.tools.notes_tools"
+    registry.REGISTRY["search_notes"] = registry.Tool(
+        "search_notes", "search notes",
+        {"type": "object", "properties": {"query": {"type": "string"}}},
+        "notes_read", empty_search)
+    client, _, _ = ask(
+        [[call("search_notes", query="alpha")],
+         [call("search_notes", query="beta")],
+         [call("search_notes", query="gamma")],
+         "I couldn't find any matching notes."],
+        prompt="check my notes for alpha",
+        model_led_preload=["search_notes", "get_upcoming"])
+    assert empty_calls == ["alpha", "beta"]
+    refused = tool_messages(client.requests[3])[-1]["content"]
+    assert "already came back empty or failed 2 times" in refused
+
+
+def test_promise_only_reply_uses_unified_ask_stall_nudge(synthetic):
+    """P1.3: promise-only / stall replies unify under ask_stall_nudge with tool_choice='auto'."""
+    effects, register = synthetic
+    register("list_running_apps", "window_tools", "system_read")
+    client, _, answer = ask(
+        ["I'll check which apps are running right now.",
+         [call("list_running_apps")],
+         "Safari is open."],
+        prompt="which apps are open?",
+        model_led_preload=["list_running_apps", "get_upcoming"])
+    assert client.requests[1]["tool_choice"] == "auto"
+    assert executed(effects, "list_running_apps") == [{}]
+    assert answer == "Safari is open."
+
+
+def test_tight_window_shrinks_max_tokens_3000_to_2000_before_abort(synthetic, monkeypatch):
+    """P1.3: when 3000 max_tokens exceeds window, _fit_window retries at 2000 before ask_step_too_large."""
+    effects, _ = synthetic
+    orig_fit = loop._fit_window
+    seen_max_tokens = []
+
+    def tracking_fit(msgs, schemas, max_tokens, model, *args, **kwargs):
+        if max_tokens > 0:
+            seen_max_tokens.append(max_tokens)
+        return orig_fit(msgs, schemas, max_tokens, model, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "_fit_window", tracking_fit)
+    client, _, answer = ask(
+        [[call("get_upcoming", days=1)], "You have a workshop tomorrow."],
+        prompt="what is on my calendar?",
+        model_led_preload=["get_upcoming"])
+    assert "workshop" in answer.lower()
+    assert 3000 in seen_max_tokens

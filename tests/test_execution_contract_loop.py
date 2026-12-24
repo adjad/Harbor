@@ -135,9 +135,137 @@ def test_outbound_content_reaches_confirmation_without_heuristic_blocking() -> N
     check("content present in raw source text may reach confirmation", STATE["send"] == 1)
 
 
+def test_pre_exec_write_failure_self_corrects_up_to_two_retries():
+    """P0.3: pre-exec arg validation errors let the model self-correct up to 2 times."""
+    calls = []
+    saved = REGISTRY.get("add_reminder")
+
+    def fake_add_reminder(title: str, when: str = ""):
+        calls.append((title, when))
+        return f"Reminder set: {title}"
+
+    fake_add_reminder.__module__ = "service.tools.assistant_tools"
+    REGISTRY["add_reminder"] = Tool(
+        "add_reminder", "fake reminder",
+        {"type": "object", "properties": {
+            "title": {"type": "string"}, "when": {"type": "string"}},
+         "required": ["title"]},
+        "calendar_write", fake_add_reminder)
+    try:
+        # Step 1: missing required arg -> _validate_args pre-exec error.
+        # Step 2: valid args -> executes and succeeds.
+        ans = run([("add_reminder", {}), ("add_reminder", {"title": "Buy milk"}), None],
+                  tools=["add_reminder"], max_steps=5, prompt="remind me to buy milk")
+        assert calls == [("Buy milk", "")]
+        assert "Reminder set: Buy milk" in ans
+
+        # 3 consecutive pre-exec failures -> hard-stops on the 3rd (max 2 retries).
+        calls.clear()
+        ans_stop = run([("add_reminder", {}), ("add_reminder", {}), ("add_reminder", {}),
+                        ("add_reminder", {"title": "Never reached"})],
+                       tools=["add_reminder"], max_steps=6, prompt="remind me to buy milk")
+        assert calls == []
+        assert "stopped without retrying" in ans_stop.lower() or "error calling" in ans_stop.lower()
+    finally:
+        if saved is None:
+            REGISTRY.pop("add_reminder", None)
+        else:
+            REGISTRY["add_reminder"] = saved
+
+
+def test_proven_no_effect_not_done_without_question_retries_once():
+    """P0.3: proven-no-effect not_done without a user question allows self-correction."""
+    from service.tools.registry import not_done
+    attempts = []
+    saved = REGISTRY.get("add_reminder")
+
+    def fake_add_reminder(title: str, when: str = ""):
+        attempts.append((title, when))
+        if when == "bad-date":
+            return not_done("(bad date format; use ISO YYYY-MM-DDTHH:MM)")
+        return f"Reminder set: {title}"
+
+    fake_add_reminder.__module__ = "service.tools.assistant_tools"
+    REGISTRY["add_reminder"] = Tool(
+        "add_reminder", "fake reminder",
+        {"type": "object", "properties": {
+            "title": {"type": "string"}, "when": {"type": "string"}},
+         "required": ["title"]},
+        "calendar_write", fake_add_reminder)
+    try:
+        ans = run([("add_reminder", {"title": "Dentist", "when": "bad-date"}),
+                   ("add_reminder", {"title": "Dentist", "when": "2026-12-25T10:00"}), None],
+                  tools=["add_reminder"], max_steps=5, prompt="remind me about dentist")
+        assert attempts == [("Dentist", "bad-date"), ("Dentist", "2026-12-25T10:00")]
+        assert "Reminder set: Dentist" in ans
+    finally:
+        if saved is None:
+            REGISTRY.pop("add_reminder", None)
+        else:
+            REGISTRY["add_reminder"] = saved
+
+
+def test_post_dispatch_uncertain_write_failure_still_hard_stops():
+    """P0.3: post-dispatch / uncertain write failures MUST hard-stop immediately (no retry)."""
+    attempts = []
+    saved = REGISTRY.get("add_reminder")
+
+    def flaky_write(title: str):
+        attempts.append(title)
+        return "Calendar app timed out while saving."
+
+    flaky_write.__module__ = "service.tools.assistant_tools"
+    REGISTRY["add_reminder"] = Tool(
+        "add_reminder", "fake reminder",
+        {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+        "calendar_write", flaky_write)
+    try:
+        ans = run([("add_reminder", {"title": "Dentist"}),
+                   ("add_reminder", {"title": "Dentist"}), None],
+                  tools=["add_reminder"], max_steps=5, prompt="remind me about dentist")
+        assert attempts == ["Dentist"]
+        assert "stopped without retrying" in ans.lower()
+    finally:
+        if saved is None:
+            REGISTRY.pop("add_reminder", None)
+        else:
+            REGISTRY["add_reminder"] = saved
+
+
+def test_post_dispatch_exception_in_write_still_hard_stops():
+    """P0.3: an exception raised inside tool.func ('(error running ...)') must NOT retry."""
+    attempts = []
+    saved = REGISTRY.get("add_reminder")
+
+    def crashing_write(title: str):
+        attempts.append(title)
+        raise RuntimeError("bridge disconnected mid-write")
+
+    crashing_write.__module__ = "service.tools.assistant_tools"
+    REGISTRY["add_reminder"] = Tool(
+        "add_reminder", "fake reminder",
+        {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+        "calendar_write", crashing_write)
+    try:
+        ans = run([("add_reminder", {"title": "Dentist"}),
+                   ("add_reminder", {"title": "Dentist"}), None],
+                  tools=["add_reminder"], max_steps=5, prompt="remind me about dentist")
+        assert attempts == ["Dentist"]
+        assert "stopped without retrying" in ans.lower()
+    finally:
+        if saved is None:
+            REGISTRY.pop("add_reminder", None)
+        else:
+            REGISTRY["add_reminder"] = saved
+
+
 if __name__ == "__main__":
     install_fakes()
     test_conditional_waiver_and_execution()
     test_outbound_content_reaches_confirmation_without_heuristic_blocking()
+    test_pre_exec_write_failure_self_corrects_up_to_two_retries()
+    test_proven_no_effect_not_done_without_question_retries_once()
+    test_post_dispatch_uncertain_write_failure_still_hard_stops()
+    test_post_dispatch_exception_in_write_still_hard_stops()
     print(f"\n{PASS} passed, {FAIL} failed")
     raise SystemExit(1 if FAIL else 0)

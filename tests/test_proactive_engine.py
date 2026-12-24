@@ -64,16 +64,20 @@ class FakeModel:
 
     def __init__(self, judge_extra=None, draft="Sounds great, let's do it!"):
         self.seen: list[str] = []
+        self.formats: list[tuple[str, dict | None]] = []
         self.judge_extra = judge_extra or []
         self.draft = draft
 
-    async def __call__(self, system, material, abort, tokens):
+    async def __call__(self, system, material, abort, tokens, *, response_format=None):
         self.seen.append(material)
         if "ONE email thread or text conversation" in system:
+            self.formats.append(("triage", response_format))
             return json.dumps(self._triage(material))
         if "You pick what the user should act on next" in system:
+            self.formats.append(("judge", response_format))
             return json.dumps(self._judge(material))
         if "You write a short reply" in system:
+            self.formats.append(("draft", response_format))
             return self.draft
         raise AssertionError("unknown stage")
 
@@ -717,3 +721,61 @@ def test_a_value_after_a_credential_label_is_cut_from_triage_words():
     assert triage.has_identifier_value(text) and not triage.has_identifier_value(cut)
     assert "0210" not in triage.redact_identifiers("Your routing number 0210 0002 is on file")
     assert triage.redact_identifiers("Your CVV is on the back of the card") == "Your CVV is on the back of the card"
+
+
+def test_proactive_json_schemas_and_token_budgets(store):
+    from service.assistant import mail_gists
+    assert mail_gists._TOKENS == 96
+    assert mail_gists._SUMMARY_TOKENS == 384
+    assert triage.TOKENS == (320, 1400)
+    assert prepare.DRAFT_TOKENS[0] >= 256 and prepare.DRAFT_TOKENS[1] >= 1200
+
+    model = FakeModel()
+    run(store, model)
+    triage_formats = [fmt for stage, fmt in model.formats if stage == "triage"]
+    judge_formats = [fmt for stage, fmt in model.formats if stage == "judge"]
+    draft_formats = [fmt for stage, fmt in model.formats if stage == "draft"]
+    assert triage_formats and all(fmt == triage.TRIAGE_SCHEMA for fmt in triage_formats)
+    assert judge_formats and all(fmt == judge.JUDGE_SCHEMA for fmt in judge_formats)
+    assert all(fmt is None for fmt in draft_formats)
+
+
+def test_resident_reply_forwards_response_format_and_falls_back_on_http_400(monkeypatch):
+    import httpx
+    from service.assistant import brief, mail_gists
+    from service.proactive import ask_gate
+
+    calls: list[dict] = []
+
+    class FakeClient:
+        managed = True
+
+        async def loaded_models(self):
+            return ["fast-model"]
+
+        def keep_warm(self):
+            return set()
+
+        async def chat(self, model, messages, **kwargs):
+            calls.append(dict(kwargs))
+            if "response_format" in kwargs:
+                req = httpx.Request("POST", "http://127.0.0.1/v1/chat/completions")
+                resp = httpx.Response(400, request=req, text='{"error":"response_format unsupported"}')
+                raise httpx.HTTPStatusError("400 Bad Request", request=req, response=resp)
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(brief, "_c", lambda: FakeClient())
+    monkeypatch.setattr("service.config.role_to_model", lambda role: "fast-model")
+    monkeypatch.setattr("service.config.thinking_kwargs", lambda model, on=False: {})
+    monkeypatch.setattr("service.inference.remote_policy.remote_only_profile", lambda: None)
+    monkeypatch.setattr("service.inference.remote_policy.cloud_output_budget", lambda b: b)
+    monkeypatch.setattr(mail_gists, "_thinking_off", lambda model: True)
+    monkeypatch.setattr(ask_gate, "wait_for_ask", lambda *a, **k: asyncio.sleep(0, result=ask_gate.CLEAR))
+
+    out = asyncio.run(cycle.resident_reply("sys", "mat", lambda: False, triage.TOKENS,
+                                           response_format=triage.TRIAGE_SCHEMA))
+    assert out == '{"ok": true}'
+    assert len(calls) == 2
+    assert calls[0]["response_format"] == triage.TRIAGE_SCHEMA
+    assert "response_format" not in calls[1]
+    assert calls[0]["max_tokens"] == triage.TOKENS[0]

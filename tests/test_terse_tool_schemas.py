@@ -105,7 +105,7 @@ def test_enums_required_and_nested_properties_survive(monkeypatch):
     monkeypatch.setenv(FLAG, "1")
     reminder = tool_schemas(["add_reminder"])[0]["function"]["parameters"]
     assert reminder["properties"]["kind"]["enum"] == ["reminder", "assignment", "exam", "meeting", "event"]
-    assert reminder["required"] == ["title", "when_iso"]
+    assert reminder["required"] == ["title"]
     # create_tool nests objects under items and has an argument literally named
     # "description": the name must stay, the prose must go.
     created = tool_schemas(["create_tool"])[0]["function"]["parameters"]

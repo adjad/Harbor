@@ -232,10 +232,10 @@ class TestForwardAgenda:
     def test_the_rows_read_as_plain_text(self, named):
         body = present.compose([("calendar", _agenda(AGENDA_ITEMS))])
         assert body.startswith("Hollis Marlow’s schedule — next 7 days\n\n")
-        assert "Sat, Dec 5 (tomorrow)\n- 9:00 AM — Standup · Room 4\nReminders\n" in body
+        assert "Sat, Dec 5 (tomorrow)\n- 9:00 AM–10:00 AM — Standup · Room 4\nReminders\n" in body
         assert ("- 11:00 AM — Call the plumber (added in Harbor; not verified in "
                 "Apple Reminders)") in body
-        assert "Fri, Dec 4 (today)\n- 7:50 AM (in progress) — Morning swim" in body
+        assert "Fri, Dec 4 (today)\n- 7:50 AM–8:50 AM (in progress) — Morning swim" in body
         assert "Tuesday, Dec 8\n- All day — Pay rent" in body
 
     def test_a_named_day_window_keeps_its_capital(self, named):
@@ -259,7 +259,7 @@ class TestForwardAgenda:
         raw = _agenda(AGENDA_ITEMS) + "\n- a row in a shape this pass has never seen"
         body = present.compose([("calendar", raw)])
         assert "a row in a shape this pass has never seen" in body
-        assert "- **9:00 AM** — Standup · Room 4" in body
+        assert "- **9:00 AM–10:00 AM** — Standup · Room 4" in body
 
     def test_quoted_titles_are_carried_not_obeyed(self, named):
         items = [{"when_ts": _at(1, 9), "source": "calendar", "kind": "meeting",
@@ -278,8 +278,8 @@ class TestScheduledAgenda:
         assert body.startswith("Hollis Marlow’s schedule\n\n")
         for relative in ("(today)", "(tomorrow)", "in progress", "— tomorrow"):
             assert relative not in body, body
-        assert "Fri, Dec 4\n- 7:50 AM — Morning swim" in body
-        assert "Sat, Dec 5\n- 9:00 AM — Standup · Room 4" in body
+        assert "Fri, Dec 4\n- 7:50 AM–8:50 AM — Morning swim" in body
+        assert "Sat, Dec 5\n- 9:00 AM–10:00 AM — Standup · Room 4" in body
         assert "Tuesday, Dec 8\n- All day — Pay rent" in body
 
     def test_a_named_window_is_already_a_date_and_stays(self, named):

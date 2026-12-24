@@ -327,6 +327,28 @@ def test_run_agent_accepts_multi_round_param() -> None:
           sig.parameters["multi_round"].default is False)
 
 
+def test_gemma4_narration_after_tool_result_forces_thinking_on() -> None:
+    print("\ngemma4 forces enable_thinking=True when narrating after a tool result")
+    saved = os.environ.get("HARBOR_MODEL_ONLY")
+    try:
+        for val in ("0", "1"):
+            os.environ["HARBOR_MODEL_ONLY"] = val
+            for model in ("gemma-4-E2B-it-oQ4e-mtp", "gemma-harbor-v9"):
+                kw = loop._template_kwargs(model, no_thinking=False, think_off=True, has_tool_result=True)
+                assert kw == {"chat_template_kwargs": {"enable_thinking": True}}, (val, model, kw)
+        os.environ["HARBOR_MODEL_ONLY"] = "0"
+        kw_no_tool = loop._template_kwargs(
+            "gemma-4-E2B-it-oQ4e-mtp", no_thinking=False, think_off=True, has_tool_result=False)
+        assert kw_no_tool == {"chat_template_kwargs": {"enable_thinking": False}}
+        kw_a1 = loop._template_kwargs(MODEL, no_thinking=True, has_tool_result=True)
+        assert kw_a1 == {"chat_template_kwargs": {"enable_thinking": False}}
+    finally:
+        if saved is None:
+            os.environ.pop("HARBOR_MODEL_ONLY", None)
+        else:
+            os.environ["HARBOR_MODEL_ONLY"] = saved
+
+
 if __name__ == "__main__":
     test_strict_fires_only_when_every_offered_tool_answered()
     test_broad_fires_once_anything_called_is_clean()
@@ -340,5 +362,6 @@ if __name__ == "__main__":
     test_config_mode_accessor()
     test_template_kwargs()
     test_run_agent_accepts_multi_round_param()
+    test_gemma4_narration_after_tool_result_forces_thinking_on()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

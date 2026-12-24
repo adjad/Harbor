@@ -40,6 +40,7 @@ Rules:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import hashlib
 import json
@@ -142,7 +143,16 @@ def _hold_mail_gists() -> None:
         pass
 
 
-async def resident_reply(system: str, material: str, abort, tokens) -> str | None:
+def _accepts_response_format(fn) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "response_format" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+async def resident_reply(system: str, material: str, abort, tokens, *,
+                         response_format: dict | None = None) -> str | None:
     """One background call on the resident fast model (mail_gists' path), never
     while a gist call is in flight."""
     from service.assistant import mail_gists
@@ -151,10 +161,13 @@ async def resident_reply(system: str, material: str, abort, tokens) -> str | Non
     if pending is not None and not pending.done():
         await asyncio.wait({pending}, timeout=150)
     _hold_mail_gists()
-    return await mail_gists._resident_reply(system, material, abort, tokens=tuple(tokens))
+    kwargs: dict = {"tokens": tuple(tokens)}
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+    return await mail_gists._resident_reply(system, material, abort, **kwargs)
 
 
-async def _offline(system, material, abort, tokens) -> str:
+async def _offline(system, material, abort, tokens, *, response_format=None) -> str:
     return ""        # no model: every check fails closed, templates and rules stand in
 
 
@@ -261,13 +274,20 @@ def _clearable(rows: list[dict], cleared: dict, text_key: str, ts_key: str,
 
 def deterministic_todos(sched: dict, notes: list[dict], now: float, tz: str) -> list[dict]:
     """Calendar events and reminders, and Notes TODO lines, as to-dos by rule."""
+    from service.assistant.today import detect_overlaps
     out = []
-    for event in sched.get("calendar", []):
-        out.append({"id": todo_id(event["id"]), "title": event["title"], "source": "calendar",
-                    "account": event.get("account", ""), "who": "", "quote": "", "due_ts": event["when_ts"],
-                    "due_label": guard.due_label(event["when_ts"], now, tz, has_clock=not event.get("all_day")),
-                    "kind": "event", "done": False, "card_id": None, "fingerprints": [f"calendar:{event['id']}"],
-                    "timed": not event.get("all_day")})
+    cal_events = list(sched.get("calendar", []))
+    overlaps = detect_overlaps(cal_events)
+    for idx, event in enumerate(cal_events):
+        row = {"id": todo_id(event["id"]), "title": event["title"], "source": "calendar",
+               "account": event.get("account", ""), "who": "", "quote": "", "due_ts": event["when_ts"],
+               "due_label": guard.due_label(event["when_ts"], now, tz, has_clock=not event.get("all_day")),
+               "kind": "event", "done": False, "card_id": None, "fingerprints": [f"calendar:{event['id']}"],
+               "timed": not event.get("all_day")}
+        if idx in overlaps:
+            row["overlaps"] = list(overlaps[idx])
+            row["warnings"] = [f"Overlaps {other}" for other in overlaps[idx]]
+        out.append(row)
     for reminder in sched.get("reminders", []):
         due, fixed, has_clock = (reminder["when_ts"], "", False) if reminder.get("when_ts") is not None else (None, "", False)
         out.append({"id": todo_id(reminder["id"]), "title": reminder["title"], "source": "reminders",
@@ -771,7 +791,8 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
         if item["source"] not in ("mail", "messages"):
             continue
         # A withheld item's title is only what withheld_result vetted, never the raw item's.
-        title = result.get("title") or ("" if result.get("withheld") else item.get("title"))
+        fallback_title = guard.sanitize_untrusted_text(item.get("title") or "")
+        title = result.get("title") or ("" if result.get("withheld") else fallback_title)
         # Mail a rule filed outside the Inbox says where it is, so it can be found in Mail.
         folder = guard.clean_title(str(item.get("folder") or ""), 40)
         if folder and title:
@@ -779,7 +800,7 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
         out.append({"id": "thread:" + item["id"], "source": item["source"], "account": item["account"],
                     "who": item.get("who", ""), "title": guard.clean_title(title, 90), "folder": folder,
                     "summary": guard.clean(result.get("summary") or result.get("asks_of_me")
-                                           or (item.get("title") if item["source"] == "mail" else ""), 400),
+                                           or (fallback_title if item["source"] == "mail" else ""), 400),
                     "user_wrote": bool(item.get("user_wrote")),
                     "needs_reply": needs_reply(item, result, now),
                     # Nobody to answer (guard.no_reply_expected): never "reply" attention, even
@@ -873,9 +894,12 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     answer = reply_fn or resident_reply
     answered = 0
 
-    async def reply_fn(system, material, abort, tokens):
+    async def reply_fn(system, material, abort, tokens, *, response_format=None):
         nonlocal answered
-        reply = await answer(system, material, abort, tokens)
+        if response_format is not None and _accepts_response_format(answer):
+            reply = await answer(system, material, abort, tokens, response_format=response_format)
+        else:
+            reply = await answer(system, material, abort, tokens)
         answered += reply is not None
         return reply
 
@@ -2439,6 +2463,24 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
         for key in ("summary", "lede"):
             if isinstance(view.get(key), str):
                 view[key] = view[key].replace(NO_EVENTS_SENTENCE, CALENDAR_UNREAD_SENTENCE)
+    if unread or google_unread:
+        from service.proactive.wording import said
+        source_labels = {"calendar": said("Calendar"), "reminders": said("Reminders"), "email": "Email",
+                         "messages": said("Messages"), "notes": said("Notes")}
+        missing_parts = [source_labels.get(s, s.title()) for s in unread
+                         if not (s == "email" and google_unread)]
+        missing_parts.extend(google_unread)
+        if missing_parts:
+            if len(missing_parts) == 1:
+                named = missing_parts[0]
+            elif len(missing_parts) == 2:
+                named = f"{missing_parts[0]} and {missing_parts[1]}"
+            else:
+                named = f"{', '.join(missing_parts[:-1])}, and {missing_parts[-1]}"
+            clause = f"Partial coverage: {named} could not be checked."
+            view["coverage_notice"] = clause
+            if isinstance(view.get("summary"), str) and clause not in view["summary"]:
+                view["summary"] = f"{view['summary'].rstrip()} {clause}".strip()
     return view
 
 
