@@ -797,11 +797,9 @@ async def get_upcoming(days: int = 7, account: str | None = None,
     "get_past_events",
     "Read what was on the user's calendar in the PAST — up to about a year "
     "back. Use for questions like 'what did I have last week' / 'when did I "
-    "last meet with X' / 'what was on my calendar in March'. Pass `period` "
-    "('yesterday', 'last week', 'last month', '2026-07', 'last 3 weeks') "
-    "instead of computing days by hand. Pass `account` if the user asks about "
-    "a SPECIFIC linked calendar account and more than one is linked. This is "
-    "the past-facing counterpart to get_upcoming.",
+    "last meet with X' / 'what was on my calendar in March'. Pass `account` "
+    "if the user asks about a SPECIFIC linked calendar account and more than "
+    "one is linked. This is the past-facing counterpart to get_upcoming.",
     {"type": "object",
      "properties": {
          "days": {"type": "integer",
@@ -905,16 +903,15 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
     "Create a reminder in Harbor's local commitment store. Harbor will notify the "
     "user at the right time and show a countdown. Use when the user asks to be "
     "reminded of something, asks for an alarm/nudge, or to track a deadline. "
-    "Pass `when` in the user's own words ('in 20 minutes', 'tomorrow at 9am', "
-    "'tonight') instead of computing an ISO datetime; `when_iso` is also accepted. "
     "This creates a Harbor notification and requests an Apple Reminders mirror, "
     "not a ringing Clock alarm. A calendar appointment (add_calendar_event), a "
-    "note (create_note) or a saved fact (remember) is not a reminder. Use all_day=true with a YYYY-MM-DD date or `when` for an explicitly "
+    "note (create_note) or a saved fact (remember) is not a reminder. Use all_day=true with a YYYY-MM-DD date for an explicitly "
     "all-day reminder; it has no timed alarm. A part of the day is a time (morning 09:00).",
     {"type": "object",
      "properties": {
          "title": {"type": "string", "description": "what to remind about"},
-         "when": WHEN_ARG,
+         "when": {"type": "string",
+                  "description": "natural time in words, e.g. 'in 20 minutes', 'tomorrow at 9am', 'tonight'"},
          "when_iso": {"type": "string",
                       "description": "local datetime ISO format, e.g. 2026-07-13T16:00 (optional if `when` is given)"},
          "kind": {"type": "string",
@@ -1059,13 +1056,14 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
     "its current title (no search_reminders first; a calendar event is "
     "update_event). For an immediate correction such as 'I mean today' right "
     "after creating one, omit title and the latest reminder is updated. Give "
-    "`when` in words ('tomorrow at 9am', 'in 2 hours'), `when_iso` for an exact "
-    "time, day='today'/'tomorrow' to keep its time of day, or only new_title to rename it.",
+    "when/when_iso for an exact time, day='today'/'tomorrow' to keep its time of "
+    "day, or only new_title to rename it.",
     {"type": "object",
      "properties": {
          "title": {"type": "string",
                    "description": "Current title text to match. Omit only for an immediate correction of the latest reminder."},
-         "when": WHEN_ARG,
+         "when": {"type": "string",
+                  "description": "new time in words, e.g. 'tomorrow at 9am', 'in 2 hours'"},
          "when_iso": {"type": "string",
                       "description": "Exact new local datetime, e.g. 2026-08-27T09:00."},
          "day": {"type": "string", "enum": ["today", "tomorrow"],
@@ -1383,15 +1381,13 @@ async def _update_undated_reminder(row: dict, when_iso: str, day: str, new_title
     "Create a REAL event in the user's macOS Calendar (it syncs to their other "
     "devices via iCloud/Google). Use this when the user wants an actual calendar "
     "event or meeting — add_reminder makes an Apple Reminders to-do, not an event. "
-    "Pass `when` in natural words ('tomorrow 6-7pm', 'friday at 3pm') so Harbor "
-    "computes exact start and duration in Python; `when_iso` is also accepted. "
     "The Harbor app performs the write, so it also appears in the "
     "upcoming list on the next sync.",
     {"type": "object",
      "properties": {
          "title": {"type": "string"},
          "when": {"type": "string",
-                  "description": "Natural start time or range, e.g. 'tomorrow 6-7pm', 'friday at 3pm'. Harbor resolves start and duration in Python."},
+                  "description": "natural start or range, e.g. 'tomorrow 6-7pm', 'friday at 3pm'"},
          "when_iso": {"type": "string",
                       "description": "local START datetime, e.g. 2026-07-14T15:00; for 6–7 PM use 18:00 (optional if `when` is given)"},
          "duration_min": {"type": "integer", "description": "event length in minutes; inferred from a range in `when` or default 60"},
@@ -1584,8 +1580,7 @@ def prepare_event_move(args: dict) -> dict:
     "update_event",
     "Move an existing event in the user's macOS Calendar to a new time (reschedule "
     "it); a reminder is update_reminder. Matched by its title; pass `current_when_iso` only to pick one of several "
-    "same-titled events. Pass `when` ('tomorrow at 3pm', 'friday 2-3pm'), `shift_minutes` "
-    "(+60 to push back an hour, -30 for 30 min earlier), or `when_iso`. Only the time changes: notes, location, attendees, alerts "
+    "same-titled events. Only the time changes: notes, location, attendees, alerts "
     "and calendar are kept, and for a repeating event only that one occurrence moves. "
     "The length stays the same unless `duration_min` is given. Always confirmed. It "
     "cannot rename an event or change its location, and an event with invitees moves "
@@ -1593,8 +1588,8 @@ def prepare_event_move(args: dict) -> dict:
     {"type": "object",
      "properties": {
          "title": {"type": "string", "description": "the event's current title (any distinctive part)"},
-         "when": {"type": "string", "description": "NEW time or range in natural words, e.g. 'tomorrow at 3pm', 'friday 2-3pm'."},
-         "shift_minutes": {"type": "integer", "description": "Relative offset in minutes from the event's current start, e.g. 60 to push back an hour, -30 for 30 min earlier."},
+         "when": {"type": "string", "description": "NEW time/range in words, e.g. 'tomorrow at 3pm', 'friday 2-3pm'"},
+         "shift_minutes": {"type": "integer", "description": "relative offset in minutes, e.g. 60 or -30"},
          "when_iso": {"type": "string", "description": "NEW local start datetime, e.g. 2026-07-14T15:00"},
          "duration_min": {"type": "integer",
                           "description": "new length in minutes, only when the user asks for one; omit to keep it"},

@@ -4819,7 +4819,7 @@ async def run_agent(
                         "private mail or messages in it. Ask it in a new chat and I'll search.")
             return "I couldn't do that: a safety rule stopped it."
         from service.agent.verification import verify_delivery_claims
-        text = verify_delivery_claims(text, tool_outcomes)
+        text = verify_delivery_claims(text, tool_outcomes, earlier_effects=earlier_effects)
         if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
                 and not test_mode and has_personal_source()):
             # A Linux computer may have no such source to check: then its plain "isn't available in the

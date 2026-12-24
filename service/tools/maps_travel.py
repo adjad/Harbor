@@ -237,8 +237,7 @@ def _local_iana_timezone() -> str | None:
     "route_to_arrive",
     "Plan driving departure to arrive by an explicit ISO8601 deadline, with an "
     "optional buffer, using a verified native Apple Maps expected-traffic ETA. "
-    "Optional destination IANA timezone (for Paris, Europe/Paris); defaults to the "
-    "local timezone when omitted. An empty origin requests measured current location; "
+    "Optional IANA timezone (defaults to local). An empty origin requests measured current location; "
     "never infer home or a city. Returns a Maps link without opening it. The native "
     "provider may be unavailable; report that honestly, never substitute the OSRM "
     "free-flow estimate.",

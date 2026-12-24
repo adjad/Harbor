@@ -41,7 +41,7 @@ _MUTATION_DOMAINS: dict[str, tuple[re.Pattern, frozenset[str]]] = {
         re.compile(
             r"^\s*(?:\*\*)?(?:"
             r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:added|created|moved|rescheduled|updated|cancel+ed|deleted|removed))\b"
-            r"(?:[^.?!]{0,60}\b(?:to|on|from|in)\s+(?:your|the|my)\s+calendar\b|[^.?!]{0,40}\bcalendar\s+(?:event|entry|block|invite)\b)"
+            r"(?:[^.?!]{0,60}\b(?:to|(?<!based\s)on|from|in)\s+(?:your|the|my)\s+calendar\b(?!\s+(?:reads?|data|entries|schedule)\b)|[^.?!]{0,40}\bcalendar\s+(?:event|entry|block|invite)\b)"
             r"|(?:(?:the|your|a)\s+)?calendar\s+(?:event|entry|block)\s+(?:(?:has been|was|is)\s+)?(?:now\s+|successfully\s+)?"
             r"(?:added|created|moved|rescheduled|updated|cancel+ed|deleted|removed)\b"
             r")",
@@ -93,7 +93,10 @@ _MUTATION_DOMAINS: dict[str, tuple[re.Pattern, frozenset[str]]] = {
 _ALL_MUTATION_TOOLS = frozenset().union(*(tools for _, tools in _MUTATION_DOMAINS.values()))
 
 
-def verify_delivery_claims(text: str, outcomes: list) -> str:
+_BACKREF_RE = re.compile(r"\b(?:earlier|previously|yesterday|already|before)\b", re.I)
+
+
+def verify_delivery_claims(text: str, outcomes: list, *, earlier_effects: bool = False) -> str:
     # Inspect declarative status sentences, not quoted evidence, questions,
     # instructions, negations, or future intentions.
     patterns = {
@@ -138,6 +141,8 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                         scheduled_message = True
             for domain, (rx, _) in _MUTATION_DOMAINS.items():
                 if m := rx.search(sentence):
+                    if earlier_effects and _BACKREF_RE.search(sentence):
+                        continue
                     if (read_only and not m.group("i")
                             and (_READ_REPORT.search(sentence, m.end())
                                  or re.search(_REPORTED_FACT, sentence[m.end():], re.I))):

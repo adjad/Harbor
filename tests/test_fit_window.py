@@ -261,5 +261,7 @@ if __name__ == "__main__":
     test_result_actually_fits()
     test_the_users_question_survives_mid_turn()
     test_tool_call_payloads_are_counted()
+    test_cleared_older_tool_result_keeps_extractive_scratchpad_header()
+    test_fit_window_shrinks_max_tokens_to_min_before_dropping_schemas()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

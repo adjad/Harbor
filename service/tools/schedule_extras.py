@@ -155,8 +155,7 @@ def approved_private_meeting(args):
 
 @register(
     "plan_meeting",
-    "Read-only private Calendar block proposal with conflict checks. Supply natural `when` "
-    "(e.g. 'tomorrow at 2pm', 'friday 3-4pm'), an exact local `when_iso`, "
+    "Read-only private Calendar block proposal with conflict checks. Supply `when`, `when_iso`, "
     "OR `after_event_title` plus `event_period` to use a uniquely selected event's real stored end. "
     "Never infer an end from get_upcoming. offset_minutes is an explicit elapsed delay after that end. "
     "Does not create an event, invite attendees, or verify anyone else's availability. "

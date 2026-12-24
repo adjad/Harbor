@@ -362,5 +362,6 @@ if __name__ == "__main__":
     test_config_mode_accessor()
     test_template_kwargs()
     test_run_agent_accepts_multi_round_param()
+    test_gemma4_narration_after_tool_result_forces_thinking_on()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

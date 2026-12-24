@@ -110,8 +110,7 @@ def _birthday_in(year: int, month: int, day: int) -> datetime.date | None:
     "contact_dates",
     "List upcoming birthdays from Contacts, soonest first. Needs birth dates "
     "saved in Contacts.app (most saved dates have no year, so age isn't "
-    "reported — only how many days away). Pass `period` (e.g. 'this month', "
-    "'next month', 'this week', '2026-11') to cover a named calendar window.",
+    "reported — only how many days away).",
     {"type": "object",
      "properties": {
          "days": {"type": "integer", "description": "How many days ahead to look. Default 30."},
