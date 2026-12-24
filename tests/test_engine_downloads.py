@@ -396,8 +396,8 @@ def test_a_finished_download_is_checked_on_disk(wire, tmp_path):
 
 def test_gemma_harbor_pins_every_tested_file_but_the_card():
     pins = {name for name, _, _ in downloads.catalog.GEMMA_E4B_HARBOR.pinned_files}
-    assert {"config.json", "chat_template.jinja", "model-00001-of-00002.safetensors",
-            "model-00002-of-00002.safetensors", "model-mtp.safetensors", "tokenizer.json"} <= pins
+    assert {"config.json", "chat_template.jinja", "model.safetensors",
+            "model-mtp.safetensors", "tokenizer.json"} <= pins
     assert "README.md" not in pins and len(pins) == 10
 
 

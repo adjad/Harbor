@@ -24,7 +24,7 @@ from service.setup.hardware import Hardware, current_hardware, detect_hardware
 Q6, Q5, Q4 = "Ling-3.0-tiny-oQ6e", "Ling-3.0-tiny-oQ5e", "Ling-3.0-tiny-oQ4e"
 GEMMA = "gemma-4-E4B-it-oQ4e-mtp"
 G = GEMMA
-TUNED = "Gemma-Wisp"   # Harbor's tuned Gemma, the only Gemma setup offers since 0.5.0
+TUNED = catalog.GEMMA_E4B_HARBOR.id   # Harbor's default tuned Gemma (Gemma-Harbor-v9)
 PRE = "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name
 MELLUM = "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e"
 E2B = "gemma-4-E2B-it-oQ4e-mtp"   # Gemma 4 E2B, Harbor's model for 8 GB Macs
@@ -1156,10 +1156,14 @@ def test_status_says_when_a_remote_provider_answers(monkeypatch):
 
 
 def test_the_pre_release_folder_is_gemma_harbor_and_never_offered_again():
-    # The same weights under their pre-release name: no second 5.6 GB download.
+    # Legacy pre-release folder (Wisp r5) keeps working while offering the upgrade to v9;
+    # once v9 itself is installed, no second download is offered.
     for installed in ([PRE], [PRE, GEMMA], [GEMMA, PRE, Q4]):
         rec = catalog.recommend(24, installed)
-        assert rec["use"] == PRE and rec["get"] is None, installed
+        assert rec["use"] == PRE and rec["get"] == TUNED, installed
+    for installed in ([TUNED], [TUNED, GEMMA], [TUNED, PRE]):
+        rec = catalog.recommend(24, installed)
+        assert rec["use"] == TUNED and rec["get"] is None, installed
     rec = catalog.recommend(24, [GEMMA])
     assert rec["use"] == GEMMA and rec["get"] == TUNED          # base alone is still offered Gemma Harbor
 
