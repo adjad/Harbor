@@ -31,8 +31,9 @@ LEXICAL_K_HINTED = 4
 CORE: dict[str, tuple[str, ...]] = {
     # Order matters: the head of each touched family (CORE_HEAD, or the
     # family's own HEAD_SIZE) is offered before retrieval and survives the cap.
-    "calendar": ("get_upcoming", "search_reminders", "add_reminder", "add_calendar_event",
-                 "update_reminder", "complete_reminder", "find_free_time", "get_past_events",
+    "calendar": ("get_upcoming", "find_free_time", "search_reminders", "get_my_day_plan",
+                 "get_past_events", "add_reminder", "add_calendar_event",
+                 "update_reminder", "complete_reminder",
                  "cancel_event", "update_event", "clear_reminders"),
     "mail": ("view_emails", "summarize_emails", "send_email", "reply_to_email", "draft_email",
              "forward_email", "schedule_send"),
@@ -53,7 +54,7 @@ CORE_HEAD = 4
 # update_reminder, complete_reminder, find_free_time and get_past_events from
 # every calendar menu that retrieval filled, and draft_email/forward_email
 # from mail. Destructive and bulk tools stay in the tail.
-HEAD_SIZE: dict[str, int] = {"calendar": 8, "mail": 6}
+HEAD_SIZE: dict[str, int] = {"calendar": 9, "mail": 6}
 
 
 def head_size(family: str) -> int:
@@ -326,8 +327,11 @@ def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = Fals
     elif tool.category.endswith("_delete") and not (context_open or _DELETE_INTENT_RE.search(text)):
         return False
     open_gate = (_gate_open(text, writing=has_write_intent(text)) or context_open
-                 # A delete tool reaches here only with deletion words (above).
-                 or (hinted and family_of(name) != "files"))
+                 # `remember` is registered as fs_write, so a memory hint opens
+                 # the gate for `remember` alone — never for other write tools.
+                 # `forget` has its own stricter `asks_to_forget` gate above.
+                 or (hinted and name == "remember")
+                 or name == "forget")
     return _allowed(name, writing=open_gate) and gated_tool_allowed(name, text, context_open=context_open)
 
 

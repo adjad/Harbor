@@ -2663,7 +2663,9 @@ def _earlier_effects(sid: str) -> bool:
     return False
 
 
-def _ask_tool_rank(prompt: str, previous: str = "") -> tuple[list[str], list[str]]:
+def _ask_tool_rank(prompt: str, previous: str = "", *, model: str | None = None,
+                   last_assistant: str | None = None,
+                   forbidden: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
     """Model-only Ask head start: (preload, stub rank). The preload is
     _model_led_preload's shortlist cut to ASK_PRELOAD real schemas; the stub
     rank is the next ASK_STUBS lexical candidates, offered by name only
@@ -2671,12 +2673,17 @@ def _ask_tool_rank(prompt: str, previous: str = "") -> tuple[list[str], list[str
     no write intent, so "what's on my calendar" does not spend its few real
     schemas on cancel/update.
 
+    When `ask_tool_menu_enabled(model)` is True (E2B / small models or explicit
+    `HARBOR_ASK_TOOL_MENU=1`), uses `menu.build_menu()` via `ask_tool_menu()`
+    as the focused base ranking instead of the broad raw lexical shortlist.
+
     Lexical on purpose, like _model_led_preload: the embedding route would load
     an embedding model into the one shared oMLX process, raising the resident
     memory its prefill guard measures every prompt against. Any failure means
     no head start (every tool stays reachable through discovery)."""
     try:
-        from service.model_only import ask_preload as _ask_preload_size, ask_stubs
+        from service.model_only import (ask_preload as _ask_preload_size, ask_stubs,
+                                        ask_tool_menu, ask_tool_menu_enabled)
         ASK_PRELOAD, ASK_STUBS = _ask_preload_size(), ask_stubs()
         from service.router.model_led import READ_CATEGORIES
         from service.router.turn_guards import has_write_intent, mask_quoted
@@ -2691,7 +2698,14 @@ def _ask_tool_rank(prompt: str, previous: str = "") -> tuple[list[str], list[str
             reads = [n for n in names if (t := REGISTRY.get(n)) is not None
                      and t.category in READ_CATEGORIES]
             return reads + [n for n in names if n not in reads]
-        head = reads_first(_model_led_preload(prompt))
+        use_menu = ask_tool_menu_enabled(model)
+        menu_stubs: list[str] = []
+        if use_menu:
+            menu_preload, menu_stubs = ask_tool_menu(
+                prompt, last_assistant=last_assistant, forbidden=forbidden)
+            head = reads_first(menu_preload + menu_stubs)
+        else:
+            head = reads_first(_model_led_preload(prompt))
         from service.model_only import DAY_PLAN_TOOL, day_plan_question
         if day_plan_question(prompt, previous) and DAY_PLAN_TOOL in REGISTRY:
             # The Brief already ranked the day: one read instead of four.
@@ -2753,11 +2767,14 @@ def _ask_tool_rank(prompt: str, previous: str = "") -> tuple[list[str], list[str
             # use_skill lead, so the skill can run from the first step.
             head = [*skill_lead, *(n for n in head if n not in skill_lead)]
         preload = head[:ASK_PRELOAD]
-        try:
-            ranked = _reranker.ranked_lexical_candidates(text, writing=writing,
-                                                         k=ASK_PRELOAD + ASK_STUBS)
-        except Exception:  # noqa: BLE001
-            ranked = []
+        if use_menu:
+            ranked = menu_stubs
+        else:
+            try:
+                ranked = _reranker.ranked_lexical_candidates(text, writing=writing,
+                                                             k=ASK_PRELOAD + ASK_STUBS)
+            except Exception:  # noqa: BLE001
+                ranked = []
         stubs = [n for n in dict.fromkeys([*head[ASK_PRELOAD:], *skill_stubs, *ranked]) if n not in preload]
         return preload, stubs[:ASK_STUBS]
     except Exception:  # noqa: BLE001 — a missing head start must never fail the turn
@@ -3565,9 +3582,34 @@ async def agent(body: dict[str, Any], request: Request = None):
             # task's source, channel and recipient through clarifications, so a
             # reply like "Messages" or "yes" advances the existing plan
             # instead of being classified as a new isolated request.
-            workflow_turn = None if (literal_envelope or model_only) else (prepare_turn(
-                store, sid, prompt, persist=not test_mode, owner_only=model_led_turn)
-                if not model_led_turn or (latest_workflow and not pending_model_effects and not recovery_excluded) else None)
+            # Hybrid workflow routing (P2.1): 2B local models (e.g. Gemma 4 E2B)
+            # running under model_only: true re-enable cross-source read-and-deliver
+            # workflows and bounded personal reads while larger models stay pure model-led.
+            from service.model_only import hybrid_workflows_enabled as _hybrid_wf_enabled
+            _hybrid_model = (model_led_target.model if model_led_target is not None
+                             else role_to_model("agent"))
+            # Personal-communication prompts routinely add PRIVATE_EGRESS_TOOLS
+            # (web_search/web_fetch/http_request/wikipedia_summary) to
+            # model_led_forbidden; only an explicit user source exclusion
+            # beyond PRIVATE_EGRESS_TOOLS should inhibit hybrid workflows.
+            _hybrid_user_exclusions = bool(
+                model_led_forbidden - (PRIVATE_EGRESS_TOOLS | {"wikipedia_summary"})
+            )
+            hybrid_workflows = bool(model_only and model_led_turn
+                                    and not literal_envelope
+                                    and not pending_model_effects
+                                    and not _hybrid_user_exclusions
+                                    and _hybrid_wf_enabled(_hybrid_model))
+            if literal_envelope or (model_only and not hybrid_workflows):
+                workflow_turn = None
+            elif hybrid_workflows:
+                workflow_turn = prepare_turn(
+                    store, sid, prompt, persist=not test_mode, owner_only=False)
+            elif not model_led_turn or (latest_workflow and not pending_model_effects and not recovery_excluded):
+                workflow_turn = prepare_turn(
+                    store, sid, prompt, persist=not test_mode, owner_only=model_led_turn)
+            else:
+                workflow_turn = None
             # Only a turn that starts execution owns its revision; a response-only
             # turn (e.g. "already running") may describe another request's plan.
             workflow_owned = (own_workflow(workflow_turn.plan)
@@ -3699,6 +3741,66 @@ async def agent(body: dict[str, Any], request: Request = None):
                 decision = workflow_turn.decision
                 await emit({"type": "workflow", "event": workflow_turn.event,
                             "workflow": workflow_turn.plan.to_dict()})
+            elif (hybrid_workflows and picture_reading is None
+                  and not (sess and store.unresolved_action(sid))
+                  and task_owner_verdict != "ambiguous"
+                  and not continuation_requires_baseline(prompt, last_assistant)):
+                from service.workflows.workflow20 import personal_read as _hybrid_personal_read
+                _hread = _hybrid_personal_read(prompt)
+                if (_hread is not None
+                        and not (set(_hread.tools) & set(model_led_forbidden))
+                        and not any(c[0] in model_led_forbidden for c in (_hread.direct_calls or ()))):
+                    model_led_turn = False
+                    _hforbidden = frozenset(model_led_forbidden) | frozenset(
+                        {"web_search", "web_fetch", "http_request"})
+                    if _hread.direct_calls:
+                        _direct_tools = list(dict.fromkeys(name for name, _ in _hread.direct_calls))
+                        decision = RouteDecision(
+                            role="agent", model=_hybrid_model, needs_tools=True,
+                            source="hybrid_personal_read", route_source="hybrid_personal_read",
+                            reason="Hybrid E2B bounded personal read (direct)",
+                            tool_subset=_direct_tools, direct_calls=list(_hread.direct_calls),
+                            multi_round=False, forbidden_tools=_hforbidden,
+                            tool_argument_bindings=dict(model_led_bindings))
+                    else:
+                        decision = RouteDecision(
+                            role="agent", model=_hybrid_model, needs_tools=True,
+                            source="hybrid_personal_read", route_source="hybrid_personal_read",
+                            reason="Hybrid E2B bounded personal read",
+                            tool_subset=list(_hread.tools),
+                            multi_round=len(_hread.sources) > 1,
+                            required_tool_groups=_hread.groups,
+                            forbidden_tools=_hforbidden,
+                            tool_argument_bindings={**model_led_bindings, **dict(_hread.bindings)})
+                else:
+                    _hread = None
+                if _hread is None:
+                    forbidden, bindings = model_led_forbidden, model_led_bindings
+                    unresolved_block = bool(sess and store.unresolved_action(sid))
+                    if sess and not test_mode and not unresolved_block:
+                        from service.memory.subject import awaiting_send, resume_binding
+                        if draft_awaiting := awaiting_send(store, sid):
+                            if bound := resume_binding(draft_awaiting, prompt):
+                                bindings = {**bindings, draft_awaiting["tool"]: bound}
+                                draft_bound = True
+                    if (sess and not test_mode and not unresolved_block and not draft_bound
+                            and picture_reading is None):
+                        from service.memory import send_referent
+                        try:
+                            send_referent_text = send_referent.referent(
+                                _send_referent_exchanges(store.recent_exchanges(sid)), prompt)
+                        except Exception:  # noqa: BLE001 - no referent leaves the model to it
+                            send_referent_text = None
+                        if send_referent_text:
+                            bindings = {**bindings, **{
+                                tool: {**fixed, **(bindings.get(tool) or {})}
+                                for tool, fixed in send_referent.bindings(send_referent_text).items()}}
+                    decision = RouteDecision(
+                        role="agent", model=model_led_target.model, needs_tools=True,
+                        source="model_led", route_source="model_led_discovery",
+                        reason="Local model interprets request and selects capabilities/tools",
+                        tool_subset=[], multi_round=True, forbidden_tools=forbidden,
+                        tool_argument_bindings=bindings)
             elif model_led_turn:
                 forbidden, bindings = model_led_forbidden, model_led_bindings
                 unresolved_block = bool(sess and store.unresolved_action(sid))
@@ -4149,7 +4251,11 @@ async def agent(body: dict[str, Any], request: Request = None):
                 # turn, so the answer-style hint is restored here instead.
                 ask_quality = model_only and model_led_turn
                 previous_prompt = _previous_user_text(messages, user_msg) if ask_quality else ""
-                ask_preload, ask_stub_rank = _ask_tool_rank(prompt, previous_prompt) if ask_quality else ([], [])
+                ask_preload, ask_stub_rank = (
+                    _ask_tool_rank(prompt, previous_prompt, model=decision.model,
+                                   last_assistant=last_assistant,
+                                   forbidden=frozenset(decision.forbidden_tools))
+                    if ask_quality else ([], []))
                 if ask_quality and offered_creations:
                     # A bare "yes" ranks nothing lexically ("yes go ahead" led
                     # with world_time and get_stock_price): the offered

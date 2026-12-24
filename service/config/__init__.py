@@ -397,13 +397,41 @@ def set_learn_from_use_enabled(enabled: bool) -> bool:
     return enabled
 
 
-def terse_tool_schemas_enabled() -> bool:
-    """Opt-in terse tool schemas: one-line descriptions, no parameter prose.
-    Meant for a model fine-tuned on the tools; OFF unless HARBOR_TERSE_TOOL_SCHEMAS
-    is 1/true/yes/on. Read per call (not at import) so tests and a relaunched
-    backend see the current value; unset or unrecognized keeps full schemas."""
+_TERSE_DEFAULT_TOKENS = (
+    "e2b", "-2b", "_2b", "gemma-harbor", "gemma4_harbor",
+    "harbor-", "_harbor_", "gemma-wisp", "wisp-",
+)
+
+
+def _is_terse_default_model(model: str) -> bool:
+    """E2B / 2B models and fine-tuned Harbor/Wisp models default to terse tool
+    schemas to cut per-step prompt bloat."""
+    low = (model or "").strip().casefold()
+    if not low:
+        return False
+    return (any(tok in low for tok in _TERSE_DEFAULT_TOKENS)
+            or low.endswith(("-harbor", "_harbor"))
+            or ("gemma-4-" in low and ("-r5-" in low or "harbor" in low)))
+
+
+def terse_tool_schemas_enabled(model: str | None = None) -> bool:
+    """Terse tool schemas: one-line descriptions, no parameter prose.
+
+    Explicit HARBOR_TERSE_TOOL_SCHEMAS always wins (1/true/yes/on -> True, any
+    other set value -> False). When unset, defaults to True for E2B / 2B and
+    fine-tuned Harbor models (keeping full schemas for base E4B and other
+    general models). Read per call (not at import) so tests and a relaunched
+    backend see the current value."""
     import os
-    return os.environ.get("HARBOR_TERSE_TOOL_SCHEMAS", "").strip().lower() in {"1", "true", "yes", "on"}
+    env = os.environ.get("HARBOR_TERSE_TOOL_SCHEMAS")
+    if env is not None:
+        return env.strip().lower() in {"1", "true", "yes", "on"}
+    if model is None:
+        try:
+            model = role_to_model("agent")
+        except Exception:  # noqa: BLE001
+            return False
+    return _is_terse_default_model(model)
 
 
 def set_behavior_enabled(enabled: bool) -> bool:
@@ -581,7 +609,7 @@ def thinking_kwargs(model: str, *, on: bool) -> dict:
         return {}                        # a remote server has no local chat template to steer
     if model in explicit_thinking_models():
         return {"chat_template_kwargs": {"enable_thinking": bool(on)}}
-    if not on and model in no_thinking_capable():
+    if not on and (model in no_thinking_capable() or _is_gemma4_family(model)):
         return {"chat_template_kwargs": {"enable_thinking": False}}
     return {}
 
@@ -597,8 +625,10 @@ def thinks_explicitly(model: str) -> bool:
 _THINKING_SUMMARY_MAX_TOKENS = 1800
 
 
-def user_facing_summary_budget(model: str, base: int) -> int:
+def user_facing_summary_budget(model: str, base: int, *, thinking_on: bool = False) -> int:
     """`base` unless this summary request will carry an explicit think block."""
+    if thinking_on:
+        return max(base, _THINKING_SUMMARY_MAX_TOKENS)
     kwargs = user_facing_summary_kwargs(model).get("chat_template_kwargs") or {}
     return max(base, _THINKING_SUMMARY_MAX_TOKENS) if kwargs.get("enable_thinking") is True else base
 
@@ -831,6 +861,17 @@ def role_to_model(role: str) -> str:
     return binding.get("model_id") or model
 
 
+_GEMMA4_FAMILY_PREFIXES = ("gemma-4-", "gemma4_", "gemma-harbor")
+
+
+def _is_gemma4_family(model: str) -> bool:
+    """Case-insensitive prefix match for Gemma 4 base and Harbor fine-tune IDs
+    (E2B, E4B, Harbor v9, and future fine-tunes) that share Gemma 4's tool and
+    chat-template thinking contract."""
+    low = (model or "").strip().casefold()
+    return any(low.startswith(prefix) for prefix in _GEMMA4_FAMILY_PREFIXES)
+
+
 def _with_linux_model(models: list[str]) -> list[str]:
     """`models` plus, on Linux, the Gemma 4 ids that build runs: they follow the same
     template rules as the Mac's Gemma 4 E4B/E2B entries in models.yaml."""
@@ -849,9 +890,10 @@ def no_thinking_capable() -> list[str]:
 
 def thinking_after_tool_required(model: str) -> bool:
     """True when `model` must keep thinking ON for a step that follows a tool
-    result (models.yaml `thinking_required_after_tool`): with thinking off it
-    returns zero tokens there."""
-    return model in _with_linux_model(models_config().get("thinking_required_after_tool") or [])
+    result (models.yaml `thinking_required_after_tool` or Gemma 4 family): with
+    thinking off it returns zero tokens there."""
+    return (model in _with_linux_model(models_config().get("thinking_required_after_tool") or [])
+            or _is_gemma4_family(model))
 
 
 def explicit_thinking_models() -> list[str]:
@@ -910,7 +952,9 @@ def is_tool_capable(model: str) -> bool:
     The route still worked, but every explanation of it was wrong, and the
     roster silently stopped meaning anything once it disagreed with the role.
     """
-    return model == role_to_model("agent") or model in tool_capable_models()
+    return (model == role_to_model("agent")
+            or model in tool_capable_models()
+            or _is_gemma4_family(model))
 
 
 def favorite_models() -> list[str]:

@@ -27,14 +27,19 @@ on the pilot prompts; with it the same prompts passed with fewer calls.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from typing import Sequence
 
 STATUSES = ("call_tools", "answer", "not_found", "cannot_do", "clarify")
 MAX_CALLS_PER_PLAN = 4
+# Emit per-tool discriminated anyOf parameter schemas up to this many offered tools;
+# larger menus fall back to the lightweight generic call object for fast grammar compile.
+MAX_TYPED_SCHEMA_TOOLS = 12
 # A plan is a short thought plus at most four calls. LFM2.5 pads JSON with
 # whitespace runs between fields; 1,500 leaves room for that.
 PLAN_MAX_TOKENS = 1500
@@ -121,18 +126,47 @@ STATUS_NOTES = {
 }
 
 
-def plan_schema(names: list[str], *, require_call: bool, searched: bool = True) -> dict:
+def plan_schema(names: list[str], *, require_call: bool, searched: bool = True,
+                schemas: Sequence[dict] | None = None) -> dict:
     """The JSON schema oMLX enforces for one planning step.
 
-    Arguments stay a free object here; run_agent validates them against the
-    tool's registered schema before dispatch and hands the error back for the
-    next plan. Per-tool argument schemas (anyOf keyed by tool) are a possible
-    tightening once their grammar-compile cost is measured.
+    When `schemas` is supplied and covers at most MAX_TYPED_SCHEMA_TOOLS (12)
+    offered tools, each call item carries a discriminated `anyOf` enforcing the
+    selected tool's exact parameter schema at decode time. Larger menus or
+    schema-less callers keep the generic `arguments` object while run_agent
+    still validates arguments against the registered schema before dispatch.
     """
-    call = {"type": "object",
-            "properties": {"tool": {"type": "string", "enum": sorted(set(names))},
-                           "arguments": {"type": "object"}},
-            "required": ["tool", "arguments"]}
+    allowed = sorted(set(names))
+    call: dict = {"type": "object",
+                  "properties": {"tool": {"type": "string", "enum": allowed},
+                                 "arguments": {"type": "object"}},
+                  "required": ["tool", "arguments"]}
+    if schemas and allowed:
+        by_name: dict[str, dict] = {}
+        allowed_set = set(allowed)
+        for sch in schemas:
+            fn = sch.get("function") if isinstance(sch, dict) else None
+            if not isinstance(fn, dict):
+                continue
+            tool_name = fn.get("name")
+            if isinstance(tool_name, str) and tool_name in allowed_set and tool_name not in by_name:
+                by_name[tool_name] = fn
+        if 1 <= len(by_name) <= MAX_TYPED_SCHEMA_TOOLS:
+            variants = []
+            for tool_name in sorted(by_name):
+                params = copy.deepcopy(
+                    by_name[tool_name].get("parameters") or {"type": "object", "properties": {}}
+                )
+                variants.append({
+                    "type": "object",
+                    "properties": {
+                        "tool": {"type": "string", "enum": [tool_name]},
+                        "arguments": params,
+                    },
+                    "required": ["tool", "arguments"],
+                    "additionalProperties": False,
+                })
+            call["anyOf"] = variants
     calls: dict = {"type": "array", "items": call, "maxItems": MAX_CALLS_PER_PLAN}
     statuses = list(STATUSES)
     if not searched:
@@ -155,10 +189,12 @@ def plan_schema(names: list[str], *, require_call: bool, searched: bool = True) 
             "required": ["thought", "calls", "status"]}
 
 
-def plan_request_kwargs(names: list[str], *, require_call: bool, searched: bool = True) -> dict:
+def plan_request_kwargs(names: list[str], *, require_call: bool, searched: bool = True,
+                        schemas: Sequence[dict] | None = None) -> dict:
     return {"response_format": {"type": "json_schema", "json_schema": {
         "name": "harbor_plan", "strict": True,
-        "schema": plan_schema(names, require_call=require_call, searched=searched)}}}
+        "schema": plan_schema(names, require_call=require_call, searched=searched,
+                              schemas=schemas)}}}
 
 
 def plan_instruction(*, require_call: bool) -> dict:

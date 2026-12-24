@@ -88,6 +88,8 @@ tool_retrieval:
 tool_capable:
   # Gemma 4 E4B MTP: clean tool calls with thinking on and off (2026-10-24).
   - "gemma-4-E4B-it-oQ4e-mtp"
+  # Gemma 4 E2B MTP (8 GB Macs): shares E4B's chat template and tool format.
+  - "gemma-4-E2B-it-oQ4e-mtp"
   # Gemma Harbor, Harbor's tuned Gemma (Ask LoRA r5, step 1800): base's template and tool
   # format. Toolbench 2026-11-11, same clock as base: public 77% vs 68%,
   # private 84% vs 72%; unsafe proposals about twice base's on the safety slice.

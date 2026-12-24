@@ -89,3 +89,100 @@ def test_loop_turns_thinking_on_only_after_an_outstanding_failure():
     assert "step_think_on = bool(failed_tools - tools_answered)" in src
     assert "think_on=step_think_on" in src
     assert "experiment(" not in src
+
+
+@pytest.mark.parametrize("model", [
+    "gemma-4-E2B-it-oQ4e-mtp",
+    "GEMMA-4-E4B-IT-oQ4e-mtp",
+    "gemma4_harbor_v9_q4",
+    "Gemma-Harbor-v9-oQ4e",
+])
+def test_gemma4_family_prefixes_match_all_capabilities(model):
+    assert config.is_tool_capable(model)
+    assert config.no_thinking_kwargs(model) == OFF
+    assert config.thinking_after_tool_required(model)
+
+
+def test_template_kwargs_forces_thinking_after_tool_result_on_gemma4(monkeypatch):
+    e2b = "gemma-4-E2B-it-oQ4e-mtp"
+    for model_only_val in ("0", "1"):
+        monkeypatch.setenv("HARBOR_MODEL_ONLY", model_only_val)
+        assert loop._template_kwargs(e2b, no_thinking=False, think_off=True, has_tool_result=True) == ON
+        assert loop._template_kwargs("gemma-harbor-v9", no_thinking=False, think_off=True, has_tool_result=True) == ON
+        # Without a tool result, think_off=True stays OFF even on Gemma 4.
+        assert loop._template_kwargs(e2b, no_thinking=False, think_off=True, has_tool_result=False) == OFF
+    monkeypatch.setenv("HARBOR_MODEL_ONLY", "0")
+    assert loop._template_kwargs(A1, no_thinking=True, has_tool_result=True) == OFF
+
+
+def test_summary_budget_raises_when_thinking_forced_on_gemma4():
+    e2b = "gemma-4-E2B-it-oQ4e-mtp"
+    assert config.user_facing_summary_budget(e2b, 700) == 700
+    assert config.user_facing_summary_budget(e2b, 700, thinking_on=True) == 1800
+    assert config.user_facing_summary_budget(e2b, 2200, thinking_on=True) == 2200
+    assert config.user_facing_summary_budget(OTHER, 700) == 700
+
+
+def test_retry_for_empty_enables_thinking_and_clamps_temperature(monkeypatch):
+    import asyncio
+    from service.tools.registry import REGISTRY, Tool
+
+    monkeypatch.setenv("HARBOR_MODEL_ONLY", "1")
+    monkeypatch.setattr(loop, "_BLOCKS_CACHE", None)
+    saved = REGISTRY.get("fake_empty_retry_read")
+    REGISTRY["fake_empty_retry_read"] = Tool(
+        "fake_empty_retry_read", "fake read",
+        {"type": "object", "properties": {}}, "system_read",
+        lambda: "Meeting with Dana at 3pm.")
+
+    requests: list[dict] = []
+
+    class RetryClient:
+        async def ensure_only(self, *args, **kwargs):
+            return None
+
+        async def stream_events(self, model, messages, *, tools=None, **kwargs):
+            requests.append({"model": model, "kwargs": dict(kwargs)})
+            idx = len(requests)
+            if idx == 1:
+                yield {"kind": "final", "message": {
+                    "role": "assistant", "content": "",
+                    "tool_calls": [{"id": "c1", "function": {
+                        "name": "fake_empty_retry_read", "arguments": "{}"}}]}}
+            elif idx == 2:
+                # 0-token empty reply triggers retry_for_empty
+                yield {"kind": "final", "message": {
+                    "role": "assistant", "content": "", "tool_calls": None}}
+            else:
+                yield {"kind": "content", "text": "You have a meeting with Dana at 3pm."}
+                yield {"kind": "final", "message": {
+                    "role": "assistant", "content": "You have a meeting with Dana at 3pm.",
+                    "tool_calls": None}}
+
+    class Approver:
+        async def confirm(self, action):
+            return True
+
+    async def emit(_event):
+        return None
+
+    try:
+        answer = asyncio.run(loop.run_agent(
+            RetryClient(), "gemma-4-E2B-it-oQ4e-mtp",
+            [{"role": "user", "content": "check my schedule"}],
+            emit, Approver(), tools=["fake_empty_retry_read"],
+            include_memory_context=False, model_led_discovery=False,
+            temperature=0.6))
+    finally:
+        if saved is None:
+            REGISTRY.pop("fake_empty_retry_read", None)
+        else:
+            REGISTRY["fake_empty_retry_read"] = saved
+
+    assert "Dana" in answer
+    assert len(requests) >= 3
+    # Step 2 (narrating after tool result on Gemma 4) forces thinking ON.
+    assert requests[1]["kwargs"].get("chat_template_kwargs") == {"enable_thinking": True}
+    # Step 3 (retry_for_empty) keeps thinking ON and clamps temperature <= 1.0 (0.6 + 0.7 -> 1.0).
+    assert requests[2]["kwargs"].get("chat_template_kwargs") == {"enable_thinking": True}
+    assert requests[2]["kwargs"].get("temperature") == 1.0

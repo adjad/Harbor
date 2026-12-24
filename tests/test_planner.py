@@ -975,3 +975,43 @@ def test_screen_capture_timeout_is_a_plain_sentence_not_an_exception(monkeypatch
 def test_off_grammar_fields_become_a_plan_without_calls(raw):
     plan = planner.parse_plan(raw, {"search_notes"})
     assert plan.calls == [] and plan.ends_tool_use
+
+
+def test_plan_schema_emits_per_tool_anyof_when_at_most_12_schemas():
+    """P2.3: plan_schema emits discriminated per-tool anyOf argument schemas when len(schemas) <= 12."""
+    schemas = [
+        {"type": "function", "function": {
+            "name": "get_upcoming",
+            "parameters": {"type": "object", "properties": {"days": {"type": "integer"}}, "required": []}}},
+        {"type": "function", "function": {
+            "name": "search_notes",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    ]
+    out = planner.plan_schema(["get_upcoming", "search_notes"], require_call=False, schemas=schemas)
+    item_schema = out["properties"]["calls"]["items"]
+    assert "anyOf" in item_schema
+    assert len(item_schema["anyOf"]) == 2
+    by_tool = {branch["properties"]["tool"]["enum"][0]: branch for branch in item_schema["anyOf"]}
+    assert set(by_tool) == {"get_upcoming", "search_notes"}
+    assert by_tool["search_notes"]["properties"]["arguments"]["required"] == ["query"]
+    assert by_tool["get_upcoming"]["properties"]["arguments"]["properties"]["days"]["type"] == "integer"
+    # Backwards-compatible outer tool enum preserved
+    assert item_schema["properties"]["tool"]["enum"] == ["get_upcoming", "search_notes"]
+
+
+def test_plan_schema_falls_back_to_generic_object_when_over_12_schemas():
+    """P2.3: when len(schemas) > MAX_TYPED_SCHEMA_TOOLS (12), omit anyOf to keep grammar compact."""
+    names = [f"tool_{i}" for i in range(13)]
+    schemas = [
+        {"type": "function", "function": {
+            "name": n, "parameters": {"type": "object", "properties": {"x": {"type": "string"}}}}}
+        for n in names
+    ]
+    out = planner.plan_schema(names, require_call=False, schemas=schemas)
+    item_schema = out["properties"]["calls"]["items"]
+    assert "anyOf" not in item_schema
+    assert item_schema["properties"]["arguments"] == {"type": "object"}
+    assert item_schema["properties"]["tool"]["enum"] == sorted(names)
+    # No schemas passed -> also stays generic
+    out_none = planner.plan_schema(["get_upcoming"], require_call=False)
+    assert "anyOf" not in out_none["properties"]["calls"]["items"]

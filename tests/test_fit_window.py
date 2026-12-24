@@ -210,6 +210,49 @@ def test_tool_call_payloads_are_counted() -> None:
     check(f"prompt+output ({total}) fits the window ({WINDOW})", total <= WINDOW)
 
 
+def test_cleared_older_tool_result_keeps_extractive_scratchpad_header() -> None:
+    """P1.3: step 1b preserves a ~200-char extractive header (tool(args) + key lines)."""
+    old_body = (
+        "Email ID: msg-94821\n"
+        "From: Dana <dana@example.com>\n"
+        "Subject: Budget approval for Q4\n"
+        + ("Extra body text filler line.\n" * 600)
+    )
+    msgs = [
+        msg("system", 2000),
+        {"role": "user", "content": "summarize Dana's email and check my calendar"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "view_emails", "arguments": '{"query": "Dana"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": old_body},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c2", "function": {"name": "get_upcoming", "arguments": '{"days": 3}'}}]},
+        {"role": "tool", "tool_call_id": "c2", "content": msg("tool", 4000)["content"]},
+    ]
+    out, _, _ = fit(msgs, [tool("view_emails", 2000), tool("get_upcoming", 2000)],
+                    max_tokens=3000, window=13300)
+    cleared = next(m["content"] for m in out if m.get("tool_call_id") == "c1")
+    assert cleared.startswith(loop._CLEARED_RESULT_HEAD)
+    assert 'view_emails({"query": "Dana"})' in cleared
+    assert "msg-94821" in cleared
+    assert "Dana" in cleared
+    assert len(cleared) < 500
+
+
+def test_fit_window_shrinks_max_tokens_to_min_before_dropping_schemas() -> None:
+    """P1.3: shrinking max_tokens (3000 -> 2000) keeps all real schemas intact."""
+    msgs = [msg("system", 4000), {"role": "user", "content": "quick question"}]
+    schemas = [tool(f"t{i}", 350) for i in range(10)]
+    prompt_toks = est(msgs, schemas)
+    # At max_tokens=3000, schemas would have to be dropped; retrying with
+    # max_tokens=_MIN_OUTPUT_TOKENS (2000) keeps every schema intact!
+    window = prompt_toks + 2400
+    _, dropped_schemas, _ = fit(msgs, schemas, max_tokens=3000, window=window)
+    assert len(dropped_schemas) < len(schemas)
+    _, kept_schemas, out_tokens = fit(msgs, schemas, max_tokens=loop._MIN_OUTPUT_TOKENS, window=window)
+    assert len(kept_schemas) == len(schemas)
+    assert out_tokens == loop._MIN_OUTPUT_TOKENS
+
+
 if __name__ == "__main__":
     test_output_floor_is_respected()
     test_history_is_dropped_before_tools()

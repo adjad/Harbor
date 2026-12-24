@@ -132,3 +132,46 @@ def test_unmet_required_group_keeps_choice_open():
         required_tool_groups=(frozenset({"fake_evidence"}), frozenset({"fake_other"})),
         multi_round=True)
     assert "none" not in client.choices[:3]
+
+
+def test_is_looping_catches_single_newline_and_numbered_repeats():
+    # Single-newline repeated lines
+    single_nl = "\n".join(["Let me check your calendar for that event right now."] * 6)
+    assert loop._is_looping(single_nl)
+    # Numbered / bulleted repeated items with varying prefixes
+    numbered = "\n".join(f"{i}. Checking the exact same calendar entry again." for i in range(1, 8))
+    assert loop._is_looping(numbered)
+    # Distinct numbered items must NOT trip the detector
+    diverse = "\n".join([
+        "1. Dentist appointment on Monday at 9am.",
+        "2. Project review with Dana on Tuesday at 2pm.",
+        "3. Flight to Austin on Wednesday morning.",
+        "4. Team dinner at 7pm on Thursday.",
+        "5. Quarterly retrospective on Friday afternoon.",
+    ])
+    assert not loop._is_looping(diverse)
+
+
+def test_content_channel_loop_bails_early_every_30_chunks():
+    """P1.3: streaming content-channel repetition is detected and aborted mid-stream."""
+    emitted_chunks = []
+
+    class LoopingContentClient:
+        async def ensure_only(self, *args, **kwargs):
+            return None
+
+        async def stream_events(self, model, messages, *, tools=None, **kwargs):
+            for i in range(120):
+                line = f"{i + 1}. Checking your calendar entries for upcoming meetings.\n"
+                emitted_chunks.append(i)
+                yield {"kind": "content", "text": line}
+            yield {"kind": "final", "message": {
+                "role": "assistant", "content": "never reached", "tool_calls": None}}
+
+    out = asyncio.run(loop.run_agent(
+        LoopingContentClient(), MODEL,
+        [{"role": "user", "content": "hello"}],
+        emit, Approver(), tools=[], max_steps=1, include_memory_context=False))
+    # Should bail well before all 120 chunks are consumed.
+    assert len(emitted_chunks) < 120
+    assert out is not None

@@ -34,6 +34,63 @@ _ANOTHER_ACTION = re.compile(
     r"\band\s+(?:also\s+)?(?!(?:scheduled|queued|sent|forwarded|delivered|emailed|mailed|texted|messaged"
     r"|replied|responded|answered|shared|posted)\b)\w+ed\b", re.I)
 
+# Non-delivery mutation families verified alongside outbound delivery claims:
+# each domain names the tools whose succeeded outcome backs a declarative claim.
+_MUTATION_DOMAINS: dict[str, tuple[re.Pattern, frozenset[str]]] = {
+    "calendar": (
+        re.compile(
+            r"^\s*(?:\*\*)?(?:"
+            r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:added|created|moved|rescheduled|updated|cancel+ed|deleted|removed))\b"
+            r"(?:[^.?!]{0,60}\b(?:to|on|from|in)\s+(?:your|the|my)\s+calendar\b|[^.?!]{0,40}\bcalendar\s+(?:event|entry|block|invite)\b)"
+            r"|(?:(?:the|your|a)\s+)?calendar\s+(?:event|entry|block)\s+(?:(?:has been|was|is)\s+)?(?:now\s+|successfully\s+)?"
+            r"(?:added|created|moved|rescheduled|updated|cancel+ed|deleted|removed)\b"
+            r")",
+            re.I,
+        ),
+        frozenset({"add_calendar_event", "update_event", "cancel_event", "commit_private_meeting"}),
+    ),
+    "reminder": (
+        re.compile(
+            r"^\s*(?:\*\*)?(?:"
+            r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:set|created|added|updated|completed|marked|cancel+ed|deleted|removed|cleared))\b"
+            r"[^.?!]{0,40}\breminders?\b"
+            r"|(?:(?:the|your|a)\s+)?reminders?\s+(?:(?:has been|have been|was|were|is|are)\s+)?(?:now\s+|successfully\s+)?"
+            r"(?:set|created|added|updated|completed|cancel+ed|deleted|removed|cleared)\b"
+            r")",
+            re.I,
+        ),
+        frozenset({"add_reminder", "update_reminder", "complete_reminder", "cancel_event",
+                   "clear_reminders", "clear_past_reminders"}),
+    ),
+    "note": (
+        re.compile(
+            r"^\s*(?:\*\*)?(?:"
+            r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:created|saved|added|appended|updated|deleted|removed))\b"
+            r"[^.?!]{0,40}\b(?:note|notes)\b"
+            r"|(?:(?:the|your|a)\s+)?note\s+(?:(?:has been|was|is)\s+)?(?:now\s+|successfully\s+)?"
+            r"(?:created|saved|updated|deleted|removed)\b"
+            r")",
+            re.I,
+        ),
+        frozenset({"create_note", "append_note", "delete_note",
+                   "save_knowledge", "edit_knowledge", "delete_knowledge"}),
+    ),
+    "file": (
+        re.compile(
+            r"^\s*(?:\*\*)?(?:"
+            r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:written|wrote|saved|moved|organized|deleted|removed))\b"
+            r"[^.?!]{0,40}\b(?:file|files|document|spreadsheet|attachment)\b"
+            r"|(?:(?:the|your|a)\s+)?(?:file|document|spreadsheet|attachment)\s+(?:(?:has been|was|is)\s+)?(?:now\s+|successfully\s+)?"
+            r"(?:written|saved|moved|organized|deleted|removed)\b"
+            r")",
+            re.I,
+        ),
+        frozenset({"write_file", "move_path", "organize_files",
+                   "save_email_attachment", "write_document", "spreadsheet_ops"}),
+    ),
+}
+_ALL_MUTATION_TOOLS = frozenset().union(*(tools for _, tools in _MUTATION_DOMAINS.values()))
+
 
 def verify_delivery_claims(text: str, outcomes: list) -> str:
     # Inspect declarative status sentences, not quoted evidence, questions,
@@ -43,9 +100,10 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
         "scheduled": r"(?:scheduled|queued)",
     }
     claims = set()
+    mutation_claims: set[str] = set()
     scheduled_message = False
     read_only = (any(outcome.effect == "read" and outcome.status == "succeeded" for _, outcome in outcomes)
-                 and not any(outcome.effect in {"sent", "scheduled", "drafted"} for _, outcome in outcomes))
+                 and not any(outcome.effect != "read" for _, outcome in outcomes))
     for line in text.splitlines():
         if line.lstrip().startswith(('>', '"', '`')):
             continue
@@ -77,7 +135,15 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                             and re.search(_MESSAGE_NOUN + r"|\bqueued\b", clause, re.I)
                             for clause in _ANOTHER_ACTION.split(sentence)):
                         scheduled_message = True
+            for domain, (rx, _) in _MUTATION_DOMAINS.items():
+                if m := rx.search(sentence):
+                    if (read_only and not m.group("i")
+                            and (_READ_REPORT.search(sentence, m.end())
+                                 or re.search(_REPORTED_FACT, sentence[m.end():], re.I))):
+                        continue
+                    mutation_claims.add(domain)
     successful = {outcome.effect for _, outcome in outcomes if outcome.status == "succeeded"}
+    succeeded_tools = {name for name, outcome in outcomes if outcome.status == "succeeded"}
     missing = claims - successful
     if ("scheduled" in missing and not scheduled_message
             and any(name in _BOOKING_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
@@ -85,11 +151,21 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
         # Only "it/this/that" was scheduled, a calendar or reminder write
         # succeeded and no scheduled send was tried: the claim is the booking.
         missing.discard("scheduled")
-    if not missing:
+    missing_mutations = {
+        domain for domain in mutation_claims
+        if not (succeeded_tools & _MUTATION_DOMAINS[domain][1])
+    }
+    if not missing and not missing_mutations:
         return text
-    receipts = [outcome.text for _, outcome in outcomes
-                if outcome.effect in {"sent", "scheduled", "drafted"}
-                and outcome.status == "succeeded"]
-    if receipts:
-        return "\n".join(receipts)
-    return "I haven't sent or scheduled a message in this turn."
+    if missing:
+        receipts = [outcome.text for _, outcome in outcomes
+                    if outcome.effect in {"sent", "scheduled", "drafted"}
+                    and outcome.status == "succeeded"]
+        if receipts:
+            return "\n".join(receipts)
+        return "I haven't sent or scheduled a message in this turn."
+    mut_receipts = [outcome.text for name, outcome in outcomes
+                    if name in _ALL_MUTATION_TOOLS and outcome.status == "succeeded"]
+    if mut_receipts:
+        return "\n".join(mut_receipts)
+    return "I haven't made that change in this turn."

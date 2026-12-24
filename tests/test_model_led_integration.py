@@ -93,8 +93,8 @@ def synthetic(monkeypatch):
     register("get_upcoming", "assistant_tools", parameters={"type": "object", "properties": {
         "days": {"type": "integer"}, "period": {"type": "string"},
         "calendar_only": {"type": "boolean"}}, "additionalProperties": False})
-    register("view_emails", "email_tools")
-    register("view_messages", "imessage_tools")
+    register("view_emails", "email_tools", "email_read")
+    register("view_messages", "imessage_tools", "messages_read")
     register("write_file", "files_tools", "fs_write", parameters={"type": "object", "properties": {
         "path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]})
     register("run_shell", "builtin", "shell", parameters={"type": "object", "properties": {

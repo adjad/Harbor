@@ -177,7 +177,13 @@ SEND_MESSAGE_RE = re.compile(
     # Safe without its own \b: this alternation already has a trailing \b
     # right after the closing paren, so "median"/"meeting" etc. still can't
     # match "me" as a bare prefix.
-    r"\b(?i:text|imessage|message|dm)\s+(?:my\s+\w+|him|her|them|mom|dad|everyone|me|[A-Z][a-z]+)\b|"
+    r"\b(?i:text|imessage|message|dm)\s+(?:my\s+\w+|him|her|them|mom|dad|everyone|[A-Z][a-z]+)\b|"
+    # Self-send ("text me a summary", "check X and text me"): requires an
+    # imperative/request lead so interrogative queries ("did mom text me today?",
+    # "has Sarah dm me?", "what did Dana text me?") never count as write intent.
+    r"(?:^|[.;!?,:]\s+|\b(?i:and|then|also|so|to|please|just|ok|okay|"
+    r"(?:hey\s+)?harbor|go\s+ahead\s+and|(?:can|could|would|will)\s+you)\s+)"
+    r"(?:(?i:please|just)\s+)*(?i:text|imessage|message|dm)\s+me\b|"
     r"\b(?i:reply|respond|answer)\s+to\s+(?:\w+'?s?\s+)?"
     r"(?i:text|message|imessage|him|her|them)\b|"
     r"\b(?i:send)\s+(?:a\s+|an\s+)?(?i:text|imessage|message)\b|"

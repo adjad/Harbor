@@ -76,6 +76,87 @@ def _truthy(value) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+_SMALL_LOCAL_MODEL_RE = re.compile(r"(?:^|[-_/])(?:e2b|2b)(?:[-_./]|$)", re.I)
+
+
+def is_small_local_model(model: str | None) -> bool:
+    """True for 2B-class local models (e.g. Gemma 4 E2B) that benefit from
+    tighter menus and hybrid deterministic workflow routing."""
+    return bool(_SMALL_LOCAL_MODEL_RE.search((model or "").strip()))
+
+
+def ask_tool_menu_enabled(model: str | None = None) -> bool:
+    """Whether Ask turns use the focused domain-core + lexical `menu.build_menu()`
+    tool menu (with terse schemas) instead of the raw lexical preload.
+
+    HARBOR_ASK_TOOL_MENU overrides; otherwise the `ask_tool_menu` config key;
+    when unset, defaults ON for 2B / E2B local models and OFF for larger or
+    cloud-everything models so existing model-only behavior stays intact."""
+    from service.inference.remote_policy import cloud_everything_active
+    if cloud_everything_active():
+        return False
+    env = os.environ.get("HARBOR_ASK_TOOL_MENU")
+    if env is not None:
+        return _truthy(env)
+    try:
+        from service.config import models_config
+        cfg_val = models_config().get("ask_tool_menu")
+        if cfg_val is not None:
+            return _truthy(cfg_val)
+    except Exception:  # noqa: BLE001
+        pass
+    if model is None:
+        try:
+            from service.config import role_to_model
+            model = role_to_model("agent")
+        except Exception:  # noqa: BLE001
+            return False
+    return is_small_local_model(model)
+
+
+def ask_tool_menu(prompt: str, *, last_assistant: str | None = None,
+                  forbidden: frozenset[str] = frozenset(),
+                  max_tools: int | None = None) -> tuple[list[str], list[str]]:
+    """Focused Ask menu built via `service.router.menu.build_menu()`.
+
+    Returns `(preload, stub_rank)` bounded to `ask_preload()` / `ask_stubs()`
+    (or `max_tools` total when supplied), so E2B / small models see a compact,
+    family-coherent tool set without unrelated write/domain leaks."""
+    from service.router.menu import MAX_MENU, build_menu
+    preload_cap = ask_preload()
+    stubs_cap = ask_stubs()
+    limit = min(MAX_MENU, max_tools) if max_tools is not None else MAX_MENU
+    built = build_menu(normalize_day_words(prompt or ""), last_assistant=last_assistant,
+                       forbidden=forbidden, max_tools=limit)
+    preload = built[:preload_cap]
+    stubs = [n for n in built[preload_cap:] if n not in preload][:stubs_cap]
+    return preload, stubs
+
+
+def hybrid_workflows_enabled(model: str | None = None) -> bool:
+    """Whether a 2B local model running under `model_only: true` re-enables
+    cross-source read-and-deliver workflows (`workflows/engine.py` + `executor.py`)
+    and bounded personal reads (`workflow20.personal_read`).
+
+    HARBOR_HYBRID_WORKFLOWS overrides; otherwise defaults ON for 2B / E2B local
+    models under `model_only: true` and OFF for larger models or cloud-everything."""
+    from service.inference.remote_policy import cloud_everything_active
+    if cloud_everything_active():
+        return False
+    env = os.environ.get("HARBOR_HYBRID_WORKFLOWS")
+    if env is not None:
+        return _truthy(env)
+    if not model_only_enabled():
+        return False
+    if model is None:
+        try:
+            from service.config import role_to_model
+            model = role_to_model("agent")
+        except Exception:  # noqa: BLE001
+            return False
+    return is_small_local_model(model)
+
+
 def narration_thinking_enabled() -> bool:
     """Whether a model-only NARRATION step (every tool called so far answered
     cleanly, nothing is forced) keeps thinking on.
@@ -201,8 +282,12 @@ def whole_read_budget() -> int:
 
 
 # Calls to ONE tool per turn. The corpus raw dumps were turns that called
-# get_upcoming / view_emails eight times with shuffled arguments.
+# get_upcoming / view_emails eight times with shuffled arguments. Split into
+# miss cap (2 empty/failed calls) and total cap (6 calls) so distinct
+# successful reads are not prematurely blocked while runaway loops still stop.
 ASK_MAX_SAME_TOOL_CALLS = 3
+ASK_MAX_SAME_TOOL_MISSES = 2
+ASK_MAX_SAME_TOOL_TOTAL = 6
 # Real schemas a model-led turn starts with, and name-only stubs beyond them.
 ASK_PRELOAD = 6
 ASK_STUBS = 24

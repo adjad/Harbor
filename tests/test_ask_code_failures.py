@@ -41,11 +41,18 @@ def _tool(name, category="assistant_read", parameters=None):
 
 
 def test_runnable_stub_call_needs_arguments_that_fit_the_real_schema():
-    read = _tool("read_x")
+    read = _tool("read_x", "email_read")
     assert registry.runnable_stub_call(read, {})
     assert registry.runnable_stub_call(read, {"query": "dentist"})
     assert not registry.runnable_stub_call(read, {"q": "dentist"})          # unknown name
     assert not registry.runnable_stub_call(read, {"query": 3})              # wrong type
+    # Empty-arg stub slips on harbor_admin / assistant_read load schema first.
+    asst = _tool("get_x", "assistant_read")
+    admin = _tool("status_x", "harbor_admin")
+    assert not registry.runnable_stub_call(asst, {})
+    assert registry.runnable_stub_call(asst, {"query": "today"})
+    assert not registry.runnable_stub_call(admin, {})
+    assert registry.runnable_stub_call(admin, {"query": "models"})
     write = _tool("write_x", "fs_write", {"type": "object", "properties": {
         "path": {"type": "string"}}, "required": ["path"]})
     assert not registry.runnable_stub_call(write, {})                       # missing required
