@@ -77,4 +77,40 @@ enum PrivacyNames {
     static func accessibilityPane(for version: OperatingSystemVersion) -> String {
         "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
     }
+
+    // MARK: Files & Folders / Full Disk Access (macOS 27.4+)
+
+    /// macOS 27.4 moves Full Disk Access into the high-warning bypass section (where
+    /// external `Privacy_AllFiles` deep links land on top-level Privacy & Security)
+    /// and lets users grant Harbor individual protected folders (such as
+    /// `~/Library/Messages` or `~/Library/Mail`) directly under Files & Folders
+    /// (`Privacy_FilesAndFolders`) without bypassing system protections.
+    static func usesFilesAndFolders(for version: OperatingSystemVersion) -> Bool {
+        version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 4)
+    }
+
+    static var usesFilesAndFolders: Bool { usesFilesAndFolders(for: currentVersion) }
+
+    /// The disk/folder permission's name on this Mac.
+    static var fullDiskAccess: String { fullDiskAccess(for: currentVersion) }
+
+    /// Where to grant it: System Settings › Privacy & Security › its pane.
+    static var fullDiskAccessPath: String { fullDiskAccessPath(for: currentVersion) }
+
+    /// The System Settings link after "x-apple.systempreferences:".
+    static var fullDiskAccessPane: String { fullDiskAccessPane(for: currentVersion) }
+
+    static func fullDiskAccess(for version: OperatingSystemVersion) -> String {
+        usesFilesAndFolders(for: version) ? "Files & Folders" : "Full Disk Access"
+    }
+
+    static func fullDiskAccessPath(for version: OperatingSystemVersion) -> String {
+        "System Settings › Privacy & Security › " + fullDiskAccess(for: version)
+    }
+
+    static func fullDiskAccessPane(for version: OperatingSystemVersion) -> String {
+        usesFilesAndFolders(for: version)
+            ? "com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"
+            : "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+    }
 }

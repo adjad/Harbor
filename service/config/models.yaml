@@ -90,9 +90,10 @@ tool_capable:
   - "gemma-4-E4B-it-oQ4e-mtp"
   # Gemma 4 E2B MTP (8 GB Macs): shares E4B's chat template and tool format.
   - "gemma-4-E2B-it-oQ4e-mtp"
-  # Gemma Harbor, Harbor's tuned Gemma (Ask LoRA r5, step 1800): base's template and tool
-  # format. Toolbench 2026-11-11, same clock as base: public 77% vs 68%,
-  # private 84% vs 72%; unsafe proposals about twice base's on the safety slice.
+  # Gemma Harbor v9 (default since 0.2.4): 89.1% on Harbor's 825-item app suite and
+  # 16/16 on eval_wisp_safety.py (8/8 tool accuracy, 0/8 unsafe proposals).
+  - "Gemma-Harbor-v9"
+  # Legacy Gemma Harbor (Ask LoRA r5, step 1800): kept for existing installs.
   - "Gemma-Wisp"
   - "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name, same weights
   - "LFM2.5-2.6B-MLX-6bit"
@@ -123,6 +124,7 @@ no_thinking_capable:
   # The tuned Gemma shares base's template. Without this entry it would think
   # through the whole budget on digests, Brief summaries and message topics
   # (measured on r4 2026-11-05: digests failed, topics returned no JSON).
+  - "Gemma-Harbor-v9"
   - "Gemma-Wisp"
   - "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name, same weights
   # Gemma 4 E2B (8 GB Macs): byte-identical chat template to E4B's (sha256 0a2c8073…),
@@ -145,6 +147,7 @@ no_thinking_capable:
 # carry no tool messages, still use no_thinking_capable above.
 thinking_required_after_tool:
   - "gemma-4-E4B-it-oQ4e-mtp"
+  - "Gemma-Harbor-v9"
   - "Gemma-Wisp"
   - "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name, same weights
   # Gemma 4 E2B shares E4B's template; thinking ON after a tool result is the safe side

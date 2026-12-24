@@ -144,8 +144,8 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         from service.setup import catalog
         from service.setup.local_models import catalogue_models_on_disk
         base = catalog.GEMMA_E4B_MTP.id
-        tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_PRERELEASE.id,
-                 catalog.GEMMA_E2B_MTP.id)
+        tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_WISP.id,
+                 catalog.GEMMA_E4B_HARBOR_PRERELEASE.id, catalog.GEMMA_E2B_MTP.id)
         roles = config.get("roles") or {}
         stranded = {r for r, m in roles.items() if m == base and r not in own}
         if not stranded:

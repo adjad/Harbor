@@ -84,18 +84,12 @@ enum Permissions {
 
     /// The buttons under an Ask reply whose tools weren't allowed to read a
     /// source (`needs_access` kinds, AskAccess), as things stand now: a fix
-    /// macOS already reports done is dropped, and Contacts points at Full Disk
-    /// Access while it is still off and Messages unread (FirstRunPermissions.contactsWaits).
+    /// macOS already reports done is dropped. Contacts is independent of Full
+    /// Disk Access (useful for emails/lookups and for users who grant per-folder
+    /// access on macOS 27.4+), so it always offers its own Contacts fix.
     /// Status reads only: it never asks.
     @MainActor static func askFixes(_ kinds: [String]) -> [BriefDetail.Action] {
-        // The setup window's own rule (contactsWaits), so a Full Disk Access it
-        // calls "Not needed" never becomes Ask's Contacts fix.
-        let contactsWait = kinds.contains("contacts_access")
-            && CNContactStore.authorizationStatus(for: .contacts) == .notDetermined
-            && FirstRunPermissions.contactsWaits(
-                [.contacts: .notAsked, .fullDiskAccess: FirstRunPermissions.fullDiskAccessState()],
-                messagesReadable: FirstRunPermissions.messagesReadable())
-        return askFixes(kinds.filter { !askFixDone($0) }, contactsWaitForFullDiskAccess: contactsWait)
+        return askFixes(kinds.filter { !askFixDone($0) }, contactsWaitForFullDiskAccess: false)
     }
 
     /// The Brief and Day's own link for each kind, plus Contacts, each link once. Pure.
@@ -287,9 +281,11 @@ enum Permissions {
         }
     }
 
-    // Not promptable: the user must toggle it by hand. Needed by the file/shell
-    // tools, Messages, and Mail and Notes while those apps are closed.
-    static let fullDiskAccessPane = "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+    // Not promptable: the user must grant access in System Settings. On macOS 27.4+
+    // this opens Privacy & Security › Files & Folders (where individual folders like
+    // ~/Library/Messages can be granted without Full Disk Access); earlier versions
+    // open Full Disk Access directly.
+    static var fullDiskAccessPane: String { PrivacyNames.fullDiskAccessPane }
 
     /// Whether Full Disk Access is on: the system's own privacy database opens
     /// only with it, and it exists on every Mac. Messages, Mail or Notes data that
