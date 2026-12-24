@@ -4,16 +4,36 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-24
+
+See [docs/releases/0.2.4.md](docs/releases/0.2.4.md) for the release notes.
+
+### Added
+- **Gemma-Harbor-v9 is now Harbor's default local model.** Trained on Harbor's updated tool-calling and safety suite (`89.1%` on the 825-item app suite, `16/16` on Harbor's live safety gate with zero unsafe proposals). Setup downloads `Neo-Arid/Gemma-Harbor-v9` by default with full SHA-256 verification, while existing installs using legacy `Gemma-Wisp` keep working seamlessly (#318).
+- **App control (opt-in).** Turn on Settings › Privacy › Use apps for me so Harbor can read and act inside the app in front of you (menus, buttons, fields), with strict confirmation cards for risky actions, an instant user-takeover stop, and an enforced never-list covering System Settings, password managers, code editors, terminals, and remote-control apps (#274).
+- **Browser link and one-click pairing.** Connect Chrome/Chromium-based browsers to Harbor directly from Settings › Apps with one-click pairing so Ask can read the open page when you ask (#299, #313).
+- **Seamless iPhone pairing without Tailscale.** Pair your iPhone over your local Wi-Fi using Bonjour discovery and pinned TLS certificates, with automatic end-to-end encrypted iCloud Private Database failover when away from home, QR-code pairing, and remote approval cards from your phone (#290, #295, #297, #307).
+- **Memory overview, selective forget, and Markdown mirror.** Review what Harbor remembers in the Memory tab, forget individual facts cleanly, and keep a readable local Markdown mirror of your memories (#301, #304).
+- **First-minute Brief and ambient polish.** New installs get a useful first Brief within the first minute, global shortcuts work smoothly across the notch, and Settings clearly shows whether Harbor's built-in oMLX engine or your own separate oMLX server is active (#296, #298, #303, #312, #315).
+- **Homebrew cask and EdDSA-signed Sparkle appcast pipeline** ready for future notarized releases (#290, #305).
+
 ### Changed
-- **The built-in engine is now oMLX 0.8.7,** up from 0.8.6, whose downloads oMLX has withdrawn. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.7-repin.md)).
-- **The microphone in Ask is now to the left of the text box,** apart from the attach, look and send buttons.
+- **macOS 27.4 Files & Folders support and unblocked Contacts.** On macOS 27.4 and later, Harbor opens System Settings › Privacy & Security › Files & Folders directly, treats per-folder grants as first-class with one-click Copy Path pills for Messages, Mail, and Notes (`⌘⇧G`) so you never need to bypass system protections for Full Disk Access, and unlocks Contacts permission independently instead of waiting on Full Disk Access (#316).
+- **Major Ask and Brief agent harness upgrades (P0–P2).** Fixed Gemma 4 zero-token thinking failures after tool results and added family-prefix capability matching for E2B/E4B/Harbor fine-tunes; hardened Brief triage, quotes, threads, and draft prompts against prompt-injection addresses/links; allowed safe 1–2 step self-correction on pre-execution argument errors while keeping strict hard-stops on post-dispatch failures; cut per-step tool schema bloat with terse schemas and compact menus; enforced `json_schema` output in Brief triage and judge; offloaded natural date, time, daypart, relative shift, and overlap arithmetic from the model to Python; compressed `task_evidence` payloads; re-enabled hybrid deterministic workflows for 2B models; added deterministic partial-coverage outage banners, calendar conflict tags, and pre-judge invoice-vs-quote dollar math; and unified mutation receipt verification (#319).
+- **Lower active memory footprint and leaner built-in engine.** Pruned headless oMLX bundle overhead, reduced idle polling and active non-model RAM, consolidated local SQLite stores, and retired legacy router monoliths (#285, #286, #291, #308, #310, #314).
+- **The built-in engine is now oMLX 0.8.7,** up from 0.8.6, whose downloads oMLX has withdrawn. Harbor's own engine changes are the same ([review](docs/engine/oMLX-0.8.7-repin.md)) (#273).
+- **The microphone in Ask is now to the left of the text box,** apart from the attach, look and send buttons (#275).
 - **Harbor's action log and problem reports say where each approval was answered:** the notch, the chat window, Linux or the phone, or that it timed out, and how long the card waited.
+- **Safer defaults, Google OAuth PKCE, and WhatsApp read-only mode** (#287, #288, #289).
 
 ### Fixed
-- **Store ads no longer get a drafted reply.** Harbor doesn't draft a reply to mail with an unsubscribe option or from a store's own mailing address, unless you know the sender or have written in the conversation. The Brief also leaves out mail your mail app filed under Promotions, unless a school or government office sent it, you flagged it, or its subject or opening points to something like a bill, deadline, application, order or appointment. Other mail with an unsubscribe option stays.
-- **"What is up for today?" and "What is planned for this week?" read your calendar, not the web.** This happened when Ask ran on Super Model or a connected model. Questions that name something else, such as a place, TV or the news, still search the web.
-- **Asking which emails you still need to reply to no longer loses the answer.** Harbor could mistake the question for a request to send a reply, then replace a correct answer with "I haven't done that yet".
-- **Lines in emails and texts written to an AI assistant are ignored.** They no longer become to-dos, reminders or calendar events, or shape summaries and reply drafts. A person's own request still becomes a to-do with their name on it, and a message with nothing else in it stays listed with a note to read the original. Harbor can't recognize every such line.
+- **Security dependency update:** upgraded `pypdf` from `6.21.4` to `7.4.2` across all macOS and Linux lockfiles to resolve HIGH advisory `GHSA-vxwm-8m4v-3m2w`, migrating stream caps to pypdf 7.x's configuration API (#317).
+- **Resolved five 0.2.3 known issues:** one-digit hour ISO times are now accepted, relative phrases like "tonight at 9" stay on the right day, unasked suggested replies no longer drop a closing promise sentence, multi-clause reminder requests split cleanly instead of swallowing the second action, and missed Day blocks proactively offer the next open slot later today (#311).
+- **Store ads no longer get a drafted reply.** Harbor doesn't draft a reply to mail with an unsubscribe option or from a store's own mailing address, unless you know the sender or have written in the conversation. The Brief also leaves out mail your mail app filed under Promotions, unless a school or government office sent it, you flagged it, or its subject or opening points to something like a bill, deadline, application, order or appointment. Other mail with an unsubscribe option stays (#277).
+- **"What is up for today?" and "What is planned for this week?" read your calendar, not the web.** This happened when Ask ran on Super Model or a connected model. Questions that name something else, such as a place, TV or the news, still search the web (#278).
+- **Asking which emails you still need to reply to no longer loses the answer.** Harbor could mistake the question for a request to send a reply, then replace a correct answer with "I haven't done that yet" (#279).
+- **Lines in emails and texts written to an AI assistant are ignored.** They no longer become to-dos, reminders or calendar events, or shape summaries and reply drafts. A person's own request still becomes a to-do with their name on it, and a message with nothing else in it stays listed with a note to read the original. Harbor can't recognize every such line (#276).
+- **Read-only Ask streaming, auto-pruned updater backups, startup backoff, and original notch opening animation restored** (#282, #283, #284, #292, #293, #294, #302).
 - **A Calendar event that moves keeps its place in Harbor,** with fresh alerts for the new time, and shows again in the Brief if you had checked it off.
 - **A date from a text or email is no longer added twice** after your Mac changes time zone.
 - **A nudge you muted or marked Wrong stays that way** when Harbor has to replace a routines database it can't read.
