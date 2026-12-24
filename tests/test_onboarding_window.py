@@ -426,7 +426,7 @@ def test_messages_has_its_own_permission_row():
     # 2026-11-23: setup asks the three basics. 2026-12-07: Full Disk Access shows right under
     # Contacts too (the owner's ask), optional and never counted toward "still off".
     assert rows == [("calendar", "Calendar"), ("reminders", "Reminders"), ("contacts", "Contacts"),
-                    ("fullDiskAccess", "Full Disk Access")], rows
+                    ("fullDiskAccess", "PrivacyNames.fullDiskAccess")], rows
     assert "static let setup: [Item] = [.calendar, .reminders, .contacts]" in setup
     assert "permissionRow(.mail" not in step
     sender = _sources()["OutboundSender.swift"]
@@ -956,7 +956,7 @@ def test_brief_and_day_ask_for_what_setup_no_longer_does():
     # Setup's step no longer lists Mail & Notes. Full Disk Access came back under Contacts
     # on 2026-12-07 (the owner's ask; test_full_disk_access_sits_under_contacts_and_is_probed_off_main).
     step = _body(_sources()["FirstRunSetupView.swift"], "private var permissionsStep: some View")
-    assert "Mail & Notes" not in step and step.count("Full Disk Access\"") == 1
+    assert "Mail & Notes" not in step and step.count("PrivacyNames.fullDiskAccess") == 1
 
 
 def test_day_calendar_sync_follows_its_long_lived_store():
@@ -1079,7 +1079,7 @@ def test_full_disk_access_sits_under_contacts_and_is_probed_off_main():
     access = _sources()["OnboardingAccess.swift"]
     assert "Lets Harbor read Mail, Messages and Notes" in access
     perms = _sources()["Permissions.swift"]
-    assert 'fullDiskAccessPane = "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"' in perms
+    assert "fullDiskAccessPane: String { PrivacyNames.fullDiskAccessPane }" in perms
 
 
 def test_permission_rows_show_allowed_only_from_macos_current_status():

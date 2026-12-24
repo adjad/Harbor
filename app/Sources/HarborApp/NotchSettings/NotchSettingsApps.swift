@@ -224,21 +224,23 @@ struct NotchSettingsApps: View {
         }
     }
 
-    /// A platform read on this Mac (WhatsApp): Full Disk Access instead of tokens.
+    /// A platform read on this Mac (WhatsApp): Files & Folders (macOS 27.4+) or Full Disk Access instead of tokens.
     private func accessRow(_ platform: PlatformInfo) -> some View {
         let blocked = platform.storeReasonKind == "full_disk_access"
-        return NotchSettingsRow("Full Disk Access", help: "Harbor reads \(platform.label)'s own store on this Mac; "
-                                + "macOS asks for Full Disk Access first.", detailLines: nil) {
-            Text(blocked ? "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
+        let accessName = PrivacyNames.fullDiskAccess
+        let blockedText = PrivacyNames.usesFilesAndFolders
+            ? "Harbor can't read \(platform.label) yet: in Files & Folders › Harbor › +, add ~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared (press ⌘⇧G in the picker)."
+            : "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
+        return NotchSettingsRow(accessName, help: "Harbor reads \(platform.label)'s own store on this Mac; "
+                                + "macOS asks for \(accessName) first.", detailLines: nil) {
+            Text(blocked ? blockedText
                  : platform.connected ? "Harbor reads \(platform.label)'s store on this Mac."
                  : "Turn this on to let Harbor read the \(platform.label) chats you pick from this Mac.")
         } control: {
             HStack(spacing: 6) {
                 if blocked || !platform.connected {
                     NotchSettingsChrome.pill("Open Privacy Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:" + Permissions.fullDiskAccessPane) {
-                            NSWorkspace.shared.open(url)
-                        }
+                        Permissions.openSettingsPane(Permissions.fullDiskAccessPane)
                     }
                 }
                 if !platform.connected {

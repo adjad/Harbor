@@ -22,7 +22,7 @@ enum NotchPermissionPage {
         if url.hasSuffix("Privacy_Calendars") { return .calendar }
         if url.hasSuffix("Privacy_Reminders") { return .reminders }
         if url.hasSuffix("Privacy_Automation") { return .mail }
-        if url.hasSuffix("Privacy_AllFiles") { return .fullDiskAccess }
+        if url.hasSuffix("Privacy_AllFiles") || url.hasSuffix("Privacy_FilesAndFolders") { return .fullDiskAccess }
         if url.hasSuffix("Privacy_Contacts") { return .contacts }
         if url.hasSuffix("Privacy_ScreenCapture") { return .screenRecording }
         if url.hasSuffix("Privacy_Accessibility") { return .accessibility }
@@ -35,7 +35,7 @@ enum NotchPermissionPage {
         case .reminders: return "Reminders"
         case .mail: return "Mail & Notes"
         case .messages: return "Messages"
-        case .fullDiskAccess: return "Full Disk Access"
+        case .fullDiskAccess: return PrivacyNames.fullDiskAccess
         case .contacts: return "Contacts"
         case .notifications: return "Notifications"
         case .screenRecording: return "Screen Recording"
@@ -65,7 +65,7 @@ enum NotchPermissionPage {
         case .mail: return "Emails that need a reply, and your notes, while those apps are open."
         case .messages: return "Sends the texts you approve in Ask."
         case .fullDiskAccess: return "So Harbor can read Messages, and Mail and Notes when those apps are closed."
-        case .contacts: return "Names instead of phone numbers in Messages."
+        case .contacts: return "Names for Messages, email and contact lookups."
         case .notifications: return "Alerts for reminders you set, and when Harbor is ready."
         case .screenRecording: return "So Harbor can look at your screen when you ask about it."
         case .accessibility: return "So Harbor can read the window you're asking about."
@@ -142,6 +142,9 @@ enum NotchPermissionPage {
             if unanswered { return "macOS didn't show its question. Quit and reopen Harbor, then click Allow again." }
             switch item {
             case .fullDiskAccess:
+                if PrivacyNames.usesFilesAndFolders {
+                    return "You don't need Full Disk Access. In Files & Folders, click Harbor (ⓘ) › + to add just the folders you want (press ⌘⇧G in the picker): ~/Library/Messages for texts, ~/Library/Mail for Mail when closed, or ~/Library/Group Containers/group.com.apple.notes for Notes when closed. Desktop, Documents and Downloads only cover your files. " + fullDiskAccessNote
+                }
                 return "macOS has no question for this. In the page that opens, switch on Harbor. " + fullDiskAccessNote
             case .screenRecording:
                 return "Harbor tucks away so you can answer macOS. " + relaunchNote
@@ -155,11 +158,19 @@ enum NotchPermissionPage {
             }
         case .notAllowed:
             if FirstRunPermissions.isAddOnly(item, state, calendarAddOnly: calendarAddOnly) { return calendarAddOnlyNote }
-            // On macOS 27 the pane has a new name; say both so it is recognised.
-            let page = item == .accessibility && PrivacyNames.renamesAccessibility
-                ? "Harbor is off in System Settings, under \(PrivacyNames.accessibilityWithFormerName). "
+            // On macOS 27.0-27.2 the pane has a new name; on 27.3+ Harbor lives under
+            // System & App Protection Override (where specific apps can be chosen).
+            let page: String
+            if item == .fullDiskAccess && PrivacyNames.usesFilesAndFolders {
+                page = "You don't need Full Disk Access. In Files & Folders, click Harbor (ⓘ) › + to add just the folders you want (press ⌘⇧G in the picker): ~/Library/Messages for texts, ~/Library/Mail for Mail when closed, or ~/Library/Group Containers/group.com.apple.notes for Notes when closed. Desktop, Documents and Downloads only cover your files."
+            } else if item == .accessibility && PrivacyNames.renamesAccessibility {
+                page = "Harbor is off in System Settings, under \(PrivacyNames.accessibilityWithFormerName). "
                     + "In the page that opens, switch on Harbor."
-                : "Harbor is off in System Settings. In the page that opens, switch on Harbor."
+            } else if item == .accessibility, let overridePane = PrivacyNames.protectionOverride {
+                page = "Harbor is off in System Settings. On this macOS version, open Privacy & Security › \(overridePane) to allow Harbor (you can choose specific apps instead of your whole Mac)."
+            } else {
+                page = "Harbor is off in System Settings. In the page that opens, switch on Harbor."
+            }
             if canStartOver(item, state, calendarAddOnly: calendarAddOnly) { return page + " " + startOverNote }
             if item == .fullDiskAccess { return page + " " + fullDiskAccessNote }
             return item == .screenRecording ? page + " " + relaunchNote : page

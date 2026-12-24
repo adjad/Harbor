@@ -983,18 +983,15 @@ final class FirstRunPermissions: ObservableObject {
         return state == .notAllowed ? base + " In the page that opens, switch on Harbor." : base
     }
 
-    /// Contacts puts names on Messages, so it is asked for only once Messages can
-    /// be read (the rule ContactsReader kept at launch, now the row's).
-    static func contactsUseful(messagesReadable: Bool) -> Bool { messagesReadable }
+    /// Contacts puts names on Messages, emails and contact lookups, so it is always
+    /// useful on its own without waiting for Full Disk Access (which many macOS 27.4+
+    /// users replace with per-folder grants).
+    static func contactsUseful(messagesReadable: Bool) -> Bool { true }
 
-    /// The Contacts row shows "After Full Disk Access" (no button) only while Full
-    /// Disk Access is still off and Messages can't be read. Once Full Disk Access is
-    /// on, or this Mac has no Messages, Mail or Notes data for it to read ("Not
-    /// needed"), there is nothing to wait for and Contacts can be allowed on its own.
+    /// Contacts is independent of Full Disk Access: users can allow Contacts at any
+    /// time, even if they skip Full Disk Access or grant only specific folders.
     static func contactsWaits(_ states: [Item: State], messagesReadable: Bool) -> Bool {
-        guard states[.contacts] == .notAsked, !contactsUseful(messagesReadable: messagesReadable) else { return false }
-        let fullDiskAccess = states[.fullDiskAccess] ?? .checking
-        return fullDiskAccess != .allowed && fullDiskAccess != .notOnThisMac
+        false
     }
 
     /// Re-read while the step is visible: grants made in System Settings arrive
@@ -2982,9 +2979,13 @@ struct FirstRunSetupView: View {
                 calendarSyncCard
             }
             // Right under Contacts (2026-12-07). macOS can't ask for it: the button opens
-            // its System Settings page, and the row re-checks when Harbor is back in front.
-            permissionRow(.fullDiskAccess, icon: "envelope.open", title: "Full Disk Access",
-                          detail: OnboardingAccessPage.Row.fullDiskAccess.detail)
+            // its System Settings page (Files & Folders on macOS 27.4+, Full Disk Access
+            // earlier), and the row re-checks when Harbor is back in front.
+            permissionRow(.fullDiskAccess, icon: "envelope.open", title: PrivacyNames.fullDiskAccess,
+                          detail: PrivacyNames.usesFilesAndFolders
+                              ? OnboardingAccessPage.Row.fullDiskAccess.detail
+                                  + " On macOS 27.4+, you don't need Full Disk Access — add only the folders you want under Files & Folders › Harbor › + (press ⌘⇧G for ~/Library/Messages or ~/Library/Mail)."
+                              : OnboardingAccessPage.Row.fullDiskAccess.detail)
             if showsReopenCard {
                 // Back from System Settings with the switch not applied yet: the same card as on
                 // Finish, in place of the Mail note so the step stays short.
@@ -3264,7 +3265,11 @@ struct FirstRunSetupView: View {
             OnboardingHeading(title: OnboardingAccessPage.title, subtitle: OnboardingAccessPage.subtitle)
             ForEach(OnboardingAccessPage.order, id: \.self) { row in
                 if row == .fullDiskAccess {
-                    OnboardingCard(icon: "envelope.open", title: row.title, detail: row.detail) {
+                    OnboardingCard(icon: "envelope.open",
+                                   title: PrivacyNames.usesFilesAndFolders ? "Files & Folders" : row.title,
+                                   detail: PrivacyNames.usesFilesAndFolders
+                                       ? row.detail + " On macOS 27.4+, add just the folders you want under Files & Folders › Harbor › + (no Full Disk Access needed)."
+                                       : row.detail) {
                         if fda == .allowed {
                             Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
                                 .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
