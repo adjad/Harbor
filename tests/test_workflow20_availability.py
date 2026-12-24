@@ -325,7 +325,7 @@ def test_dst_ambiguous_working_boundary_rejected(source):
 
 
 def test_invalid_period_no_refresh_and_past_day_refused(source):
-    for period in ['yesterday','2026-10-09','2026-99-01','tomorrow afternoon']:
+    for period in ['yesterday','2026-10-09','2026-99-01','someday']:
         assert asyncio.run(S.find_free_time(period=period)).startswith('(error:')
     source.ensure.assert_not_awaited()
 

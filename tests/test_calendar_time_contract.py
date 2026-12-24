@@ -299,7 +299,7 @@ def test_end_projection_uses_end_timestamp_and_retains_ongoing(projection):
     assert 'not a record of when anything actually ended' in result
     # The default agenda keeps the class the user is in now, marked as under way.
     agenda = asyncio.run(p.A.get_upcoming(calendar_only=True, query='Physics class'))
-    assert '1:00 AM (in progress)** — Physics class' in agenda
+    assert '1:00 AM–3:00 AM (in progress)** — Physics class' in agenda
     p.readiness.assert_awaited_with(('calendar',))
 
 

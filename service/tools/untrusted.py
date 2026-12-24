@@ -48,6 +48,7 @@ WEB_PAGE = "web page"
 EMAIL_BODY = "email body"
 EMAIL_ATTACHMENT = "email attachment"
 SLIDE_TEXT = "slide text"
+MESSAGES = "messages"
 
 # Angle brackets and double angles as they read after NFKC, then every raw
 # character whose NFKC form contains one: fullwidth ＜＞, small ﹤﹥, U+2329/232A
@@ -123,7 +124,7 @@ def overhead(kind: str) -> int:
     return len(begin_marker(kind)) + len(end_marker(kind)) + 2
 
 
-_KINDS = (WEB_PAGE, EMAIL_BODY, EMAIL_ATTACHMENT, SLIDE_TEXT)
+_KINDS = (WEB_PAGE, EMAIL_BODY, EMAIL_ATTACHMENT, SLIDE_TEXT, MESSAGES)
 
 
 def unfence(text: str) -> str:

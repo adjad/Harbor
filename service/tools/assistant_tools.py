@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from service.assistant.verified_reminders import expected_date_fields
 
+import math
 import re
 import contextlib
 import contextvars
@@ -20,6 +21,7 @@ from service import calendar_names, hostplatform
 from service.assistant.store import assistant_store
 from service.providers.wording import say as _say
 from service.tools.registry import EVENT_UPDATE_UNAVAILABLE, not_done, register
+from service.tools.timeranges import WHEN_ARG
 
 _KIND_LABEL = {"exam": "EXAM", "assignment": "due", "meeting": "meeting",
                "event": "event", "reminder": "reminder"}
@@ -363,19 +365,67 @@ def _agenda_clock(when: datetime, now: float) -> str:
     return clock if when.utcoffset() == current else f"{clock} {when.strftime('%Z')}"
 
 
+def _valid_interval_end(item: dict) -> float | None:
+    start, end = item.get("when_ts"), item.get("end_ts")
+    if (isinstance(start, (int, float)) and not isinstance(start, bool)
+            and isinstance(end, (int, float)) and not isinstance(end, bool)
+            and math.isfinite(start) and math.isfinite(end) and float(end) > float(start)):
+        return float(end)
+    return None
+
+
+def _agenda_conflict_map(items: list[dict], *, now: float) -> dict[int, list[str]]:
+    """Map each later overlapping timed item's index to deterministic conflict notes."""
+    timed: list[tuple[int, float, float, str]] = []
+    for idx, item in enumerate(items):
+        if item.get("all_day") or item.get("state") == "suggested":
+            continue
+        end = _valid_interval_end(item)
+        if end is None:
+            continue
+        title = _agenda_text(item.get("title")) or "Untitled"
+        timed.append((idx, float(item["when_ts"]), end, title))
+    timed.sort(key=lambda row: (row[1], row[2], row[3], row[0]))
+    conflicts: dict[int, list[str]] = {}
+    for i, (idx1, s1, e1, t1) in enumerate(timed):
+        for idx2, s2, e2, t2 in timed[i + 1:]:
+            if s2 >= e1:
+                break
+            w1 = datetime.fromtimestamp(s1, tz=timezone.utc).astimezone()
+            w2 = datetime.fromtimestamp(e1, tz=timezone.utc).astimezone()
+            span = (f"{_agenda_clock(w1, now)}–{_agenda_clock(w2, now)}"
+                    if w2.date() == w1.date()
+                    else f"{_agenda_clock(w1, now)}–{w2.strftime('%a')} {_agenda_clock(w2, now)}")
+            label = span if t1.casefold() == t2.casefold() else f"{t1} ({span})"
+            conflicts.setdefault(idx2, []).append(label)
+    return conflicts
+
+
 def _agenda_item(item: dict, *, now: float | None = None,
-                 display_day_start: float | None = None) -> str:
+                 display_day_start: float | None = None,
+                 conflicts: list[str] | None = None) -> str:
     now = time.time() if now is None else now
     when = datetime.fromtimestamp(float(item["when_ts"]), tz=timezone.utc).astimezone()
+    end_ts = _valid_interval_end(item)
     started_before_day = (display_day_start is not None
                           and float(item["when_ts"]) < display_day_start
-                          and float(item.get("end_ts") or 0) > display_day_start)
+                          and (end_ts or 0) > display_day_start)
     in_progress = (not started_before_day and item.get("source") == "calendar"
-                   and float(item["when_ts"]) < now <= float(item.get("end_ts") or 0))
-    clock = ("All day" if item.get("all_day") else
-             f"Started {when.strftime('%a')} {_agenda_clock(when, now)}" if started_before_day else
-             f"{_agenda_clock(when, now)} (in progress)" if in_progress else
-             _agenda_clock(when, now))
+                   and float(item["when_ts"]) < now <= (end_ts or 0))
+    if item.get("all_day"):
+        clock = "All day"
+    elif started_before_day:
+        clock = f"Started {when.strftime('%a')} {_agenda_clock(when, now)}"
+    else:
+        start_clock = _agenda_clock(when, now)
+        if end_ts is not None:
+            end_dt = datetime.fromtimestamp(end_ts, tz=timezone.utc).astimezone()
+            end_clock = (_agenda_clock(end_dt, now) if end_dt.date() == when.date()
+                         else f"{end_dt.strftime('%a')} {_agenda_clock(end_dt, now)}")
+            span = f"{start_clock}–{end_clock}"
+        else:
+            span = start_clock
+        clock = f"{span} (in progress)" if in_progress else span
     location = _agenda_text(item.get("location"))
     suffix = f" · {location}" if location else ""
     if item.get("source") == "day":
@@ -386,6 +436,8 @@ def _agenda_item(item: dict, *, now: float | None = None,
         suffix += _say(" [Harbor-only; Apple status unverified]")
     if item.get("source") == "google_tasks":
         suffix += " · Google Tasks"
+    if conflicts:
+        suffix += f" · Conflicts: overlaps {', '.join(conflicts)}"
     continued = ""
     if started_before_day:
         display_date = datetime.fromtimestamp(display_day_start).date()
@@ -431,8 +483,10 @@ def _format_forward_agenda(items: list[dict], *, now: float, window_label: str,
     for day, bucket in days.items():
         heading = _agenda_day_label(datetime.combine(day, datetime.min.time()), today)
         lines = [f"**{heading}**"]
-        lines.extend(_agenda_item(item, now=now, display_day_start=display_day_start)
-                     for item in bucket["events"])
+        event_conflicts = _agenda_conflict_map(bucket["events"], now=now)
+        lines.extend(_agenda_item(item, now=now, display_day_start=display_day_start,
+                                  conflicts=event_conflicts.get(idx))
+                     for idx, item in enumerate(bucket["events"]))
         if bucket["reminders"]:
             if bucket["events"]:
                 lines.append("*Reminders*")
@@ -743,13 +797,17 @@ async def get_upcoming(days: int = 7, account: str | None = None,
     "get_past_events",
     "Read what was on the user's calendar in the PAST — up to about a year "
     "back. Use for questions like 'what did I have last week' / 'when did I "
-    "last meet with X' / 'what was on my calendar in March'. Pass `account` "
-    "if the user asks about a SPECIFIC linked calendar account and more than "
-    "one is linked. This is the past-facing counterpart to get_upcoming.",
+    "last meet with X' / 'what was on my calendar in March'. Pass `period` "
+    "('yesterday', 'last week', 'last month', '2026-07', 'last 3 weeks') "
+    "instead of computing days by hand. Pass `account` if the user asks about "
+    "a SPECIFIC linked calendar account and more than one is linked. This is "
+    "the past-facing counterpart to get_upcoming.",
     {"type": "object",
      "properties": {
          "days": {"type": "integer",
                   "description": "how many days back to look (default 30, max 365)"},
+         "period": {"type": "string",
+                    "description": "Past time range in words ('yesterday', 'last week', 'last month', 'last 3 weeks', 'YYYY-MM', 'YYYY-MM-DD'). Overrides days."},
          "query": {"type": "string",
                    "description": "keyword to filter titles/context by (e.g. a person or project name)"},
          "account": {"type": "string",
@@ -761,7 +819,8 @@ async def get_upcoming(days: int = 7, account: str | None = None,
 )
 async def get_past_events(days: int = 30, query: str | None = None,
                           account: str | None = None,
-                          include_holidays: bool = False) -> str:
+                          include_holidays: bool = False,
+                          period: str = "") -> str:
     from service.assistant.sync_status import ensure_sources
     readiness = await ensure_sources(("calendar",))
     if any(s["state"] == "syncing" for s in readiness["sources"]):
@@ -771,22 +830,40 @@ async def get_past_events(days: int = 30, query: str | None = None,
     unavailable = [s for s in readiness["sources"] if s["state"] == "unavailable"]
     if unavailable:
         return "Harbor could not check Calendar. " + _access_fixes(unavailable) + "Then try again."
-    days = max(1, min(int(days or 30), 365))
     now = time.time()
     today_str = datetime.fromtimestamp(now).strftime("%A, %B %-d, %Y")
-    items = _filter_account(assistant_store.history(now=now, days=days), account)
+    period_str = (period or "").strip()
+    if period_str:
+        from service.tools.timeranges import BadPeriod, resolve_span
+        try:
+            start, end, window_label = resolve_span(period_str, now=datetime.fromtimestamp(now), forward=False)
+        except BadPeriod as exc:
+            return f"(error: {exc})"
+        end = min(end, now)
+        if start >= end:
+            return f"Today is {today_str}. {window_label} is in the future — use get_upcoming instead."
+        span_days = max(1, min(int((now - start) // 86400) + 2, 366))
+        raw_items = [c for c in assistant_store.history(now=now, days=span_days)
+                     if start <= float(c.get("when_ts") or 0) < end]
+    else:
+        days = max(1, min(int(days or 30), 365))
+        window_label = f"the past {days} day(s)"
+        raw_items = assistant_store.history(now=now, days=days)
+    items = _filter_account(raw_items, account)
     items = _without_holiday_calendars(items, include_holidays=bool(include_holidays))
     if query:
         q = query.lower()
         items = [c for c in items if q in c["title"].lower() or q in (c.get("context") or "").lower()]
     if not items:
-        return (f"Today is {today_str}. Nothing found in the past {days} day(s)"
+        return (f"Today is {today_str}. Nothing found in {window_label}"
                 + (f" matching {query!r}" if query else "") + ". "
                 "(Calendar history only reaches back to whenever Harbor started "
                 "syncing it, up to about a year.)")
     show_account = len({c.get("account") for c in items if c.get("account")}) > 1
     lines = [_fmt_past(c, now, show_account=show_account) for c in items]
-    return (f"Today is {today_str}. Past {days} day(s), {len(items)} item(s), most recent first:\n"
+    heading = (f"{window_label[:1].upper()}{window_label[1:]}" if period_str
+               else f"Past {days} day(s)")
+    return (f"Today is {today_str}. {heading}, {len(items)} item(s), most recent first:\n"
             + "\n".join(lines))
 
 
@@ -828,15 +905,18 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
     "Create a reminder in Harbor's local commitment store. Harbor will notify the "
     "user at the right time and show a countdown. Use when the user asks to be "
     "reminded of something, asks for an alarm/nudge, or to track a deadline. "
+    "Pass `when` in the user's own words ('in 20 minutes', 'tomorrow at 9am', "
+    "'tonight') instead of computing an ISO datetime; `when_iso` is also accepted. "
     "This creates a Harbor notification and requests an Apple Reminders mirror, "
     "not a ringing Clock alarm. A calendar appointment (add_calendar_event), a "
-    "note (create_note) or a saved fact (remember) is not a reminder. Use all_day=true with a YYYY-MM-DD date for an explicitly "
+    "note (create_note) or a saved fact (remember) is not a reminder. Use all_day=true with a YYYY-MM-DD date or `when` for an explicitly "
     "all-day reminder; it has no timed alarm. A part of the day is a time (morning 09:00).",
     {"type": "object",
      "properties": {
          "title": {"type": "string", "description": "what to remind about"},
+         "when": WHEN_ARG,
          "when_iso": {"type": "string",
-                      "description": "local datetime ISO format, e.g. 2026-07-13T16:00"},
+                      "description": "local datetime ISO format, e.g. 2026-07-13T16:00 (optional if `when` is given)"},
          "kind": {"type": "string",
                   "enum": ["reminder", "assignment", "exam", "meeting", "event"],
                   "description": "defaults to reminder"},
@@ -845,13 +925,28 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
                        "description": "Only when the user names Google Tasks: 'Google' or a Google Tasks list name. Omit for Apple Reminders."},
          "notes": {"type": "string", "description": "Google Tasks only: the task's notes."},
      },
-     "required": ["title", "when_iso"]},
+     "required": ["title"]},
     category="assistant_write",
 )
-async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_day: bool = False,
-                       task_list: str = "", notes: str = "") -> str:
+async def add_reminder(title: str, when_iso: str = "", kind: str = "reminder", all_day: bool = False,
+                       task_list: str = "", notes: str = "", when: str = "") -> str:
+    if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+        from service.tools.timeranges import BadPeriod, BadWhen, resolve_span, resolve_when
+        try:
+            if all_day:
+                lo, _, _ = resolve_span(when.strip(), forward=True)
+                when_iso = datetime.fromtimestamp(lo).date().isoformat()
+            else:
+                resolved_dt, _ = resolve_when(when.strip())
+                when_iso = resolved_dt.isoformat(timespec="seconds")
+        except (BadWhen, BadPeriod) as exc:
+            return not_done(f"(error: {exc}; nothing was added.)",
+                            question="I couldn't read that time, so I didn't add the reminder. What date and time should I use?")
     if isinstance(task_list, str) and task_list.strip():
         return await _add_google_task(title, when_iso, task_list, notes if isinstance(notes, str) else "")
+    if isinstance(when_iso, str) and not when_iso.strip():
+        return not_done("(error: add_reminder needs `when` (e.g. 'tomorrow at 9am', 'in 20 minutes') or `when_iso`; nothing was added.)",
+                        question="What date and time should I set the reminder for?")
     from service.assistant.verified_reminders import valid_due_date, due_timestamp
     if type(all_day) is not bool or (all_day and not valid_due_date(when_iso)):
         return not_done('(error: all-day reminders require an explicit YYYY-MM-DD date; nothing was added.)',
@@ -964,12 +1059,13 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
     "its current title (no search_reminders first; a calendar event is "
     "update_event). For an immediate correction such as 'I mean today' right "
     "after creating one, omit title and the latest reminder is updated. Give "
-    "when_iso for an exact time, day='today'/'tomorrow' to keep its time of "
-    "day, or only new_title to rename it.",
+    "`when` in words ('tomorrow at 9am', 'in 2 hours'), `when_iso` for an exact "
+    "time, day='today'/'tomorrow' to keep its time of day, or only new_title to rename it.",
     {"type": "object",
      "properties": {
          "title": {"type": "string",
                    "description": "Current title text to match. Omit only for an immediate correction of the latest reminder."},
+         "when": WHEN_ARG,
          "when_iso": {"type": "string",
                       "description": "Exact new local datetime, e.g. 2026-08-27T09:00."},
          "day": {"type": "string", "enum": ["today", "tomorrow"],
@@ -986,7 +1082,15 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
              "reschedule my reminder"],
 )
 async def update_reminder(title: str = "", when_iso: str = "", day: str = "",
-                          new_title: str = "", expected_id: str = "", notes: str = "") -> str:
+                          new_title: str = "", expected_id: str = "", notes: str = "",
+                          when: str = "") -> str:
+    if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+        from service.tools.timeranges import BadWhen, resolve_when
+        try:
+            resolved_dt, _ = resolve_when(when.strip())
+            when_iso = resolved_dt.isoformat(timespec="seconds")
+        except BadWhen as exc:
+            return not_done(f"(error: {exc}; the reminder was not changed.)")
     google = await _update_google_task(title, when_iso, day, new_title, expected_id,
                                        notes if isinstance(notes, str) else "")
     if google is not None:
@@ -1279,29 +1383,49 @@ async def _update_undated_reminder(row: dict, when_iso: str, day: str, new_title
     "Create a REAL event in the user's macOS Calendar (it syncs to their other "
     "devices via iCloud/Google). Use this when the user wants an actual calendar "
     "event or meeting — add_reminder makes an Apple Reminders to-do, not an event. "
+    "Pass `when` in natural words ('tomorrow 6-7pm', 'friday at 3pm') so Harbor "
+    "computes exact start and duration in Python; `when_iso` is also accepted. "
     "The Harbor app performs the write, so it also appears in the "
     "upcoming list on the next sync.",
     {"type": "object",
      "properties": {
          "title": {"type": "string"},
+         "when": {"type": "string",
+                  "description": "Natural start time or range, e.g. 'tomorrow 6-7pm', 'friday at 3pm'. Harbor resolves start and duration in Python."},
          "when_iso": {"type": "string",
-                      "description": "local START datetime, e.g. 2026-07-14T15:00; for 6–7 PM use 18:00"},
-         "duration_min": {"type": "integer", "description": "event length in minutes; for 6–7 PM use 60 (default 60)"},
+                      "description": "local START datetime, e.g. 2026-07-14T15:00; for 6–7 PM use 18:00 (optional if `when` is given)"},
+         "duration_min": {"type": "integer", "description": "event length in minutes; inferred from a range in `when` or default 60"},
          "location": {"type": "string", "description": "optional location"},
      },
-     "required": ["title", "when_iso"]},
+     "required": ["title"]},
     # calendar_write, not assistant_write — see policy.py's
     # _ALWAYS_CONFIRM_CALENDAR for why this and cancel_event are gated
     # separately from add_reminder (2026-08-18: a bulk operation created a
     # wrongly-dated duplicate event with no confirmation of any kind).
     category="calendar_write",
 )
-async def add_calendar_event(title: str, when_iso: str,
-                             duration_min: int = 60, location: str = "") -> str:
+async def add_calendar_event(title: str, when_iso: str = "",
+                             duration_min: int | None = None, location: str = "",
+                             when: str = "") -> str:
+    if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+        from service.tools.timeranges import BadWhen, resolve_when_range
+        try:
+            resolved_dt, parsed_dur, _ = resolve_when_range(when.strip())
+        except BadWhen as exc:
+            return not_done(f"(error: {exc}; nothing changed.)",
+                            question="I couldn't use that time, so I didn't add the event. What date and time should I use?")
+        when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+        if duration_min is None and parsed_dur is not None:
+            duration_min = parsed_dur
+    if duration_min is None:
+        duration_min = 60
+    if not isinstance(when_iso, str) or not when_iso.strip():
+        return not_done("(error: add_calendar_event needs `when` (e.g. 'tomorrow 6-7pm') or `when_iso`; nothing changed.)",
+                        question="What date and time should I use?")
     if problem := calendar_time_problem(when_iso):
         return not_done(problem, question="I couldn't use that time, so I didn't add the event. What date and time should I use?")
-    when, _ = _calendar_local_start(when_iso)
-    if when.timestamp() < time.time() - 60:
+    when_dt, _ = _calendar_local_start(when_iso)
+    if when_dt.timestamp() < time.time() - 60:
         return not_done(f"({when_iso} is in the past — not added)",
                         question="That time has already passed, so I didn't add the event. What date and time should I use?")
     if (not isinstance(title, str) or not title.strip()
@@ -1310,7 +1434,7 @@ async def add_calendar_event(title: str, when_iso: str,
     interval = calendar_interval_label(when_iso, duration_min)
     from service.assistant.outbox import request as app_request
     result = await app_request("create_calendar_event", {
-        "title": title.strip(), "when_ts": when.timestamp(),
+        "title": title.strip(), "when_ts": when_dt.timestamp(),
         "duration_min": duration_min, "location": location or "",
     })
     if not result.get("ok"):
@@ -1319,9 +1443,10 @@ async def add_calendar_event(title: str, when_iso: str,
 
 
 
-def event_move_plan(title: str, when_iso: str, duration_min: int | None = None,
+def event_move_plan(title: str, when_iso: str = "", duration_min: int | None = None,
                     location: str = "", new_title: str = "", current_when_iso: str = "",
-                    *, now: float | None = None) -> dict:
+                    *, now: float | None = None, when: str = "",
+                    shift_minutes: int | None = None) -> dict:
     """What update_event would do, without doing it: the exact synced occurrence, its
     new start and length, and the native payload. {"error": text} when it can't run.
 
@@ -1330,14 +1455,34 @@ def event_move_plan(title: str, when_iso: str, duration_min: int | None = None,
     if (location or "").strip() or (new_title or "").strip():
         return {"error": "Harbor can move an event to a new time, but it can't rename an "
                          "event or change its location. Nothing was changed; edit that in Calendar."}
-    if problem := calendar_time_problem(when_iso):
-        return {"error": problem}
-    when, _ = _calendar_local_start(when_iso)
     now = time.time() if now is None else now
-    if when.timestamp() < now - 60:
-        return {"error": f"({when_iso} is in the past — nothing was moved.)"}
+    has_iso = bool((when_iso or "").strip())
+    has_when = bool((when or "").strip())
+    has_shift = shift_minutes is not None
+    if sum((has_iso, has_when, has_shift)) > 1:
+        return {"error": "(error: pass one of `when`, `when_iso`, or `shift_minutes`, not multiple; nothing was moved.)"}
+    if not (has_iso or has_when or has_shift):
+        return {"error": "(error: pass `when`, `when_iso`, or `shift_minutes` for the new time; nothing was moved.)"}
+    if has_shift:
+        if type(shift_minutes) is not int or shift_minutes == 0 or not -525600 <= shift_minutes <= 525600:
+            return {"error": "(error: shift_minutes must be a non-zero integer within ±525600 minutes; nothing was moved.)"}
+    if has_when:
+        from service.tools.timeranges import BadWhen, resolve_when_range
+        try:
+            resolved_dt, parsed_dur, _ = resolve_when_range(when.strip(), now=datetime.fromtimestamp(now))
+        except BadWhen as exc:
+            return {"error": f"(error: {exc}; nothing was moved.)"}
+        when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+        if duration_min is None and parsed_dur is not None:
+            duration_min = parsed_dur
     if duration_min is not None and (type(duration_min) is not int or not 1 <= duration_min <= 10080):
         return {"error": "(error: a new length must be 1–10080 minutes; nothing was moved.)"}
+    if not has_shift:
+        if problem := calendar_time_problem(when_iso):
+            return {"error": problem}
+        when_dt, _ = _calendar_local_start(when_iso)
+        if when_dt.timestamp() < now - 60:
+            return {"error": f"({when_iso} is in the past — nothing was moved.)"}
     current = None
     if (current_when_iso or "").strip():
         if calendar_time_problem(current_when_iso):
@@ -1347,6 +1492,15 @@ def event_move_plan(title: str, when_iso: str, duration_min: int | None = None,
     if "error" in found:
         return {"error": found["error"]}
     row = found["row"]
+    if has_shift:
+        shifted_ts = float(row["when_ts"]) + shift_minutes * 60
+        shifted_local = datetime.fromtimestamp(shifted_ts, tz=timezone.utc).astimezone().replace(second=0, microsecond=0)
+        when_iso = shifted_local.isoformat()
+        if problem := calendar_time_problem(when_iso):
+            return {"error": problem}
+        when_dt, _ = _calendar_local_start(when_iso)
+        if when_dt.timestamp() < now - 60:
+            return {"error": f"({when_iso} is in the past — nothing was moved.)"}
     # A subscribed or otherwise read-only calendar: the app would refuse the write, so the
     # confirmation card is never shown. 0/1 from the store, or None when the app didn't say.
     if row.get("calendar_writable") is not None and not row["calendar_writable"]:
@@ -1370,11 +1524,12 @@ def event_move_plan(title: str, when_iso: str, duration_min: int | None = None,
         length = duration_min if duration_min is not None else max(1, round((row["end_ts"] - row["when_ts"]) / 60))
     else:
         length = duration_min
-    if abs(when.timestamp() - row["when_ts"]) < 60 and duration_min is None:
+    if abs(when_dt.timestamp() - row["when_ts"]) < 60 and duration_min is None:
         return {"error": f"“{row['title']}” already starts then; nothing was moved."}
-    return {"row": row, "when_ts": when.timestamp(), "length_min": length,
+    return {"row": row, "when_ts": when_dt.timestamp(), "when_iso": when_iso, "length_min": length,
+            "duration_min": duration_min,
             "payload": {"source_id": row["source_id"], "expected_title": row["title"],
-                        "expected_start_ts": row["when_ts"], "when_ts": when.timestamp(),
+                        "expected_start_ts": row["when_ts"], "when_ts": when_dt.timestamp(),
                         "duration_min": duration_min, "invitee_count": invitees}}
 
 
@@ -1399,14 +1554,19 @@ def prepare_event_move(args: dict) -> dict:
     Returns {"error": text} (no card: the text is the tool result) or {"args": args with
     the start pinned to this Mac's UTC offset, "binding": the exact occurrence and native
     payload, "preview": the card line}."""
-    if problem := calendar_time_problem(args.get("when_iso")):
-        return {"error": problem}
-    bound = {**args, "when_iso": bind_calendar_local_start(args["when_iso"])}
-    plan = event_move_plan(bound.get("title", ""), bound["when_iso"], bound.get("duration_min"),
-                           bound.get("location", ""), bound.get("new_title", ""),
-                           bound.get("current_when_iso", ""))
+    plan = event_move_plan(
+        args.get("title", ""), args.get("when_iso", ""), args.get("duration_min"),
+        args.get("location", ""), args.get("new_title", ""),
+        args.get("current_when_iso", ""),
+        when=args.get("when", ""), shift_minutes=args.get("shift_minutes"),
+    )
     if "error" in plan:
         return {"error": plan["error"]}
+    bound = {**args, "when_iso": bind_calendar_local_start(plan["when_iso"])}
+    bound.pop("when", None)
+    bound.pop("shift_minutes", None)
+    if plan["duration_min"] is not None:
+        bound["duration_min"] = plan["duration_min"]
     row = plan["row"]
     old = datetime.fromtimestamp(row["when_ts"])
     new = (calendar_interval_label(bound["when_iso"], plan["length_min"]) if plan["length_min"]
@@ -1424,7 +1584,8 @@ def prepare_event_move(args: dict) -> dict:
     "update_event",
     "Move an existing event in the user's macOS Calendar to a new time (reschedule "
     "it); a reminder is update_reminder. Matched by its title; pass `current_when_iso` only to pick one of several "
-    "same-titled events. Only the time changes: notes, location, attendees, alerts "
+    "same-titled events. Pass `when` ('tomorrow at 3pm', 'friday 2-3pm'), `shift_minutes` "
+    "(+60 to push back an hour, -30 for 30 min earlier), or `when_iso`. Only the time changes: notes, location, attendees, alerts "
     "and calendar are kept, and for a repeating event only that one occurrence moves. "
     "The length stays the same unless `duration_min` is given. Always confirmed. It "
     "cannot rename an event or change its location, and an event with invitees moves "
@@ -1432,6 +1593,8 @@ def prepare_event_move(args: dict) -> dict:
     {"type": "object",
      "properties": {
          "title": {"type": "string", "description": "the event's current title (any distinctive part)"},
+         "when": {"type": "string", "description": "NEW time or range in natural words, e.g. 'tomorrow at 3pm', 'friday 2-3pm'."},
+         "shift_minutes": {"type": "integer", "description": "Relative offset in minutes from the event's current start, e.g. 60 to push back an hour, -30 for 30 min earlier."},
          "when_iso": {"type": "string", "description": "NEW local start datetime, e.g. 2026-07-14T15:00"},
          "duration_min": {"type": "integer",
                           "description": "new length in minutes, only when the user asks for one; omit to keep it"},
@@ -1440,7 +1603,7 @@ def prepare_event_move(args: dict) -> dict:
          # No location or new_title: a move changes only the time, and event_move_plan
          # refuses either one, so offering them only invited a call that must fail.
      },
-     "required": ["title", "when_iso"]},
+     "required": ["title"]},
     category="calendar_write",
     aliases=["move my dentist appointment to 3pm", "reschedule the meeting to tomorrow",
              "push my lunch back an hour", "move the standup to 10am"],
@@ -1448,8 +1611,9 @@ def prepare_event_move(args: dict) -> dict:
         "Move an existing calendar event to a new time — reschedule it — keeping its "
         "details. Matched by its current title, like cancel_event."),
 )
-async def update_event(title: str, when_iso: str, duration_min: int | None = None,
-                       location: str = "", new_title: str = "", current_when_iso: str = "") -> str:
+async def update_event(title: str, when_iso: str = "", duration_min: int | None = None,
+                       location: str = "", new_title: str = "", current_when_iso: str = "",
+                       when: str = "", shift_minutes: int | None = None) -> str:
     # A native, verified move of one exact occurrence (CalendarReader.moveEvent): the app
     # checks the event still has this title and start, changes only its start and end,
     # and reads back that nothing else changed. Never cancel + recreate.
@@ -1467,7 +1631,8 @@ async def update_event(title: str, when_iso: str, duration_min: int | None = Non
     else:
         # Only the agent loop's confirmed, bound call may move an event; any other caller
         # (a direct run_tool, a workflow executor) gets the reason and nothing runs.
-        plan = event_move_plan(title, when_iso, duration_min, location, new_title, current_when_iso)
+        plan = event_move_plan(title, when_iso, duration_min, location, new_title, current_when_iso,
+                               when=when, shift_minutes=shift_minutes)
         if "error" in plan:
             return not_done(plan["error"])
         return not_done("(error: a Calendar move needs the user's confirmation of the exact event; "
@@ -1494,7 +1659,8 @@ def _norm_title(text: object) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
-def _cancel_matches(title: str, when_iso: str = "", *, now: float | None = None
+def _cancel_matches(title: str, when_iso: str = "", *, now: float | None = None,
+                    when: str = ""
                     ) -> tuple[list[dict], list[dict], str | None]:
     """(matches, upcoming rows, problem) for one cancel request.
 
@@ -1506,13 +1672,20 @@ def _cancel_matches(title: str, when_iso: str = "", *, now: float | None = None
     hides is still cancellable by name: hiding must never stop a removal.
 
     An exact title wins over a partial one, so "Standup" never also matches
-    "Standup prep". `when_iso` (the item's current local start or due time)
+    "Standup prep". `when_iso` or `when` (the item's current local start or due time)
     picks one of several same-titled items, to the minute."""
     now = time.time() if now is None else now
     q = _norm_title(title)
     upcoming = assistant_store.active_between(now - 300, None, include_stale=True)
     if not q:
         return [], upcoming, None
+    if (when or "").strip() and not (when_iso or "").strip():
+        from service.tools.timeranges import BadWhen, resolve_when_range
+        try:
+            resolved_dt, _, _ = resolve_when_range(when.strip(), now=datetime.fromtimestamp(now))
+            when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+        except BadWhen:
+            return [], upcoming, "(error: the item's current time is invalid; nothing was cancelled.)"
     at = None
     if (when_iso or "").strip():
         if calendar_time_problem(when_iso):
@@ -1553,7 +1726,8 @@ def _when_words(c: dict) -> str:
     return at.strftime("%a %b %-d, %Y %-I:%M %p")
 
 
-def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> dict:
+def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None,
+                when: str = "") -> dict:
     """What cancel_event would remove, without removing it.
 
     Returns {"error": text, "needs_input": bool} when it can't run, else {"row": the
@@ -1564,7 +1738,15 @@ def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> 
     q = _norm_title(title)
     if not q:
         return {"error": "Which event or reminder should I cancel?", "needs_input": True}
-    matches, upcoming, problem = _cancel_matches(title, when_iso, now=now)
+    now_val = time.time() if now is None else now
+    if (when or "").strip() and not (when_iso or "").strip():
+        from service.tools.timeranges import BadWhen, resolve_when_range
+        try:
+            resolved_dt, _, _ = resolve_when_range(when.strip(), now=datetime.fromtimestamp(now_val))
+            when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+        except BadWhen:
+            return {"error": "(error: the item's current time is invalid; nothing was cancelled.)", "needs_input": True}
+    matches, upcoming, problem = _cancel_matches(title, when_iso, now=now_val)
     if problem:
         return {"error": problem, "needs_input": True}
     # The owner's Google Tasks: the same one-item delete, on the same card. A date in
@@ -1651,7 +1833,8 @@ def prepare_event_cancel(args: dict) -> dict:
 
     {"error": text} (no card: the text is the tool result) or {"preview": the card line,
     "binding": the exact item the approved call may remove}."""
-    plan = cancel_plan(str(args.get("title") or ""), str(args.get("when_iso") or ""))
+    plan = cancel_plan(str(args.get("title") or ""), str(args.get("when_iso") or ""),
+                       when=str(args.get("when") or ""))
     if "error" in plan:
         return {"error": plan["error"]}
     row = plan["row"]
@@ -1683,14 +1866,16 @@ def bound_event_cancel(binding: dict | None):
      "properties": {
          "title": {"type": "string",
                    "description": "the event/reminder to cancel (any distinctive part of its title)"},
+         "when": {"type": "string",
+                  "description": "its CURRENT time in words (e.g. 'tomorrow at 3pm'), only to pick one of several same-titled items"},
          "when_iso": {"type": "string",
                       "description": "its CURRENT local start, only to pick one of several same-titled items"},
      },
      "required": ["title"]},
     category="calendar_write",
 )
-async def cancel_event(title: str, when_iso: str = "") -> str:
-    plan = cancel_plan(title, when_iso)
+async def cancel_event(title: str, when_iso: str = "", when: str = "") -> str:
+    plan = cancel_plan(title, when_iso, when=when)
     if "error" in plan:
         return not_done(plan["error"])
     c = plan["row"]

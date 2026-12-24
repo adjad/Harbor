@@ -24,6 +24,7 @@ from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 from service.inference.omlx_client import OMLXClient
 from service.tools import cache_store
 from service.tools.registry import register
+from service.tools.untrusted import MESSAGES, fence as _fence_untrusted, overhead as _fence_overhead
 from service.message_content import canonicalize_url, normalize_message_content
 
 # Latest message lines pushed by the Swift app — "epochSecs | context | Who: text"
@@ -2913,7 +2914,7 @@ async def view_messages_impl(query: str | None = None, day: str | None = None,
     for ts, ctx, text in rows:
         when = datetime.fromtimestamp(ts).strftime("%a %b %-d, %-I:%M %p")
         lines.append(f"[{when}] {ctx} — {text}")
-    return note + "\n".join(lines)
+    return note + _fence_untrusted("\n".join(lines), MESSAGES)
 
 
 # Room kept for the coverage note in a whole conversation read.
@@ -2923,7 +2924,7 @@ _WHOLE_NOTE_CHARS = 600
 def _newest_within(rows: list[tuple[float, str, str]], count: int, budget: int, label: str) -> str:
     """The newest of `rows` (oldest first), at most `count` of them, that fit
     `budget` characters, in time order, with a note saying exactly what was kept."""
-    room = max(1, budget - _WHOLE_NOTE_CHARS)
+    room = max(1, budget - _WHOLE_NOTE_CHARS - _fence_overhead(MESSAGES))
     kept: list[str] = []
     first_ts = 0.0
     used = 0
@@ -2942,7 +2943,7 @@ def _newest_within(rows: list[tuple[float, str, str]], count: int, budget: int, 
         note = (f"(showing the latest {len(kept)} of {len(rows)} messages in {label}, from "
                 f"{since} — the earlier ones are NOT shown, so do not say nothing happened "
                 f"before then. Use `period` or `day` to read an earlier stretch.)\n\n")
-    return note + "\n".join(kept)
+    return note + _fence_untrusted("\n".join(kept), MESSAGES)
 
 
 @register(
