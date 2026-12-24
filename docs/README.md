@@ -132,8 +132,8 @@ built. None of these is a statement of what Harbor ships today unless linked abo
 
 Curated release notes, one page per version, in [releases/](releases/):
 
-- Latest: [0.2.3](releases/0.2.3.md)
-- Previous: [0.2.2](releases/0.2.2.md), [0.2.1](releases/0.2.1.md), [0.1.10](releases/0.1.10.md),
+- Latest: [0.2.4](releases/0.2.4.md)
+- Previous: [0.2.3](releases/0.2.3.md), [0.2.2](releases/0.2.2.md), [0.2.1](releases/0.2.1.md), [0.1.10](releases/0.1.10.md),
   [0.1.9](releases/0.1.9.md), [0.1.8](releases/0.1.8.md), [0.1.7](releases/0.1.7.md),
   [0.1.6](releases/0.1.6.md), [0.1.5](releases/0.1.5.md), [0.1.0](releases/0.1.0.md)
 
