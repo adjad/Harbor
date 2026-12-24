@@ -8001,10 +8001,7 @@ async def run_agent(
                     asks_user = (outcome.status == "needs_input"
                                  or bool(getattr(result, "question", ""))
                                  or bool(getattr(result, "needs_recipient", False)))
-                    pre_exec = (not uncertain) and (
-                        (not tool_executed)
-                        or (is_tool_error(result)
-                            and not str(result).lstrip().startswith("(error running")))
+                    pre_exec = (not uncertain) and (not tool_executed)
                     proven_no_effect = (
                         not_done_receipt(tool, result)
                         or (not_sent_receipt(tool, result)

@@ -1408,7 +1408,7 @@ def make_fakes(w: World) -> dict:
                              + [bt._pattern_line(p) for p in patterns[:8]])
         return "\n".join([f"Learned patterns matching {query!r}:"] + [bt._pattern_line(p) for p in hits])
 
-    def add_calendar_event(title, when_iso, duration_min=None, location=None, **a):
+    def add_calendar_event(title, when_iso="", duration_min=None, location=None, when=None, **a):
         _service_ready()
         from service.tools import assistant_tools as at
         if problem := at.calendar_time_problem(when_iso):
@@ -1484,8 +1484,8 @@ def make_fakes(w: World) -> dict:
         return {"event": e, "old": s, "when": when, "length": length, "invitees": invitees,
                 "recurring": recurring or bool(e.get("recurring"))}
 
-    def update_event(title, when_iso, duration_min=None, current_when_iso=None, location=None,
-                     new_title=None, **_):
+    def update_event(title, when_iso="", duration_min=None, current_when_iso=None, location=None,
+                     new_title=None, when=None, shift_minutes=None, **_):
         plan = _move_plan(title, when_iso, duration_min, location or "", new_title or "",
                           current_when_iso or "")
         if "error" in plan:
@@ -1499,7 +1499,7 @@ def make_fakes(w: World) -> dict:
         notified = " Invitees were notified of the new time." if plan["invitees"] else ""
         return f"Moved “{e['title']}” to {plan['when']:%a %b %-d, %-I:%M %p}–{end:%-I:%M %p}.{once}{notified}"
 
-    def cancel_event(title, when_iso=None, **_):
+    def cancel_event(title, when_iso=None, when=None, **_):
         q = str(title).lower().strip()
         now = w.now
         live = [("event", e, _ev_times(e)[0]) for e in w.events
@@ -1535,7 +1535,8 @@ def make_fakes(w: World) -> dict:
 
     # ---------------------------------------------------------------- reminders
 
-    def add_reminder(title, when_iso, kind=None, all_day=None, task_list=None, notes=None, **_):
+    def add_reminder(title, when_iso=None, kind=None, all_day=None, task_list=None, notes=None,
+                     when=None, **_):
         all_day = False if all_day is None else all_day
         if type(all_day) is not bool or (all_day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(when_iso))):
             return '(error: all-day reminders require an explicit YYYY-MM-DD date; nothing was added.)'
@@ -1628,7 +1629,8 @@ def make_fakes(w: World) -> dict:
         w.reminders.remove(hits[0]["_ref"])
         return f"Marked “{hits[0]['title']}” done."
 
-    def update_reminder(title=None, when_iso=None, day=None, new_title=None, expected_id=None, notes=None, **_):
+    def update_reminder(title=None, when_iso=None, day=None, new_title=None, expected_id=None,
+                        notes=None, when=None, **_):
         rename_only = not when_iso and day not in {"today", "tomorrow"} and bool((new_title or "").strip())
         if not when_iso and day not in {"today", "tomorrow"} and not rename_only:
             return ("(error: pass when_iso, or day='today'/'tomorrow', or new_title to rename; "
@@ -2159,7 +2161,7 @@ def make_fakes(w: World) -> dict:
                 return f"(No saved contact name contains {query!r}.)"
         return f"{len(names)} contact(s):\n" + "\n".join(f"- {n}" for n in names)
 
-    def contact_dates(days=None, **_):
+    def contact_dates(days=None, period=None, **_):
         return f"Upcoming: Mom ({w.facts['mom_full']}) birthday {w.facts['mom_birthday']}."
 
     def manage_contacts(action, name, value=None, **_):

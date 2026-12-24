@@ -188,7 +188,7 @@ def calendar_ask_conflicts(
             seen.add(key)
             who_part = f"{who} asks for " if who else "asks for "
             facts.append(
-                f"[FACT] Calendar conflict: [{sid}] ({who_part}{_fmt_day_clock(ask_ts, tz)}) "
+                f"[FACT] Schedule conflict: [{sid}] ({who_part}{_fmt_day_clock(ask_ts, tz)}) "
                 f"overlaps [{cid}] \"{ev_title}\" ({_fmt_clock(ev_start, tz)}–{_fmt_clock(ev_end, tz)})."
             )
     return facts

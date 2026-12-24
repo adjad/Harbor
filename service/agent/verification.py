@@ -66,7 +66,8 @@ _MUTATION_DOMAINS: dict[str, tuple[re.Pattern, frozenset[str]]] = {
         re.compile(
             r"^\s*(?:\*\*)?(?:"
             r"(?P<i>I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+)?(?:created|saved|added|appended|updated|deleted|removed))\b"
-            r"[^.?!]{0,40}\b(?:note|notes)\b"
+            r"(?:[^.?!]{0,40}\b(?:to|in|from)\s+(?:your|the|my|apple)\s+notes?\b(?!\s+format\b)"
+            r"|[^.?!]{0,40}\b(?:a|the|your|my|this|that)\s+notes?\b(?!\s+format\b))"
             r"|(?:(?:the|your|a)\s+)?note\s+(?:(?:has been|was|is)\s+)?(?:now\s+|successfully\s+)?"
             r"(?:created|saved|updated|deleted|removed)\b"
             r")",

@@ -33,6 +33,9 @@ def main() -> int:
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    test_effect_tools_derived_directly_from_registry_tool_effects()
+    test_mutation_tools_positive_and_negative_receipt_classification()
+    test_verify_delivery_claims_covers_calendar_note_reminder_file_mutations()
     print(f"\n{len(checks) - len(failed)} passed, {len(failed)} failed")
     return 1 if failed else 0
 
@@ -45,7 +48,7 @@ def test_effect_tools_derived_directly_from_registry_tool_effects():
     assert loop._EFFECT_TOOLS == frozenset(registry._TOOL_EFFECTS)
     expected = {
         "create_note", "append_note", "delete_note",
-        "remember", "forget", "manage_contacts", "correct_pattern",
+        "remember", "forget", "manage_contacts",
         "set_timer", "email_triage", "write_document", "spreadsheet_ops",
         "clipboard_write", "study_make",
     }
@@ -62,7 +65,6 @@ def test_mutation_tools_positive_and_negative_receipt_classification():
         ("remember", "Saved memory #42: gate code is 1234."),
         ("forget", "Forgot 1 matching memory."),
         ("manage_contacts", "Created contact Dana Lin."),
-        ("correct_pattern", "Confirmed: morning coffee at 8am."),
         ("set_timer", "Timer set for 10 minutes."),
         ("email_triage", "Marked as read."),
         ("write_document", "Created ~/Documents/report.docx"),

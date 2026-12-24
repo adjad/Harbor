@@ -2464,8 +2464,9 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
             if isinstance(view.get(key), str):
                 view[key] = view[key].replace(NO_EVENTS_SENTENCE, CALENDAR_UNREAD_SENTENCE)
     if unread or google_unread:
-        source_labels = {"calendar": "Calendar", "reminders": "Reminders", "email": "Email",
-                         "messages": "Messages", "notes": "Notes"}
+        from service.proactive.wording import said
+        source_labels = {"calendar": said("Calendar"), "reminders": said("Reminders"), "email": "Email",
+                         "messages": said("Messages"), "notes": said("Notes")}
         missing_parts = [source_labels.get(s, s.title()) for s in unread
                          if not (s == "email" and google_unread)]
         missing_parts.extend(google_unread)

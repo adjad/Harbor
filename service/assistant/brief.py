@@ -1159,7 +1159,11 @@ def _schedule_section(now: float) -> str:
     lines = ["**📅 Today**"]
     if agenda["events"]:
         from service.assistant.today import detect_overlaps
-        overlaps = detect_overlaps(agenda["events"])
+        same_day = [
+            item if item["when_ts"] >= day_start else {**item, "all_day": True}
+            for item in agenda["events"]
+        ]
+        overlaps = detect_overlaps(same_day)
         lines += [_agenda_row(item, now, show_account=show_account,
                               day_start=day_start, overlaps=overlaps.get(idx))
                   for idx, item in enumerate(agenda["events"])]

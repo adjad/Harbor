@@ -105,7 +105,9 @@ def test_a_stall_on_an_unrecognized_prompt_is_still_reprompted(synthetic):
     client, _, answer = run(
         ["Let me check that for you, one moment!", [call("get_upcoming", days=1)], "Nothing new since this morning."],
         prompt="anything new?", ask_quality=True, model_led_preload=["get_upcoming"])
-    assert client.requests[1]["tool_choice"] == "required"
+    assert len(client.requests) >= 2
+    assert client.requests[1]["tool_choice"] == "auto"
+    assert "nothing has run yet" in client.requests[1]["messages"][-1]["content"]
     assert executed(effects, "get_upcoming") == [{"days": 1}]
     assert answer == "Nothing new since this morning."
 
@@ -278,7 +280,9 @@ def test_write_tool_after_a_stall_reprompt_still_needs_confirmation(synthetic, n
     client, events, _ = run(script, prompt=prompt, approval=approval,
                             ask_quality=True, model_led_preload=["get_upcoming", name])
     if after_stall:
-        assert client.requests[1]["tool_choice"] == "required"  # the re-prompt step really ran
+        assert len(client.requests) >= 2  # the re-prompt step really ran
+        expected_choice = "required" if category in {"email_send", "messages_send"} else "auto"
+        assert client.requests[1]["tool_choice"] == expected_choice
     assert [a["tool"] for a in approval.calls] == [name]
     assert not effects
     assert any(e.get("decision") == "confirm" for e in events)

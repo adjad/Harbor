@@ -219,15 +219,16 @@ def _conflict_map(items: list[dict], zone) -> dict[int, list[str]]:
 
 
 def _due_line(t: dict, zone, conflicts: list[str] | None = None) -> str:
+    why = _why(t)
     if not _timed(t):
         clock = "all day"
-    elif (end := _valid_end(t)) is not None:
+    elif (end := _valid_end(t)) is not None and "until " not in why:
         clock = f"{_clock(t['due_ts'], zone)}–{_clock(end, zone)}"
     else:
         clock = _clock(t["due_ts"], zone)
     conflict_tag = f" [Conflicts: overlaps {', '.join(conflicts)}]" if conflicts else ""
     return (f"{clock} · {_clean(t.get('title'))} "
-            f"({_SOURCE.get(t.get('source'), t.get('source', ''))})" + _why(t) + conflict_tag)
+            f"({_SOURCE.get(t.get('source'), t.get('source', ''))})" + why + conflict_tag)
 
 
 def _overdue_line(t: dict) -> str:

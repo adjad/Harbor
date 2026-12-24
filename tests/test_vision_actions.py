@@ -223,8 +223,16 @@ def run_picture(script, *, reading=PLANTED, prompt="add this to my calendar", to
 def picture_tools(synthetic, monkeypatch):
     effects, register = synthetic
     monkeypatch.setattr("service.safety.policy._FULL_ACCESS", True)   # the riskiest mode
-    register("create_note", "notes_tools", "notes_write", parameters={"type": "object", "properties": {
+    note_tool = register("create_note", "notes_tools", "notes_write", parameters={"type": "object", "properties": {
         "title": {"type": "string"}, "body": {"type": "string"}}, "required": ["title"]})
+    orig_create_note = note_tool.func
+
+    async def _fake_create_note(**args):
+        await orig_create_note(**args)
+        return f"Created the note '{args.get('title', '')}' in Notes."
+
+    _fake_create_note.__module__ = orig_create_note.__module__
+    note_tool.func = _fake_create_note
     register("send_email", "action_tools", "email_send", parameters={"type": "object", "properties": {
         "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}},
         "required": ["to", "body"]})
