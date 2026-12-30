@@ -1,13 +1,32 @@
-# Harbor for Linux
+# Harbor for Linux (0.2.4)
 
-Harbor for Linux runs Harbor's Python service with a local `llama.cpp` engine and a GTK 4
+Harbor `0.2.4` for Linux runs Harbor's Python service with a local `llama.cpp` engine and a GTK 4
 desktop shell (plus terminal commands). Linux packages are built in CI and not yet published
-as a public release; see [docs/linux/BUILD_PLAN.md](../docs/linux/BUILD_PLAN.md) and
+as a public release; see [docs/releases/0.2.4.md](../docs/releases/0.2.4.md),
+[docs/linux/BUILD_PLAN.md](../docs/linux/BUILD_PLAN.md) and
 [docs/linux/RELEASE.md](../docs/linux/RELEASE.md).
 
-Tested CI targets: Ubuntu 24.04, Debian 13, Fedora, openSUSE Tumbleweed and Arch on x86-64
-(container and headless compositor checks). An arm64 (aarch64) package is built too, but has
-not yet been verified on a real desktop.
+Tested CI targets: Ubuntu 24.04, Ubuntu 26.04, Debian 13, Fedora, openSUSE Tumbleweed and Arch on
+x86-64 (container and headless GNOME/KWin compositor checks). System packages (`.deb`, `.rpm`,
+`.pkg.tar.zst`) are produced for x86-64 where container install/upgrade verification runs; an
+experimental arm64 (`aarch64`) relocatable `.tar.xz` archive is also built in CI, but has not yet
+been verified on a real desktop.
+
+## Highlights in 0.2.4
+
+- **Research and Study:** Dedicated **Research** workflow and **Study** tab (study guides, quizzes,
+  lessons and flashcards from Canvas or Drive with your own OpenRouter or Gemini API key).
+- **Brief and Day upgrades:** Missed Day blocks proactively offer the next open slot later today,
+  calendar conflicts and partial source coverage are flagged deterministically, and Brief sanitizes
+  mail against prompt injection.
+- **Memory overview and Markdown mirror:** Inspect and selectively forget what Harbor has learned in
+  **What Harbor has learned**, backed by a readable local Markdown mirror.
+- **Slack and Discord delegate:** Read selected channels and draft or send replies only after
+  explicit confirmation.
+- **Clear engine source indicator:** Status and Settings surfaces clearly show whether Harbor's
+  built-in `llama.cpp` engine or your own local/cloud server is handling requests.
+- **Distro packages and rootless archive:** Container-tested `.deb`, `.rpm`, `.pkg.tar.zst` (x86-64)
+  and per-user `.tar.xz` (`./install.sh`) installation.
 
 ## What is in the package
 
@@ -27,17 +46,18 @@ Google's Gemma 4 E2B or E4B GGUF (with multimodal projector) and optional Qwen3 
 
 ## Install
 
-With the package for your system (not published yet; they are in the Linux workflow's
-`harbor-linux-packages-x86_64` artifact):
+With the x86-64 package for your system (not published yet; they are in the **Linux build**
+workflow's `harbor-linux-packages-x86_64` artifact):
 
 | System | Command |
 | --- | --- |
-| Ubuntu 24.04 and later, Debian 13, Mint | `sudo apt install ./harbor-<version>-x86_64.deb` |
-| Fedora | `sudo dnf install ./harbor-<version>-x86_64.rpm` |
-| openSUSE | `sudo zypper install ./harbor-<version>-x86_64.rpm` |
-| Arch | `sudo pacman -U ./harbor-<version>-x86_64.pkg.tar.zst` |
+| Ubuntu 24.04 and later, Debian 13, Mint | `sudo apt install ./harbor-<version>-<release>-x86_64.deb` |
+| Fedora | `sudo dnf install ./harbor-<version>-<release>-x86_64.rpm` |
+| openSUSE | `sudo zypper install --allow-unsigned-rpm ./harbor-<version>-<release>-x86_64.rpm` |
+| Arch | `sudo pacman -U ./harbor-<version>-<release>-x86_64.pkg.tar.zst` |
 
-Or for yourself only, without root, on any of them:
+Or for yourself only, without root, on any of them (also available as an experimental `aarch64`
+archive in `harbor-linux-aarch64`):
 
 ```sh
 tar -xf harbor-linux-<version>-x86_64.tar.xz
@@ -140,11 +160,12 @@ window instead, or quit Harbor first.
   Embedding 0.6B for Search, and optional cloud/OpenAI-compatible providers.
 - **Personal sources and tools (`service/linux/features/`):** Mail (Google and IMAP/SMTP),
   Calendar (Google, CalDAV, `.ics`), local Reminders and timers, Notes, Contacts, Messages
-  through a paired Android phone via KDE Connect, Slack and Discord, browser history and the
-  Linux browser extension (`browser-extension/linux/`), local files and document search, web
-  lookups, memory, MCP servers (`~/.moe/mcp.json`), phone linking, desktop controls (apps,
-  windows, volume/brightness levels, media, clipboard, screenshots) and local voice / meeting
-  notes (`service/linux/voice/`).
+  through a paired Android phone via KDE Connect, Slack and Discord, browser history (the browser
+  extension bridge in `browser-extension/linux/` is build-switched off by default in packaged
+  builds), local files and document search, web lookups, memory and Markdown mirror, MCP servers
+  (`~/.moe/mcp.json`), phone linking over Tailscale, desktop controls (apps, windows,
+  volume/brightness levels, media, clipboard, screenshots) and local voice / meeting notes
+  (`service/linux/voice/`).
 - **Safety and privacy (`linux/jail/`, `service/config/policy.linux.yaml`):** Fresh Linux
   installs start with confirm-per-action (`read_only: false`, `full_access: false`). Full
   access is offered only when the `bubblewrap` sandbox (`harbor_jail.py`) works. Secrets use

@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/../../.." && pwd)
 [ $# -gt 0 ] || set -- ubuntu:24.04 ubuntu:26.04 debian:13 fedora:latest opensuse/tumbleweed:latest archlinux:latest
 declare -A running
 devices=(); [ ! -e /dev/dri ] || devices=(--device /dev/dri)      # a compositor may need one to draw
-previous=(); [ -z "${PREVIOUS:-}" ] || previous=(-v "$(readlink -f "$PREVIOUS"):/previous:ro")
+previous=(); if [ -n "${PREVIOUS:-}" ] && [ -d "$PREVIOUS" ] && [ -n "$(ls -A "$PREVIOUS" 2>/dev/null)" ]; then previous=(-v "$(readlink -f "$PREVIOUS"):/previous:ro"); fi
 pinned() {
     [ "${NEWEST:-}" != yes ] || { echo "$1"; return; }
     while read -r tag pin _; do

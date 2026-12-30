@@ -195,6 +195,25 @@ To update, download the new ZIP and replace `Harbor.app`; your settings stay. To
 `/resetharbor` in Ask to delete Harbor's data, quit from the menu-bar icon and move the app to the
 Trash.
 
+## Harbor for Linux (`0.2.4`)
+
+Harbor also builds for Linux with a GTK 4 desktop shell, terminal CLI (`harbor ask`, `harbor chat`,
+`harbor doctor`), and a bundled local `llama.cpp` engine (Vulkan/CPU, with optional CUDA). See
+[linux/README.md](linux/README.md) for the full Linux guide and
+[docs/linux/INSTALL_FOR_AN_ASSISTANT.md](docs/linux/INSTALL_FOR_AN_ASSISTANT.md) for step-by-step
+setup and troubleshooting.
+
+- **Packages (CI artifacts, not yet published as signed repositories):**
+  - `.deb` — Ubuntu 24.04+, Debian 13 (`x86_64`)
+  - `.rpm` — Fedora, openSUSE Tumbleweed (`x86_64`)
+  - `.pkg.tar.zst` — Arch Linux (`x86_64`)
+  - `.tar.xz` — rootless per-user archive with `./install.sh` (`x86_64`, plus an experimental
+    `aarch64` archive)
+- **Requirements:** Supported `x86_64` Linux distribution (or experimental `aarch64` `.tar.xz`),
+  `/usr/bin/python3` 3.11+, GTK 4.14+ and libadwaita 1.4+ for the desktop window, 7 GB+ RAM (20 GB+
+  or a Vulkan/CUDA GPU for Gemma 4 E4B), and about 8 GB of free disk space for the first model
+  download.
+
 ## Google user data
 
 Harbor's use and transfer of information received from Google APIs adheres to the
