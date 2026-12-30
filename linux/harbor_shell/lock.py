@@ -123,6 +123,21 @@ class Lock:
     def model_asset(self) -> Asset:
         return self.models[0].file
 
+    def setup_assets(self, model_id: str | None = None, *, include_embedding: bool = True,
+                     include_projector: bool = True) -> tuple[Asset, ...]:
+        """The pinned files `harbor setup` downloads for `model_id` (default: the first model):
+        the chat GGUF, its vision projector when present, and the embedding model."""
+        entry = self.models[0] if model_id is None else self.model(model_id)
+        if entry is None:
+            known = ", ".join(m.id for m in self.models)
+            raise LockError(f"unknown model {model_id!r} (available: {known})")
+        assets: list[Asset] = [entry.file]
+        if include_projector and entry.projector is not None:
+            assets.append(entry.projector)
+        if include_embedding:
+            assets.append(self.embedding.file)
+        return tuple(assets)
+
     def allowed_urls(self) -> frozenset[str]:
         urls = set()
         for entry in (*self.models, self.embedding, self.selftest):

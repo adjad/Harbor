@@ -34,11 +34,28 @@ class Picture(NamedTuple):
         return {row[i:i + 3] for i in range(0, len(row), self.channels)}
 
 
+def _load_png_cairo(path: str) -> Picture:
+    import cairo
+    surface = cairo.ImageSurface.create_from_png(path)
+    width, height, stride = surface.get_width(), surface.get_height(), surface.get_stride()
+    raw = bytes(surface.get_data())
+    # Cairo's ARGB32/RGB24 is 4 bytes per pixel in host-endian order (B, G, R, A on x86_64/arm64);
+    # Picture.row/pixels only inspect the first 3 bytes per pixel for colour-count & diff checks.
+    return Picture(width, height, 4, stride, raw)
+
+
 def load(path: str) -> Picture:
-    """Through ImageMagick, which took the picture: GdkPixbuf's own sandbox may not start in a container."""
+    """Through ImageMagick, falling back to pycairo for PNGs (e.g. when a distro's ImageMagick
+    policy or split coders refuse `ppm:-`)."""
     program = shutil.which("magick") or "convert"
-    data = subprocess.run([program, path, "-alpha", "off", "-depth", "8", "ppm:-"], check=True, capture_output=True).stdout
-    return read_ppm(data)
+    result = subprocess.run([program, path, "-alpha", "off", "-depth", "8", "ppm:-"], capture_output=True)
+    if result.returncode == 0:
+        return read_ppm(result.stdout)
+    try:
+        return _load_png_cairo(path)
+    except Exception as exc:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"{program} failed ({result.returncode}): {detail}; cairo fallback: {exc}") from exc
 
 
 def read_ppm(data: bytes) -> Picture:

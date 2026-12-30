@@ -90,6 +90,7 @@ def test_window_says_so_when_gtk4_is_found_but_will_not_load(entry, monkeypatch,
 
 
 def test_doctor_names_the_python_running_the_shell(monkeypatch, tmp_path, capsys):
+    monkeypatch.setitem(sys.modules, "harbor_doctor", None)
     monkeypatch.setattr(cli, "_has_gtk4", lambda: False)
     layout = paths.layout({"HARBOR_ENGINE_DIR": str(tmp_path / "llama")})
     home = tmp_path / "home"
@@ -583,8 +584,9 @@ def test_starting_for_the_terminal_never_downloads_unasked(window_start, monkeyp
     assert window_start.happened == happened
 
 
-def test_doctor_says_whether_screen_readers_can_hear_harbor(tmp_path, capsys):
+def test_doctor_says_whether_screen_readers_can_hear_harbor(monkeypatch, tmp_path, capsys):
     """An information row: Harbor works without it, so it is never counted as missing."""
+    monkeypatch.setitem(sys.modules, "harbor_doctor", None)
     environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / ".moe"), "XDG_DATA_DIRS": f":{tmp_path / 'share'}"}
 
     def row() -> str:
@@ -595,3 +597,85 @@ def test_doctor_says_whether_screen_readers_can_hear_harbor(tmp_path, capsys):
     services.mkdir(parents=True)
     (services / "org.a11y.Bus.service").write_text("[D-BUS Service]\n")
     assert row() == "info    screen readers: available"
+
+
+def test_cli_description_is_harbor_for_linux(capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--help"])
+    assert caught.value.code == 0
+    out = capsys.readouterr().out
+    assert "Harbor for Linux" in out
+    assert "minimum build" not in out
+
+
+def test_doctor_delegates_to_harbor_doctor_when_importable(entry, monkeypatch):
+    seen: list[list[str]] = []
+    fake_doctor = types.ModuleType("harbor_doctor")
+    fake_doctor.main = lambda argv=None: seen.append(list(argv or [])) or 0
+    monkeypatch.setitem(sys.modules, "harbor_doctor", fake_doctor)
+    assert cli.main(["doctor"]) == 0
+    assert cli.main(["doctor", "--brief"]) == 0
+    assert cli.main(["doctor", "--json"]) == 0
+    assert seen == [[], ["--brief"], ["--json"]]
+
+
+def test_doctor_falls_back_when_harbor_doctor_is_unavailable(monkeypatch, tmp_path, capsys):
+    monkeypatch.setitem(sys.modules, "harbor_doctor", None)
+    monkeypatch.setattr(cli, "_has_gtk4", lambda: False)
+    layout = paths.layout({"HARBOR_ENGINE_DIR": str(tmp_path / "llama")})
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / ".moe"), "DISPLAY": ":0"}
+    cli.cmd_doctor(layout, environ)
+    out = capsys.readouterr().out
+    assert f"shell Python: {sys.executable}" in out
+
+
+def test_cmd_setup_downloads_chat_projector_and_embedding(monkeypatch, tmp_path, capsys):
+    layout = paths.layout({"HARBOR_ENGINE_DIR": str(tmp_path / "llama")})
+    models_dir = tmp_path / "models"
+    environ = {"HARBOR_MODEL_DIR": str(models_dir)}
+    fetched: list[tuple[str, Path]] = []
+
+    monkeypatch.setattr(cli.fetch, "verified", lambda dest, asset: False)
+
+    def fake_fetch(asset, dest, *, allowed, progress, waiting):
+        assert asset.url in allowed
+        fetched.append((asset.name, dest))
+        return dest
+
+    monkeypatch.setattr(cli.fetch, "fetch", fake_fetch)
+    assert cli.cmd_setup(layout, environ) == 0
+    assert fetched == [
+        ("gemma-4-E2B_q4_0-it.gguf", models_dir / "gemma-4-E2B_q4_0-it.gguf"),
+        ("gemma-4-E2B-it-mmproj.gguf", models_dir / "gemma-4-E2B-it-mmproj.gguf"),
+        ("Qwen3-Embedding-0.6B-Q8_0.gguf", models_dir / "Qwen3-Embedding-0.6B-Q8_0.gguf"),
+    ]
+    out = capsys.readouterr().out
+    assert f"Model ready: {models_dir / 'gemma-4-E2B_q4_0-it.gguf'}" in out
+    assert f"Asset ready: {models_dir / 'gemma-4-E2B-it-mmproj.gguf'}" in out
+    assert f"Asset ready: {models_dir / 'Qwen3-Embedding-0.6B-Q8_0.gguf'}" in out
+
+    # Explicit model selection and --no-embedding
+    fetched.clear()
+    assert cli.cmd_setup(layout, environ, model_id="gemma-4-E4B-it-qat-q4_0", include_embedding=False) == 0
+    assert [name for name, _ in fetched] == [
+        "gemma-4-E4B_q4_0-it.gguf",
+        "gemma-4-E4B-it-mmproj.gguf",
+    ]
+    capsys.readouterr()
+
+    # Unknown model fails cleanly with exit code 1
+    assert cli.cmd_setup(layout, environ, model_id="does-not-exist") == 1
+    assert "Setup failed:" in capsys.readouterr().err
+
+
+def test_main_setup_passes_model_and_no_embedding_flags(entry, monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_setup(layout, environ=os.environ, *, model_id=None, include_embedding=True):
+        calls.append((model_id, include_embedding))
+        return 0
+
+    monkeypatch.setattr(cli, "cmd_setup", fake_setup)
+    assert cli.main(["setup"]) == 0
+    assert cli.main(["setup", "--model", "gemma-4-E4B-it-qat-q4_0", "--no-embedding"]) == 0
+    assert calls == [(None, True), ("gemma-4-E4B-it-qat-q4_0", False)]

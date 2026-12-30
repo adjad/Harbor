@@ -47,6 +47,26 @@ def test_repository_lock_is_valid_and_matches_the_contract():
     assert len(pinned.cuda_assets("x86_64")) == 2 and pinned.cuda_assets("aarch64") == ()
 
 
+def test_setup_assets_includes_chat_projector_and_embedding():
+    pinned = lock.load(LOCK_PATH)
+    default_assets = pinned.setup_assets()
+    assert [a.name for a in default_assets] == [
+        "gemma-4-E2B_q4_0-it.gguf",
+        "gemma-4-E2B-it-mmproj.gguf",
+        "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    ]
+    e4b_assets = pinned.setup_assets("gemma-4-E4B-it-qat-q4_0")
+    assert [a.name for a in e4b_assets] == [
+        "gemma-4-E4B_q4_0-it.gguf",
+        "gemma-4-E4B-it-mmproj.gguf",
+        "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    ]
+    no_embed = pinned.setup_assets(include_embedding=False)
+    assert [a.name for a in no_embed] == ["gemma-4-E2B_q4_0-it.gguf", "gemma-4-E2B-it-mmproj.gguf"]
+    with pytest.raises(lock.LockError, match="unknown model"):
+        pinned.setup_assets("no-such-model")
+
+
 @pytest.mark.parametrize("mutate", [
     lambda d: d["models"][0].__setitem__("sha256", "TODO"),
     lambda d: d["engine"]["assets"]["x86_64"].__setitem__("sha256", "TODO-compute-after-download"),

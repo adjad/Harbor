@@ -941,28 +941,44 @@ _clock_pref: tuple[float, bool] = (0.0, False)
 
 
 def _uses_24_hour() -> bool:
-    """The Mac's 12/24-hour setting, so brief times match the app's own clocks.
+    """This computer's 12/24-hour setting, so brief times match the app's own clocks.
 
-    Read from the global preferences (re-read at most once a minute); a Mac
-    with no readable setting keeps the 12-hour default.
+    On Linux, read from locale.nl_langinfo(locale.T_FMT). On macOS, read from
+    global preferences (re-read at most once a minute); an unreadable setting
+    keeps the 12-hour default.
     """
     global _clock_pref
     checked, value = _clock_pref
     if time.monotonic() - checked < 60 and checked:
         return value
     value = False
-    try:
-        import plistlib
-        from pathlib import Path
-        with (Path.home() / "Library/Preferences/.GlobalPreferences.plist").open("rb") as f:
-            prefs = plistlib.load(f)
-        if prefs.get("AppleICUForce24HourTime"):
-            value = True
-        elif not prefs.get("AppleICUForce12HourTime"):
-            region = str(prefs.get("AppleLocale") or "en_US").split("@")[0].replace("-", "_").split("_")
-            value = len(region) > 1 and region[-1].upper() not in _TWELVE_HOUR_REGIONS
-    except Exception:
-        value = False
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        try:
+            import locale
+            nl_langinfo = getattr(locale, "nl_langinfo", None)
+            t_fmt = getattr(locale, "T_FMT", None)
+            if nl_langinfo is not None and t_fmt is not None:
+                fmt = str(nl_langinfo(t_fmt) or "")
+                if any(tok in fmt for tok in ("%I", "%l", "%p", "%P", "%r")):
+                    value = False
+                elif any(tok in fmt for tok in ("%H", "%k", "%T", "%R")):
+                    value = True
+        except Exception:
+            value = False
+    else:
+        try:
+            import plistlib
+            from pathlib import Path
+            with (Path.home() / "Library/Preferences/.GlobalPreferences.plist").open("rb") as f:
+                prefs = plistlib.load(f)
+            if prefs.get("AppleICUForce24HourTime"):
+                value = True
+            elif not prefs.get("AppleICUForce12HourTime"):
+                region = str(prefs.get("AppleLocale") or "en_US").split("@")[0].replace("-", "_").split("_")
+                value = len(region) > 1 and region[-1].upper() not in _TWELVE_HOUR_REGIONS
+        except Exception:
+            value = False
     _clock_pref = (time.monotonic(), value)
     return value
 

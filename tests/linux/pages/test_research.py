@@ -338,3 +338,26 @@ def test_a_citation_without_a_quote_shows_no_empty_quote_marks():
     _, model = opened("complete", report_md="Done.")
     model.citations = [{"n": 1, "title": "A study", "claim": "Crashes fell.", "quote": "", "url": ""}]
     assert "“" not in said(model)
+
+
+def test_research_sse_stream_uses_get_method():
+    """GET /research/jobs/{id}/events is GET-only on the service; POST would 405 and reconnect forever."""
+    ctx, model = opened("running")
+    assert len(ctx.streams) == 1
+    assert ctx.streams[-1].method == "GET"
+    assert ctx.streams[-1].path == "/research/jobs/j1/events?after=0"
+
+    # Also verify through kit.fake.FakeContext, which records Call.http_method and FakeStream.method.
+    from harbor_shell.kit.fake import FakeContext as KitFakeContext
+
+    kit_ctx = KitFakeContext()
+    kit_ctx.api.reply("GET", "/research/jobs", {"jobs": [row("j1", state="running")]})
+    kit_ctx.api.reply("GET", "/research/jobs/j1", job("running"))
+    kit_model = ResearchModel(kit_ctx)
+    kit_ctx.show()
+    kit_model.act(("open", "j1"))
+    stream_calls = [c for c in kit_ctx.api.calls if c.method == "STREAM"]
+    assert len(stream_calls) == 1
+    assert stream_calls[0].path == "/research/jobs/j1/events?after=0"
+    assert stream_calls[0].http_method == "GET"
+    assert kit_ctx.api.streams[-1].method == "GET"

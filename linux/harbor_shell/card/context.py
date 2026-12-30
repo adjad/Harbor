@@ -63,10 +63,11 @@ class _Calls:
     def data(self, path, done):
         self._send("data", path, done=done)
 
-    def stream(self, path, body, event, done=None):
+    def stream(self, path, body, event, done=None, method: str = "POST"):
         if self.over:
             return Stream()
-        handle = self._api.stream(path, body, event, done)
+        handle = (self._api.stream(path, body, event, done) if method.upper() == "POST"
+                  else self._api.stream(path, body, event, done, method=method))
         self._streams = [s for s in self._streams if not s.cancelled] + [handle]
         return handle
 

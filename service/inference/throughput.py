@@ -137,6 +137,9 @@ _SMOOTHING = 0.3
 
 
 def _brand() -> str:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return ""
     try:
         return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
                               capture_output=True, text=True, timeout=3,
@@ -152,13 +155,16 @@ def perf_class() -> PerfClass:
     forced = os.environ.get("HARBOR_PERF_CLASS", "").strip().lower()
     if forced:
         return _CLASSES.get(forced, _FALLBACK)
-    from service.engine.linux import managed
-    if managed():
-        # Measured on this computer, and different again after the engine changes device.
-        from service.engine.linux.runtime import current
-        speed = current().speed()
-        return (_LINUX_UNMEASURED if speed is None
-                else PerfClass("linux", speed.read_tps, speed.write_tps))
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.engine.linux import managed
+        if managed():
+            # Measured on this computer, and different again after the engine changes device.
+            from service.engine.linux.runtime import current
+            speed = current().speed()
+            return (_LINUX_UNMEASURED if speed is None
+                    else PerfClass("linux", speed.read_tps, speed.write_tps))
+        return _LINUX_UNMEASURED
     with _lock:
         if _class is None:
             _class = classify(_brand())

@@ -2,6 +2,7 @@
 tests/test_linux_notify.py
 tests/test_linux_wl_helper.py
 tests/test_linux_wording.py
+tests/test_linux_macos_leaks.py
 # Every real executor calls begin() before it writes, against each provider's own stand-in.
 tests/linux/foundation/test_begin_before_write.py
 # Texts begin before the phone is given the text, against connect's stand-in for KDE Connect.

@@ -18,8 +18,36 @@ def file(environ: Mapping[str, str] = os.environ) -> Path:
     return folder / "autostart" / NAME
 
 
+def _executable(path: Path) -> bool:
+    try:
+        return path.is_file() and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
 def command(environ: Mapping[str, str] = os.environ) -> str:
-    return shutil.which("harbor", path=environ.get("PATH")) or "harbor"
+    override = environ.get("HARBOR_BIN")
+    if override:
+        candidate = Path(override).expanduser()
+        if _executable(candidate):
+            return str(candidate)
+    found = shutil.which("harbor", path=environ.get("PATH"))
+    if found:
+        return found
+    home = Path(environ.get("HOME") or Path.home())
+    local_bin = home / ".local" / "bin" / "harbor"
+    if _executable(local_bin):
+        return str(local_bin)
+    try:
+        from .. import paths
+        installed = paths.layout(environ)
+    except Exception:  # noqa: BLE001 - PathError or missing layout must not break autostart
+        installed = None
+    if installed is not None and installed.packaged:
+        own = installed.root / "bin" / "harbor"
+        if _executable(own):
+            return str(own)
+    return "harbor"
 
 
 def _quoted(path: str) -> str:
@@ -55,5 +83,5 @@ def set_enabled(on: bool, environ: Mapping[str, str] = os.environ) -> str:
         return f"Harbor could not write {target}: {error.strerror}."
     names = environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
     if not any(name in READS_IT for name in names):
-        return f"Your desktop may not start this by itself. Add this to its startup: {command(environ)} window --hidden"
+        return f"Your desktop may not start this by itself. Add this to its startup: {program} window --hidden"
     return ""

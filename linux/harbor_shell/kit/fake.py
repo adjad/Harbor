@@ -22,11 +22,18 @@ class Call:
     method: str
     path: str
     body: Any = None
+    http_method: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.http_method is None and self.method != "STREAM":
+            self.http_method = self.method
 
 
 class FakeStream:
-    def __init__(self, event: Callable[[dict], Any], done: Callable | None):
+    def __init__(self, event: Callable[[dict], Any], done: Callable | None,
+                 path: str = "", method: str = "POST"):
         self._event, self._done = event, done
+        self.path, self.method = path, method.upper()
         self.cancelled = self.finished = False
 
     def cancel(self) -> None:
@@ -104,9 +111,10 @@ class FakeApi:
     def data(self, path, done):
         self._call("GET", path, None, done)
 
-    def stream(self, path, body, event, done=None) -> FakeStream:
-        self.calls.append(Call("STREAM", path, body))
-        handle = FakeStream(event, done)
+    def stream(self, path, body, event, done=None, method: str = "POST") -> FakeStream:
+        verb = method.upper()
+        self.calls.append(Call("STREAM", path, body, verb))
+        handle = FakeStream(event, done, path=path, method=verb)
         self.streams.append(handle)
         if path in self._events:
             handle.send(*self._events[path])

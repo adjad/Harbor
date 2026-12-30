@@ -2018,6 +2018,51 @@ def _setup_roles() -> dict[str, dict[str, str]]:
 
 @app.get("/setup/status")
 async def setup_status() -> dict[str, Any]:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.engine import linux as linux_engine_mod
+        linux_view: dict[str, Any] | None = None
+        installed: list[str] = []
+        running, source = False, "saved"
+        model_dir: str | None = None
+        if linux_engine_mod.managed():
+            try:
+                from service.engine.linux import api as linux_engine_api, layout as linux_layout
+                linux_view = await asyncio.to_thread(linux_engine_api.view)
+                installed = [m["id"] for m in linux_view.get("models") or [] if m.get("installed")]
+                if (linux_view.get("search_model") or {}).get("installed"):
+                    try:
+                        installed.append(linux_layout.lock().embedding.id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                running = bool(linux_view.get("loaded"))
+                source = "live" if running else "disk"
+                try:
+                    model_dir = str(linux_layout.models_dir())
+                except Exception:  # noqa: BLE001
+                    model_dir = None
+            except Exception:  # noqa: BLE001 — unreachable engine state degrades cleanly
+                linux_view = None
+        elif _should_probe_local_models(client):
+            try:
+                async with asyncio.timeout(3):
+                    installed = await client.models()
+                running, source = True, "live"
+            except Exception:  # noqa: BLE001 — not running/unreachable is an answer, not an error
+                saved = models_config().get("installed_models") or []
+                installed = [m for m in saved if isinstance(m, str)]
+        else:
+            saved = models_config().get("installed_models") or []
+            installed = [m for m in saved if isinstance(m, str)]
+        from service.config import setup_configuration_token, tool_capable_models
+        status = setup_guide.build_status(
+            hardware=current_hardware(),
+            omlx=setup_guide.OmlxState(False, running, model_dir, ""),
+            installed=installed, models_source=source, roles=_setup_roles(),
+            externals=await detect_external_engines(), tool_capable=tool_capable_models(),
+            linux_engine=linux_view)
+        status["configuration_token"] = setup_configuration_token()
+        return status
     installed: list[str] = []
     running, source = False, "saved"
     if _should_probe_local_models(client):
@@ -2084,6 +2129,23 @@ async def setup_start_engine(body: dict[str, Any] | None = None) -> dict[str, An
     automatic = (body or {}).get("automatic", False)
     if not isinstance(automatic, bool):
         raise HTTPException(status_code=400, detail="automatic must be a boolean")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.engine.linux import managed as linux_managed
+        try:
+            await ensure_omlx()
+        except ModelLoadError as error:
+            message = str(error).strip()
+            if not message or "omlx" in message.lower():
+                message = (
+                    "Harbor's local engine (llama-server) could not be started. "
+                    "Check Settings › Models, then try again."
+                    if linux_managed() else
+                    "Harbor's local engine (llama-server) isn't answering. "
+                    "Quit Harbor and start it again, or check Settings › Models."
+                )
+            raise HTTPException(status_code=503, detail=message) from None
+        return await setup_status()
     try:
         if automatic and not is_bundled():
             await _start_existing_omlx()
