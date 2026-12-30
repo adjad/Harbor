@@ -30,6 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from service import hostplatform as _host
 from service.delegate import engine, kinds as K, store
 
 router = APIRouter()
@@ -49,7 +50,10 @@ _KIND_WORDS = {**K.LABELS, K.REQUEST_MEETING: "Ask for a meeting",
 
 def _native_only(request: Request) -> None:
     if "origin" in request.headers or any(h.startswith("sec-fetch-") for h in request.headers.keys()):
-        raise HTTPException(403, "Change this from Harbor's notch.")
+        msg = _host.say("Change this from Harbor's notch.")
+        if _host.IS_LINUX and "notch" in msg.lower():
+            msg = "Change this from Harbor's Settings."
+        raise HTTPException(403, msg)
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")

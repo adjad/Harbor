@@ -93,11 +93,13 @@ class Api:
             headers[APP_KEY_HEADER] = key
         return connection(address, timeout=timeout), headers
 
-    def _send(self, conn, headers: dict, method: str, path: str, body: Any) -> http.client.HTTPResponse:
+    def _send(self, conn, headers: dict, method: str, path: str, body: Any, *, raw: bool = False) -> http.client.HTTPResponse:
         data = None
         if method == "GET":
             if body:
                 path += ("&" if "?" in path else "?") + urlencode(body, doseq=True)
+            if not raw:
+                headers.setdefault("Content-Type", "application/json")
         elif body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -114,7 +116,7 @@ class Api:
         conn = None
         try:
             conn, headers = self._open(timeout, where)
-            response = self._send(conn, headers, method, path, body)
+            response = self._send(conn, headers, method, path, body, raw=raw)
             data = response.read(MAX_REPLY)
             return response.status, (data if raw else _decoded(data))
         except (OSError, http.client.HTTPException, ValueError):
