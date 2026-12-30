@@ -36,20 +36,30 @@ These come before everything else in this file.
    its message word for word. Don't force it (`--force`, `--nodeps`, `--overwrite`, removing a file
    it protects, and so on).
 
-## What's in this early build
+## What's in Harbor 0.2.4 for Linux
 
-This is an early build. Harbor answers questions in its window and in a terminal, searches and
-reads the web, and works with files in the home folder. `harbor doctor` shows what works on this
-computer. These parts are **not in this build yet**:
+Harbor 0.2.4 for Linux ships the GTK 4 desktop window and terminal CLI (`harbor ask`, `harbor chat`,
+`harbor window`, `harbor doctor`, `harbor setup`) backed by a local `llama.cpp` engine:
 
-- voice and meetings;
-- texts and the phone;
-- the browser link;
-- the remaining Settings and Today pages, among them the offers to add the GNOME extension and to
-  start at login (section 4).
+- **Pages and tabs:** Ask, Brief, Day (with missed-block rescheduling), Research, Search, Settings
+  (including the GNOME extension installer and start-at-login switch), What Harbor has learned
+  (memory overview and Markdown mirror), and optional Meet, Study and Ideate tabs.
+- **Personal sources and desktop features:** Mail (Google and IMAP/SMTP), Calendar (Google, CalDAV,
+  `.ics`), local Reminders and timers, Notes, Contacts, Slack and Discord, browser history, local
+  files and document search, web lookups, MCP servers, desktop controls, local voice and meeting
+  notes, SMS through a paired Android phone via KDE Connect, phone pairing over Tailscale, and
+  sandboxed commands/skills via `bubblewrap`.
+- **Not included or switched off in packaged Linux 0.2.4 builds:**
+  - **WhatsApp** is not included in packaged Linux builds.
+  - **Browser link** (the browser extension bridge) is switched off in packaged builds by default
+    (browser history reading is available in Settings › Privacy).
+  - **AppArmor profile:** no package installs an AppArmor profile yet (`SHIP_APPARMOR_PROFILE = False`
+    in `linux/packaging/build_packages.py`).
+  - **Apple-only features** (iMessage, AppleScript/Shortcuts, Safari extension, Apple Maps, Harbor Air
+    / mini nodes) do not apply on Linux.
 
-Don't look for them, don't install software for them and don't try to switch them on. If the
-person asks for one, tell them it is not in this build yet.
+`harbor doctor` reports what works on this computer and what is optional or missing. Don't try to
+switch on excluded build features; if the person asks for one, tell them clearly.
 
 ## 1. Checks first
 
@@ -131,12 +141,12 @@ a working one and the card passes Harbor's own test.
 ## 2. Getting the build
 
 Nothing is published yet. The person downloads the build themself from GitHub: it is an artifact
-of the **Linux build** workflow (`.github/workflows/linux-build.yml`) on the `linux/full` branch of
+of the **Linux build** workflow (`.github/workflows/linux-build.yml`) on the `main` branch of
 `adjad/Harbor`. Downloading artifacts needs a GitHub account with access to the repository. **The
 person signs in themself; you never handle their GitHub login or token.**
 
-On the workflow's page (filter by the branch `linux/full`), they open the run named for the build,
-which the person will have been given a link to. Otherwise they take the latest run on `linux/full`
+On the workflow's page (filter by the branch `main`), they open the run named for the build,
+which the person will have been given a link to. Otherwise they take the latest run on `main`
 that finished green. From that run's page they download one of these artifacts:
 
 | Artifact | What is in it | Kept for |
@@ -303,10 +313,10 @@ says so and stops: one Harbor runs per data folder.
 ### The GNOME extension (GNOME only, optional)
 
 On GNOME 46 to 50 Harbor has an extension, `harbor@adjad.github.io`, that places Harbor's card and
-its keys on GNOME's screen. Harbor's window offers to add it itself. This build's window does not
-show that offer yet, so leave it out unless the person asks for it. If they do, this is what the
-window would do: copy the bundled extension into their home folder, compile its settings and
-switch it on.
+its keys on GNOME's screen. Harbor's window offers to add it directly in **Settings › General ›
+Keys** — let the person click it there if they want it. If they ask you to install it from the
+shell instead, this does the same thing: copy the bundled extension into their home folder, compile
+its settings and switch it on.
 
 ```sh
 src=~/.local/share/harbor/current/lib/harbor/gnome-extension/harbor@adjad.github.io   # archive install
@@ -329,9 +339,9 @@ top bar, in the middle; resting the pointer at the top edge of the screen does n
 ### Starting at login (optional)
 
 Harbor can start at login, hidden until it is called. It writes
-`~/.config/autostart/com.harbor.assistant.desktop`, which runs `harbor window --hidden`. Harbor's
-window offers this setting itself. This build's window does not show it yet, so only do it if the
-person asks. Leave the file to Harbor; don't write one of your own.
+`~/.config/autostart/com.harbor.assistant.desktop`, which runs `harbor window --hidden`. The person
+can turn this on or off in **Settings › General** (`Open Harbor when you log in`). Leave the switch
+to the person and leave the file to Harbor; don't write one of your own.
 
 ### harbor doctor
 
@@ -356,8 +366,8 @@ A healthy result on a desktop looks like this:
   - ✓ or – Local model: "Runs on …", naming the processor or a graphics card, with its speed.
 - **Security**
   - ✓ or – Passwords.
-  - – Command sandbox: "… Harbor can't run commands or skills on Linux yet." This row is expected
-    to be limited on this build.
+  - ✓ or – Command sandbox: "Commands, skills and document readers run in a sandbox." (or limited
+    when `bubblewrap`, port filtering or memory limits are unavailable on the host).
 
 `harbor doctor --brief` shows only what is not ✓. `harbor doctor --json` is for a bug report: it
 writes the home folder as `~`. Read it before sharing it all the same.
@@ -390,7 +400,7 @@ Each row `harbor doctor` can show, when it is not ✓:
 | Passwords | "Harbor kept passwords in a keyring on this computer, and that keyring isn't there …" / "… can't be read. It may be damaged" | Tell the person. Don't delete or replace any store. |
 | Command sandbox | "This computer can't run commands in a sandbox … Installing the bubblewrap package may fix it." | doctor's command adds bubblewrap (ask first). |
 | Command sandbox | "Harbor is still checking this computer's sandbox." | Wait and run doctor again. |
-| Command sandbox | limited: "… Harbor can't run commands or skills on Linux yet." | Expected on this build; nothing to do. |
+| Command sandbox | limited: "Commands, skills and document readers run in a sandbox, but …" | The sandbox runs with a host limit (for example, Landlock fallback without `bubblewrap`, or no port/memory limits on an older kernel). Run doctor's command if `bubblewrap` is missing (ask first). |
 | (an area) | "This part of Harbor stopped with an error (…)." or "This check stopped early (…)." | A fault in Harbor. Collect `harbor doctor --json` and the end of the newest log in `~/.moe/logs/`, read them for anything private, and give them to the person to report. |
 | Features: Service | "Harbor's service could not say what works here." | As above. |
 
