@@ -13,7 +13,18 @@ PROFILE = {"name": "Sam", "about": "A student finishing a thesis.", "goals": ["F
 def _ready(ctx) -> None:
     ctx.api.reply("GET", "/profile", {"profile": PROFILE, "status": {"has_content": True, "local_only": True},
                                       "preview": ["Calls you Sam.", "Keeps one goal in view each morning."]})
-    ctx.api.reply("GET", "/memory/status", {"count": 2, "proposals": 1, "unreviewed": 1, "capture_enabled": True})
+    ctx.api.reply("GET", "/memory/status", {"count": 2, "proposals": 1, "unreviewed": 1, "capture_enabled": True,
+                                            "worker": "idle", "jobs": {"queued": 0, "failed": 0}})
+    ctx.api.reply("GET", "/memory/storage", {
+        "local": True, "cloud": False, "sent_to": "", "vault": False,
+        "line": "Stored locally on this computer · Never sent to cloud models"})
+    ctx.api.reply("GET", "/memory/overview?limit=50", {
+        "total": 2, "query": "", "offset": 0, "limit": 50, "mail_facts": True,
+        "groups": [{"key": "people", "title": "People", "total": 1, "facts": [], "next_offset": None},
+                   {"key": "preferences", "title": "Preferences & Habits", "total": 1, "facts": [], "next_offset": None}]})
+    ctx.api.reply("GET", "/memory/mirror", {
+        "enabled": False, "folder": "/home/sam/Documents/Harbor Memory", "two_way": False,
+        "vault": False, "warning": "", "note": "", "default_folder": "/home/sam/Documents/Harbor Memory"})
     facts = [{"id": 1, "text": "Prefers trains to flying.", "category": "preference", "origin": "explicit",
               "status": "active", "pinned": True, "observed_at": 1796000000},
              {"id": 2, "text": "Maya's birthday is 3 March.", "category": "person", "origin": "automatic",

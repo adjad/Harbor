@@ -954,6 +954,7 @@ class ChatAppsPart(Part):
         self.sent: dict[str, int] = {}                  # the newest revision sent, by app
         self.shown: dict[str, str] = {}                 # the filter in use, by app
         self.resets = 0
+        self.delegate = self.adopt(DelegatePart(ctx, lambda: self.apps))
 
     def load(self) -> None:
         super().load()
@@ -970,6 +971,8 @@ class ChatAppsPart(Part):
     def _listed(self, data: dict) -> None:
         # One read from another app's own folder has no tokens to type, and Linux has none of those.
         self.apps = [a for a in data.get("platforms") or () if (a.get("setup") or {}).get("kind") == "tokens"]
+        if self.apps:
+            self.delegate.look()
 
     def schedule(self) -> None:
         if any(a["status"]["state"] == "connecting" or a["store"]["state"] == "syncing" for a in self.apps):
@@ -1108,7 +1111,8 @@ class ChatAppsPart(Part):
     def blocks(self) -> tuple:
         if not self.apps:
             return ()
-        return (spec.Group("Chat apps", (*(self._card(app) for app in self.apps), spec.Note(CLOUD_NOTE))),)
+        return (spec.Group("Chat apps", (*(self._card(app) for app in self.apps), spec.Note(CLOUD_NOTE))),
+                *self.delegate.blocks())
 
     def _line(self, app: dict) -> tuple[str, str]:
         status, store = app["status"], app["store"]
@@ -1216,3 +1220,466 @@ class ChatAppsPart(Part):
 
 def _group(chat: dict) -> str:
     return chat["group_label"] or ("Direct messages" if chat["kind"] == "dm" else "Chats")
+
+
+# --- "People can ask Harbor" (service/delegate/api.py) -----------------------------------------
+
+DELEGATE_SHOWN_LOG = 20
+DELEGATE_MIN_DAYS, DELEGATE_MAX_DAYS = 1, 28
+DELEGATE_SHARING = ("Free or busy only. Harbor says when you're free or busy, and never what an "
+                    "event is, who is in it or where it is.")
+
+
+def delegate_who(app: str, asker_id: str, where_label: str, name: str) -> str:
+    """Fixed words first, then stable user id and where, then display name in quotes."""
+    line = f"{app} user {asker_id}"
+    if where_label:
+        line += f" in {where_label}"
+    shown = name.strip()
+    if shown:
+        line += f", shown as “{shown}”"
+    return line
+
+
+def _delegate_person_status(person: dict) -> str:
+    status = str(person.get("status") or "")
+    if status == "blocked":
+        return "Ignored"
+    if status == "once":
+        return "Allowed once today"
+    if status == "once_expired":
+        return "Was allowed once"
+    return "Allowed · books without asking" if person.get("auto_accept") else "Allowed"
+
+
+class DelegatePart(Part):
+    """GET /delegate and its mutations (service/delegate/api.py).
+
+    Loaded when ChatAppsPart finds Slack or Discord. Hidden cleanly when the service
+    doesn't serve /delegate (404). Every confirmation is asked in place."""
+
+    def __init__(self, ctx: Any, apps: Callable[[], list[dict]]):
+        super().__init__(ctx)
+        self._apps = apps
+        self.available: bool | None = None          # None: not checked yet; False: 404
+        self.state: dict | None = None
+        self.problem = ""                           # load failure
+        self.note = ""                              # last action refusal
+        self.busy = False
+        self.adding = False
+        self.add_platform = "slack"
+        self.resets = 0
+        self._name_seeded = False
+
+    def leave(self) -> None:
+        super().leave()
+        self.adding = False
+
+    def look(self) -> None:
+        self.read("/delegate", self._known, self._failed)
+
+    def _known(self, data: dict) -> None:
+        if "enabled" not in data:
+            return
+        prev_name = str((self.state or {}).get("owner_name") or "")
+        self.available, self.state, self.problem = True, data, ""
+        owner = str(data.get("owner_name") or "")
+        if not self._name_seeded or self.draft("delegate_owner_name") == prev_name:
+            self.drafts["delegate_owner_name"] = owner
+            self._name_seeded = True
+            self.resets += 1
+        platforms = [p.get("id") for p in data.get("platforms") or () if isinstance(p, dict) and p.get("id")]
+        if platforms and self.add_platform not in platforms:
+            self.add_platform = platforms[0]
+
+    def _failed(self, why: str, status: int) -> None:
+        if status == 404:
+            self.available, self.state, self.problem = False, None, ""
+        elif self.state is None:
+            self.available, self.problem = True, why
+
+    def _send(self, path: str, body: dict, *, after: Callable[[], None] | None = None) -> None:
+        if self.busy:
+            return
+        self.busy, self.note = True, ""
+
+        def done(data: dict) -> None:
+            self.busy = False
+            if "enabled" in data:
+                self._known(data)
+            self.note = ""
+            if after:
+                after()
+
+        def failed(why: str) -> None:
+            self.busy, self.note = False, why
+            self.look()
+
+        self.change("post", path, body, done, failed)
+        self.changed()
+
+    def _connected(self, platform_id: str) -> bool:
+        app = next((a for a in self._apps() if a.get("id") == platform_id), None)
+        return bool(app and (app.get("status") or {}).get("connected"))
+
+    # --- actions
+
+    def do_delegate_check(self) -> None:
+        self.problem = ""
+        self.look()
+        self.changed()
+
+    def do_delegate_enabled(self, on: bool) -> None:
+        if on:
+            typed = self.draft("delegate_owner_name").strip()
+            self._send("/delegate/settings", {"enabled": True, "owner_name": typed})
+        else:
+            self._send("/delegate/settings", {"enabled": False})
+
+    def do_delegate_save_name(self) -> None:
+        typed = self.draft("delegate_owner_name").strip()
+        if self.state is not None and typed == str(self.state.get("owner_name") or ""):
+            return
+        self._send("/delegate/settings", {"owner_name": typed})
+
+    def do_delegate_platform(self, platform_id: str, on: bool) -> None:
+        self._send("/delegate/settings", {"platforms": {platform_id: {"enabled": bool(on)}}})
+
+    def do_delegate_in_channel(self, platform_id: str, on: bool) -> None:
+        self._send("/delegate/settings", {"platforms": {platform_id: {"in_channel": bool(on)}}})
+
+    def do_delegate_away(self, on: bool) -> None:
+        self._send("/delegate/settings", {"away_today": bool(on)})
+
+    def do_delegate_horizon(self, days: int) -> None:
+        clamped = max(DELEGATE_MIN_DAYS, min(DELEGATE_MAX_DAYS, int(days)))
+        self._send("/delegate/settings", {"horizon_days": clamped})
+
+    def do_delegate_fallback(self, on: bool) -> None:
+        self._send("/delegate/settings", {"model_fallback": bool(on)})
+
+    def do_delegate_kind(self, kind_id: str, on: bool) -> None:
+        self._send("/delegate/settings", {"kinds": {kind_id: bool(on)}})
+
+    def do_delegate_ask(self, ask_id: str, decision: str) -> None:
+        self._send(f"/delegate/asks/{in_path(ask_id)}", {"decision": decision})
+
+    def do_delegate_request(self, request_id: str, approve: bool) -> None:
+        self._send(f"/delegate/requests/{in_path(request_id)}", {"decision": "approve" if approve else "decline"})
+
+    def do_delegate_auto_accept(self, key: str, on: bool) -> None:
+        self._send("/delegate/people", {"action": "auto_accept", "key": key, "on": bool(on)})
+
+    def do_delegate_remove_person(self, key: str) -> None:
+        self.asking = ""
+        self._send("/delegate/people", {"action": "remove", "key": key})
+
+    def do_delegate_add_open(self, is_open: bool) -> None:
+        self.adding = bool(is_open)
+        if not is_open:
+            self._clear_add_drafts()
+        self.changed()
+
+    def do_delegate_add_platform(self, platform_id: str) -> None:
+        self.add_platform = platform_id
+        self.changed()
+
+    def _clear_add_drafts(self) -> None:
+        for key in ("delegate_add_workspace", "delegate_add_user", "delegate_add_name"):
+            self.take(key)
+        self.resets += 1
+
+    def do_delegate_add_person(self, block: bool) -> None:
+        workspace = self.draft("delegate_add_workspace").strip()
+        user = self.draft("delegate_add_user").strip()
+        label = self.draft("delegate_add_name")
+        if not workspace or not user:
+            self.note = "Enter the workspace or server id and the person's user id."
+            self.changed()
+            return
+
+        def finish() -> None:
+            self.adding = False
+            self._clear_add_drafts()
+
+        self._send("/delegate/people", {
+            "action": "block" if block else "add",
+            "platform": self.add_platform,
+            "workspace_id": workspace,
+            "asker_id": user,
+            "name": label,
+        }, after=finish)
+
+    def do_delegate_clear_note(self, note_id: str = "") -> None:
+        self.asking = ""
+        self._send("/delegate/notes/clear", {"id": note_id} if note_id else {})
+
+    def do_delegate_clear_log(self) -> None:
+        self.asking = ""
+        self._send("/delegate/log/clear", {})
+
+    def do_delegate_reset(self) -> None:
+        self.asking = ""
+        self._send("/delegate/state/reset", {})
+
+    # --- drawing
+
+    def blocks(self) -> tuple:
+        if not self.available:
+            return ()
+        if self.state is None:
+            if self.problem:
+                return (spec.Group("People can ask Harbor", (
+                    spec.Card((spec.Row("People can ask Harbor", self.problem, "bad",
+                                        (button("Check", "delegate_check"),), key="delegate-check"),),
+                              key="delegate-main"),), key="delegate"),)
+            return ()
+        s = self.state
+        cards: list[Any] = []
+        if s.get("state_problem"):
+            cards.append(self._damaged_card(str(s["state_problem"])))
+        cards.append(self._main_card(s))
+        if s.get("enabled"):
+            asks = s.get("asks") or []
+            requests = s.get("requests") or []
+            if asks or requests:
+                cards.append(self._waiting_group(asks, requests))
+            cards.append(self._questions_group(s))
+            cards.append(self._people_group(s))
+            notes = s.get("notes") or []
+            if notes:
+                cards.append(self._notes_group(notes))
+            cards.append(self._log_group(s.get("log") or []))
+        return (spec.Group("People can ask Harbor", tuple(cards), key="delegate"),)
+
+    def _damaged_card(self, problem: str) -> spec.Card:
+        if self.asking == "delegate_reset":
+            return spec.Card((confirm(
+                "Start over?",
+                "Harbor keeps the damaged file aside and starts an empty list. You'll need to allow people again.",
+                "Start over", "delegate_reset"),), key="delegate-damaged")
+        return spec.Card((spec.Row(
+            "Harbor can't read who may ask",
+            f"{problem} The bot answers nobody until you start over.", "bad",
+            (button("Start over…", "ask", "delegate_reset", style="danger", enabled=not self.busy),),
+            key="delegate-damaged"),), key="delegate-damaged")
+
+    def _main_card(self, s: dict) -> spec.Card:
+        enabled = bool(s.get("enabled"))
+        owner = str(s.get("owner_name") or "")
+        sharing = str(s.get("sharing_text") or DELEGATE_SHARING)
+        rows: list[Any] = [
+            spec.Row("Answer questions about your free time",
+                     sharing if enabled else "Off. The bot says nothing until you turn this on.",
+                     controls=(spec.Switch("Answer questions about your free time", enabled,
+                                           ("delegate_enabled",), enabled=not self.busy),),
+                     key="delegate-enabled"),
+        ]
+        if self.note:
+            rows.append(spec.Note(self.note, "bad"))
+        rows.append(spec.Row(
+            "Your first name",
+            f"The bot calls you {owner}." if owner else "Needed before you turn this on.",
+            controls=(
+                spec.Field("delegate_owner_name", "Your first name", "First name",
+                           submit=("delegate_save_name",), reset=self.resets),
+                button("Save", "delegate_save_name", style="primary", enabled=not self.busy),),
+            under=True, key="delegate-owner"))
+        if enabled:
+            for platform in s.get("platforms") or ():
+                pid = str(platform.get("id") or "")
+                label = str(platform.get("label") or pid)
+                p_on = bool(platform.get("enabled"))
+                connected = self._connected(pid)
+                detail = ("Answering people you allow." if p_on else "Off") if connected else f"Connect {label} above first."
+                rows.append(spec.Row(
+                    f"Answer on {label}", detail,
+                    controls=(spec.Switch(f"Answer on {label}", p_on, ("delegate_platform", pid),
+                                          enabled=not self.busy),),
+                    key=f"delegate-platform:{pid}"))
+                if p_on:
+                    in_ch = bool(platform.get("in_channel"))
+                    rows.append(spec.Row(
+                        "Answer in the channel",
+                        "Everyone in the channel sees free or busy answers." if in_ch
+                        else "Only the person who asked sees the answer.",
+                        controls=(spec.Switch(f"Answer in the channel on {label}", in_ch,
+                                              ("delegate_in_channel", pid), enabled=not self.busy, amber=True),),
+                        key=f"delegate-channel:{pid}"))
+            away = bool(s.get("away_today"))
+            rows.append(spec.Row(
+                "Away today",
+                "The bot says you're away today." if away else "Off",
+                controls=(spec.Switch("Away today", away, ("delegate_away",), enabled=not self.busy),),
+                key="delegate-away"))
+            days = int(s.get("horizon_days") or 14)
+            less = ("delegate_horizon", days - 1) if days > DELEGATE_MIN_DAYS else None
+            more = ("delegate_horizon", days + 1) if days < DELEGATE_MAX_DAYS else None
+            rows.append(spec.Row(
+                "How far ahead", f"Free time up to {days} days ahead",
+                controls=(spec.Stepper("Days ahead", f"{days} days", less, more),),
+                key="delegate-horizon"))
+            fallback = bool(s.get("model_fallback"))
+            rows.append(spec.Row(
+                "Understand other wording",
+                "On this computer only. Sees only the question; gives way to Ask." if fallback
+                else "Off. Only the usual wording is understood.",
+                controls=(spec.Switch("Understand other wording", fallback, ("delegate_fallback",),
+                                      enabled=not self.busy),),
+                key="delegate-fallback"))
+        return spec.Card(tuple(rows), key="delegate-main")
+
+    def _waiting_group(self, asks: list[dict], requests: list[dict]) -> spec.Group:
+        rows: list[Any] = []
+        for ask in asks:
+            aid = str(ask.get("id") or "")
+            who = delegate_who(str(ask.get("app") or ""), str(ask.get("asker_id") or ""),
+                               str(ask.get("where") or ""), str(ask.get("name") or ""))
+            rows.append(spec.Row(
+                who, f"Wants to ask: {ask.get('kind') or 'Question'} · {ask.get('when') or ''}".rstrip(" ·"),
+                controls=(
+                    button("Once", "delegate_ask", aid, "once", enabled=not self.busy),
+                    button("Always", "delegate_ask", aid, "always", style="primary", enabled=not self.busy),
+                    button("Never", "delegate_ask", aid, "never", style="danger", enabled=not self.busy),),
+                under=True, key=f"delegate-ask:{aid}"))
+        for req in requests:
+            rid = str(req.get("id") or "")
+            who = delegate_who(str(req.get("app") or ""), str(req.get("asker_id") or ""),
+                               str(req.get("where") or ""), str(req.get("name") or ""))
+            when_str = str(req.get("when") or "")
+            detail = (f"Wants to move their meeting to {when_str}" if req.get("move")
+                      else f"Asks for {int(req.get('minutes') or 0)} minutes, {when_str}")
+            rows.append(spec.Row(
+                who, detail,
+                controls=(
+                    button("Approve", "delegate_request", rid, True, style="primary", enabled=not self.busy),
+                    button("Decline", "delegate_request", rid, False, enabled=not self.busy),),
+                under=True, key=f"delegate-req:{rid}"))
+        return spec.Group("Waiting for you", (spec.Card(tuple(rows), key="delegate-waiting"),), key="delegate-waiting")
+
+    def _questions_group(self, s: dict) -> spec.Group:
+        rows: list[Any] = []
+        for kind in s.get("kinds") or ():
+            kid = str(kind.get("id") or "")
+            label = str(kind.get("label") or kid)
+            rows.append(spec.Row(
+                label,
+                controls=(spec.Switch(label, bool(kind.get("on")), ("delegate_kind", kid),
+                                      enabled=not self.busy, amber=bool(kind.get("acts"))),),
+                key=f"delegate-kind:{kid}"))
+        rows.append(spec.Note("Meetings need a day and a time, and are only added to your calendar after "
+                              "you approve them here (or for someone you let book without asking)."))
+        rows.append(spec.Note("Busy means your calendar and Day blocks added to it. Day plans not on your "
+                              "calendar don't count, and the bot says it can't check when your calendar wasn't read recently."))
+        return spec.Group("What people can ask", (spec.Card(tuple(rows), key="delegate-questions"),),
+                          key="delegate-questions")
+
+    def _people_group(self, s: dict) -> spec.Group:
+        people = s.get("people") or []
+        meetings_on = any(k.get("id") == "request_meeting" and k.get("on") for k in (s.get("kinds") or ()))
+        rows: list[Any] = []
+        if not people:
+            rows.append(spec.Row("Nobody yet", "When someone new asks, they show up here for you to allow.",
+                                 key="delegate-nobody"))
+        for person in people:
+            key = str(person.get("key") or "")
+            who = delegate_who(str(person.get("app") or ""), str(person.get("asker_id") or ""),
+                               str(person.get("where") or ""), str(person.get("name") or ""))
+            if self.asking == f"delegate_remove:{key}":
+                rows.append(confirm(
+                    f"Remove {who}?",
+                    "Anything waiting for them is dropped. If they ask again, they show up here.",
+                    "Remove", "delegate_remove_person", key))
+                continue
+            controls: list[Any] = []
+            if person.get("status") == "approved" and meetings_on:
+                controls.append(spec.Switch("Book without asking", bool(person.get("auto_accept")),
+                                            ("delegate_auto_accept", key), enabled=not self.busy, amber=True))
+            controls.append(button("Remove…", "ask", f"delegate_remove:{key}", style="danger", enabled=not self.busy))
+            rows.append(spec.Row(who, _delegate_person_status(person), controls=tuple(controls),
+                                 under=True, key=f"delegate-person:{key}"))
+        if self.adding:
+            rows += self._add_person_rows(s)
+        else:
+            platform_word = "Discord" if self.add_platform == "discord" else "Slack"
+            rows.append(spec.Row("Add someone", f"By their {platform_word} user id.",
+                                 controls=(button("Add…", "delegate_add_open", True, enabled=not self.busy),),
+                                 key="delegate-add"))
+        return spec.Group("People", (spec.Card(tuple(rows), key="delegate-people"),), key="delegate-people")
+
+    def _add_person_rows(self, s: dict) -> list[Any]:
+        platforms = tuple((str(p["id"]), str(p.get("label") or p["id"]))
+                          for p in (s.get("platforms") or ()) if isinstance(p, dict) and p.get("id"))
+        rows: list[Any] = []
+        if platforms:
+            rows.append(spec.Row("App", controls=(
+                spec.Chips("App", platforms, self.add_platform, ("delegate_add_platform",), not self.busy),),
+                under=True, key="delegate-add-app"))
+        ws_hint = "Server id, or dm" if self.add_platform == "discord" else "Workspace id"
+        rows.append(spec.Field("delegate_add_workspace", "Workspace or server id", ws_hint,
+                               reset=self.resets, wide=True, show_label=True))
+        if self.add_platform == "discord":
+            rows.append(spec.Note("Direct messages to the bot have no server: allow them with “dm”. "
+                                  "Allowing someone in a server doesn't allow their direct messages."))
+        rows.append(spec.Field("delegate_add_user", "Their user id", "User id",
+                               reset=self.resets, wide=True, show_label=True))
+        rows.append(spec.Field("delegate_add_name", "Their name", "Name (optional, for you)",
+                               reset=self.resets, wide=True, show_label=True))
+        rows.append(spec.Controls((
+            button("Allow", "delegate_add_person", False, style="primary", enabled=not self.busy),
+            button("Ignore", "delegate_add_person", True, style="danger", enabled=not self.busy),
+            button("Cancel", "delegate_add_open", False, enabled=not self.busy),)))
+        return rows
+
+    def _notes_group(self, notes: list[dict]) -> spec.Group:
+        rows: list[Any] = []
+        for note in notes:
+            nid = str(note.get("id") or "")
+            who = delegate_who(str(note.get("app") or ""), str(note.get("asker_id") or ""),
+                               str(note.get("where") or ""), str(note.get("name") or ""))
+            detail = "\n".join(x for x in (str(note.get("when") or ""), str(note.get("text") or "")) if x)
+            rows.append(spec.Row(
+                f"From {who}", detail,
+                controls=(button("Clear", "delegate_clear_note", nid, enabled=not self.busy),),
+                key=f"delegate-note:{nid}"))
+        if self.asking == "delegate_clear_notes":
+            rows.append(confirm("Clear every note?", "They can't be brought back.",
+                                "Clear all", "delegate_clear_note", ""))
+        else:
+            rows.append(spec.Note("Notes are what people wrote. Harbor never acts on them."))
+            rows.append(spec.Controls((
+                button("Clear all…", "ask", "delegate_clear_notes", style="danger", enabled=not self.busy),),
+                align="end"))
+        return spec.Group("Notes for you", (spec.Card(tuple(rows), key="delegate-notes"),), key="delegate-notes")
+
+    def _log_group(self, log_lines: list[dict]) -> spec.Group:
+        rows: list[Any] = []
+        if not log_lines:
+            rows.append(spec.Row("Nothing yet", "Every question and what Harbor said shows here.",
+                                 key="delegate-log-empty"))
+        for idx, line in enumerate(log_lines[:DELEGATE_SHOWN_LOG]):
+            who = delegate_who(str(line.get("app") or ""), str(line.get("asker_id") or ""),
+                               "", str(line.get("name") or ""))
+            head = " · ".join(x for x in (str(line.get("when") or ""), who) if x)
+            title = " · ".join(x for x in (str(line.get("kind") or ""), str(line.get("outcome") or "")) if x)
+            parts: list[str] = []
+            if head:
+                parts.append(head)
+            if line.get("shared"):
+                parts.append(f"Shared: {line['shared']}")
+            elif line.get("reason"):
+                parts.append(f"Not shared: {line['reason']}")
+            if line.get("note"):
+                parts.append(f"Their note: {line['note']}")
+            rows.append(spec.Row(title or "Question", "\n".join(parts), key=f"delegate-log:{idx}"))
+        if log_lines:
+            if self.asking == "delegate_clear_log":
+                rows.append(confirm(
+                    "Clear Recent questions?",
+                    "The list is emptied. Notes and the people you allowed stay.",
+                    "Clear all", "delegate_clear_log"))
+            else:
+                rows.append(spec.Controls((
+                    button("Clear all…", "ask", "delegate_clear_log", style="danger", enabled=not self.busy),),
+                    align="end"))
+        return spec.Group("Recent questions", (spec.Card(tuple(rows), key="delegate-log"),), key="delegate-log")

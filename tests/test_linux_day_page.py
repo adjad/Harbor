@@ -1069,7 +1069,8 @@ TESTED = {"toggle_planning", "plan_day", "hours_start", "hours_end", "use_hours"
           "other_day", "other_time", "other_go", "event_cancel", "event_undo", "ck_decide", "ck_complete", "ck_goal",
           "ck_keep", "ck_cancel", "ck_undo", "ck_move", "stale_keep", "stale_delete", "stale_keep_all",
           "hours_move", "hours_keep", "pick", "today", "retry", "toggle_all", "toggle_earlier", "toggle_stale",
-          "none", "open", "link", "report", "bring_back", "ask_cancel", "keep_reminder", "delete_reminder"}
+          "none", "open", "link", "report", "bring_back", "ask_cancel", "keep_reminder", "delete_reminder",
+          "move_missed"}
 
 
 def test_a_button_that_makes_flash_cards_says_so():
@@ -1130,3 +1131,71 @@ def test_a_report_save_answered_after_a_reset_or_a_new_report_writes_nothing(tmp
     assert d.p.report_view() is not None, "the same plan, opened again"
     answers[-1](str(tmp_path / "reopened.json"))
     assert not (tmp_path / "reopened.json").exists()
+
+
+def _missed_scene(kind="task", *, missed=True, offer_offset=3600):
+    """A day with a missed past flexible block and a suggested reschedule slot."""
+    def scene(ctx):
+        made = pv.day_plan(school=False)
+        now = pv.at(12)
+        offer = now + offer_offset if offer_offset is not None else None
+        if kind == "task":
+            made["tasks"].append({
+                "id": "t-missed", "title": "Write summary", "day": pv.DAY, "timezone": "America/Los_Angeles",
+                "kind": "task", "duration_minutes": 45, "priority": 2, "due_ts": None, "pinned_start": None,
+                "status": "active", "revision": 4, "carried_from": None})
+            block = {"id": "task:t-missed", "title": "Write summary", "kind": "task", "task_id": "t-missed",
+                     "start": now - 4500, "end": now - 1800, "warnings": ["Missed its planned slot"],
+                     "missed": missed, "suggested_reschedule_start": offer,
+                     "suggested_reschedule_end": offer + 2700 if offer else None}
+        else:
+            block = {"id": "sug:m1", "title": "Review slides", "kind": "suggestion", "evidence_id": "ev-m1",
+                     "start": now - 4500, "end": now - 1800, "warnings": ["Missed its planned slot"],
+                     "missed": missed, "suggested_reschedule_start": offer,
+                     "suggested_reschedule_end": offer + 2700 if offer else None}
+        made["blocks"].append(block)
+        made["workspace"]["proposed_plan"]["blocks"].append(block)
+        api = pv._use(ctx, made, now=now)
+        api.reply("PATCH", "/assistant/today/tasks/t-missed", made)
+        api.reply("POST", "/assistant/today/tasks", made)
+    return scene
+
+
+def test_missed_task_block_offers_move_to_slot_and_patches_pinned_start():
+    d = Day(_missed_scene("task", missed=True, offer_offset=3600))
+    btn = d.find("move_missed")
+    assert btn is not None and btn.label.startswith("Move to ") and btn.enabled
+    assert "Move this missed block to the next open slot at" in btn.tip
+    assert btn.say.startswith("Move Write summary to ")
+    d.p.do(btn.do)
+    patches = d.sent("PATCH", "/assistant/today/tasks/t-missed")
+    assert len(patches) == 1
+    assert patches[0].body == {"pinned_start": pv.at(12) + 3600, "revision": 4}
+    d.quiet()
+
+
+def test_missed_suggestion_block_offers_move_to_slot_and_keeps_at_exact_start():
+    d = Day(_missed_scene("suggestion", missed=True, offer_offset=5400))
+    btn = d.find("move_missed")
+    assert btn is not None and btn.label.startswith("Move to ") and btn.enabled
+    d.p.do(btn.do)
+    posts = d.sent("POST", "/assistant/today/tasks")
+    assert len(posts) == 1
+    assert posts[0].body["title"] == "Review slides"
+    assert posts[0].body["pinned_start"] == pv.at(12) + 5400
+    assert posts[0].body["duration_minutes"] == 45
+    d.quiet()
+
+
+def test_missed_block_without_future_offer_or_not_missed_has_no_move_button():
+    for kwargs in ({"missed": True, "offer_offset": -60}, {"missed": True, "offer_offset": None},
+                   {"missed": False, "offer_offset": 3600}):
+        d = Day(_missed_scene("task", **kwargs))
+        assert d.find("move_missed") is None
+
+
+def test_missed_task_move_failure_shows_error_on_row():
+    d = Day(_missed_scene("task", missed=True, offer_offset=3600))
+    d.answer("PATCH", "/assistant/today/tasks/t-missed", 500)
+    d.press("move_missed")
+    assert d.trouble() and any("That did not work." in err for err in d.p.errors.values())

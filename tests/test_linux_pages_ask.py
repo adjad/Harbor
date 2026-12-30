@@ -978,3 +978,17 @@ def test_the_microphone_button_stops_the_reading_first(voice):
     voice.spoke({"type": "speaking", "speaking": None})
     voice.toggle()
     assert voice.state == "loading"
+
+
+def test_the_mic_button_sits_left_of_the_ask_composer_away_from_send():
+    """Matches macOS #275: mic leads on the left of the text box, separate from attach/eye/send."""
+    root = Path(__file__).resolve().parents[1] / "linux" / "harbor_shell"
+    chat_src = (root / "kit" / "chat.py").read_text(encoding="utf-8")
+    view_src = (root / "pages" / "ask" / "view.py").read_text(encoding="utf-8")
+    assert "leading: Sequence[Gtk.Widget] = ()" in chat_src
+    pack_line = chat_src[chat_src.index("w.pack(self,"):chat_src.index("keys = Gtk.EventControllerKey")]
+    assert pack_line.index("*leading") < pack_line.index("self.field") < pack_line.index("self.send")
+    composer_call = view_src[view_src.index("self.composer = Composer("):view_src.index("self.commands =")]
+    assert "leading=(self.mic,)" in composer_call
+    assert "tools=(attach, self.eye)" in composer_call
+    assert "self.mic" not in composer_call[composer_call.index("tools="):]

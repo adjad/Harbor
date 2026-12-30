@@ -9,7 +9,7 @@ from ...logic import day_checkin as ck
 from ...logic.day_actions import DayReminderCancel
 from ...logic.day_study import (BlockOutcomeSucceeded, StudyBlockCalendar)
 from ...logic.day_timeline import DayTimeline
-from ...logic.day_types import DayCalendar, NeedsYouRowAction
+from ...logic.day_types import DayCalendar, DayStyle, NeedsYouRowAction
 from ...logic import problem_report
 from . import shapes as s
 from .live import ended, make_cards
@@ -233,18 +233,31 @@ class Actions:
 
     # ---- a row
 
-    def do_keep(self, item_id: str, minutes: int) -> None:
+    def do_keep(self, item_id: str, minutes: int, exact_start: float | None = None) -> None:
         """Keep a suggestion: it becomes the person's task, pinned at its time (or later)."""
         item, plan = self.find(item_id), self.plan
         if item is None or plan is None:
             return
         need, now = self.need(plan, item), self.today.now
-        start = max(item.start + minutes * 60, next_five(now))
+        start = exact_start if exact_start is not None else max(item.start + minutes * 60, next_five(now))
         due = need.due_ts if need is not None and need.due_ts is not None and need.due_ts > now else None
         self.run(item_id, self.today.add(
             item.title, (need.task_kind if need is not None else None) or "task",
             max(5, round((item.end - item.start) / 60)), need.priority if need is not None else 2, due, pinned=start,
             covers=DayTimeline.removal_ids(item)))
+
+    def do_move_missed(self, item_id: str, start: float) -> None:
+        """Move a missed flexible block to the next open slot offered by the planner."""
+        item, plan = self.find(item_id), self.plan
+        if item is None or plan is None:
+            return
+        if item.style == DayStyle.TASK:
+            task = self.task_of(plan, item)
+            if task is not None:
+                self.run(item_id, self.today.edit(task, {"pinned_start": start}))
+            return
+        if item.style == DayStyle.SUGGESTED:
+            self.do_keep(item_id, 0, exact_start=start)
 
     def do_not_today(self, item_id: str) -> None:
         item = self.find(item_id)

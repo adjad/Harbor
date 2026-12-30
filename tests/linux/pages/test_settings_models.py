@@ -7,7 +7,7 @@ from harbor_shell.logic.cloud_words import in_background, until_restart
 from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.cloud import CloudPart, split_address
 from harbor_shell.pages.settings.model import SettingsModel
-from harbor_shell.pages.settings.models import LocalModelPart, ModelsPart, plain_error
+from harbor_shell.pages.settings.models import LocalModelPart, ModelsPart, engine_source_summary, plain_error
 from harbor_shell.pages.settings.privacy import PrivacyPart
 
 OFF = {"enabled": False, "provider": "openai-compatible", "provider_label": "", "base_url": "", "api_prefix": "",
@@ -785,3 +785,45 @@ def test_a_restart_for_everything_turned_on_just_says_it_starts_then():
     ctx, part = cloud({**ON, "roles": ["everything"], "everything": True, "restart_required": True})
     text = said(part)
     assert "The change starts after a restart." in text and "still gets your recent emails" not in text
+
+
+def test_engine_source_summary_clearly_distinguishes_builtin_own_and_cloud():
+    builtin = engine_source_summary(engine(ONE), APP, OFF)
+    assert builtin is not None and builtin[0] == "Built-in engine · active"
+    assert "Harbor's built-in engine (llama.cpp, Model one)" in builtin[1]
+    assert "Ollama, LM Studio or local server" in builtin[1]
+
+    ollama = {**APP, "enabled": True, "base_url": "http://127.0.0.1:11434", "model_id": "qwen2.5", "roles": ["reasoning"]}
+    own = engine_source_summary(engine(ONE), ollama, OFF)
+    assert own is not None and own[0] == "Your own engine · active"
+    assert "Ollama, qwen2.5" in own[1] and "Reasoning" in own[1]
+
+    lmstudio = {**APP, "enabled": True, "base_url": "http://127.0.0.1:1234", "model_id": "llama-3", "roles": ["coding"]}
+    assert "LM Studio, llama-3" in engine_source_summary(engine(), lmstudio, OFF)[1]
+
+    cloud_all = engine_source_summary(engine(ONE), APP, {**ON, "everything": True, "restart_required": True})
+    assert cloud_all is not None and cloud_all[0] == "Cloud model · active"
+    assert "built-in engine is not used" in cloud_all[1] and "Restart Harbor" in cloud_all[1]
+
+    not_ready = engine_source_summary(engine(TWO), APP, OFF)
+    assert not_ready is not None and not_ready[0] == "Built-in engine · not ready"
+
+    none = engine_source_summary({**engine(), "local": False}, APP, OFF)
+    assert none is not None and none[0] == "No engine active"
+
+
+def test_models_page_displays_active_engine_source_header():
+    _, part = shown(ModelsPart, {f"GET {ENGINE}": engine(ONE), f"GET {CLOUD}": OFF,
+                                 "GET /linux/secrets": READY, "GET /inference/local-provider": APP})
+    text = said(part)
+    assert "Active engine" in text and "Built-in engine · active" in text
+    assert "Harbor's built-in engine (llama.cpp)" in text
+    assert "Use your own engine (Ollama, LM Studio, llama.cpp)" in text
+    check_words(part)
+
+    joined = {**APP, "enabled": True, "base_url": "http://127.0.0.1:11434", "model_id": "tiny", "roles": ["reasoning"]}
+    _, part = shown(ModelsPart, {f"GET {ENGINE}": engine(ONE), f"GET {CLOUD}": OFF,
+                                 "GET /linux/secrets": READY, "GET /inference/local-provider": joined})
+    text = said(part)
+    assert "Your own engine · active" in text and "Overrides Harbor's built-in engine" in text
+    check_words(part)
