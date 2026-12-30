@@ -229,7 +229,7 @@ struct NotchSettingsApps: View {
         let blocked = platform.storeReasonKind == "full_disk_access"
         let accessName = PrivacyNames.fullDiskAccess
         let blockedText = PrivacyNames.usesFilesAndFolders
-            ? "Harbor can't read \(platform.label) yet: in Files & Folders › Harbor › +, add ~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared (press ⌘⇧G in the picker)."
+            ? "Harbor can't read \(platform.label) yet: click Find Folder to drag WhatsApp's folder into Files & Folders › Harbor (ⓘ) › + (or show it in Finder)."
             : "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
         return NotchSettingsRow(accessName, help: "Harbor reads \(platform.label)'s own store on this Mac; "
                                 + "macOS asks for \(accessName) first.", detailLines: nil) {
@@ -239,8 +239,19 @@ struct NotchSettingsApps: View {
         } control: {
             HStack(spacing: 6) {
                 if blocked || !platform.connected {
+                    if PrivacyNames.usesFilesAndFolders && platform.id == "whatsapp" {
+                        NotchSettingsChrome.pill("Find Folder…") {
+                            ProtectedFolderHelperController.shared.show(targets: [.whatsapp])
+                            Permissions.openSettingsPaneOnly(Permissions.fullDiskAccessPane)
+                        }
+                        .help("Opens a floating helper with WhatsApp's folder ready to drag into System Settings or reveal in Finder")
+                    }
                     NotchSettingsChrome.pill("Open Privacy Settings") {
-                        Permissions.openSettingsPane(Permissions.fullDiskAccessPane)
+                        if PrivacyNames.usesFilesAndFolders && platform.id == "whatsapp" {
+                            Permissions.openSettingsPaneOnly(Permissions.fullDiskAccessPane)
+                        } else {
+                            Permissions.openSettingsPane(Permissions.fullDiskAccessPane)
+                        }
                     }
                 }
                 if !platform.connected {

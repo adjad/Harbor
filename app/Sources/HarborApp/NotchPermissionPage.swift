@@ -143,7 +143,7 @@ enum NotchPermissionPage {
             switch item {
             case .fullDiskAccess:
                 if PrivacyNames.usesFilesAndFolders {
-                    return "You don't need Full Disk Access. In Files & Folders, click Harbor (ⓘ) › + to add just the folders you want (press ⌘⇧G in the picker): ~/Library/Messages for texts, ~/Library/Mail for Mail when closed, or ~/Library/Group Containers/group.com.apple.notes for Notes when closed. Desktop, Documents and Downloads only cover your files. " + fullDiskAccessNote
+                    return "You don't need Full Disk Access. Click Open System Settings or Find & Add Folders — Harbor keeps a small helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (or click Show to open them in Finder). Desktop, Documents and Downloads only cover your files. " + fullDiskAccessNote
                 }
                 return "macOS has no question for this. In the page that opens, switch on Harbor. " + fullDiskAccessNote
             case .screenRecording:
@@ -162,7 +162,7 @@ enum NotchPermissionPage {
             // System & App Protection Override (where specific apps can be chosen).
             let page: String
             if item == .fullDiskAccess && PrivacyNames.usesFilesAndFolders {
-                page = "You don't need Full Disk Access. In Files & Folders, click Harbor (ⓘ) › + to add just the folders you want (press ⌘⇧G in the picker): ~/Library/Messages for texts, ~/Library/Mail for Mail when closed, or ~/Library/Group Containers/group.com.apple.notes for Notes when closed. Desktop, Documents and Downloads only cover your files."
+                page = "You don't need Full Disk Access. Click Open System Settings or Find & Add Folders — Harbor keeps a small helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (or click Show to open them in Finder). Desktop, Documents and Downloads only cover your files."
             } else if item == .accessibility && PrivacyNames.renamesAccessibility {
                 page = "Harbor is off in System Settings, under \(PrivacyNames.accessibilityWithFormerName). "
                     + "In the page that opens, switch on Harbor."

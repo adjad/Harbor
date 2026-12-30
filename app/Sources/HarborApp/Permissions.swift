@@ -302,7 +302,26 @@ enum Permissions {
 
     /// Every privacy page Harbor opens. Switching Harbor on there can make macOS
     /// offer Quit & Reopen, so Harbor notes it first (PrivacyRelaunch).
+    /// On macOS 27.4+, opening Files & Folders also brings up the floating
+    /// ProtectedFolderHelper beside System Settings so users can drag Messages, Mail
+    /// or Notes straight into Harbor's `+` picker (or reveal them in Finder) without
+    /// manually hunting in hidden `~/Library` folders.
     static func openSettingsPane(_ path: String) {
+        if let url = URL(string: "x-apple.systempreferences:\(path)") {
+            PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
+            stepAside()
+            if !NSWorkspace.shared.open(url) { openFallback(for: path) }
+            if PrivacyRelaunch.isFullDiskAccessPane(path) && PrivacyNames.usesFilesAndFolders {
+                Task { @MainActor in
+                    ProtectedFolderHelperController.shared.showIfNeeded()
+                }
+            }
+        }
+    }
+
+    /// Opens a System Settings pane without spawning a second copy of the folder helper
+    /// (used by the folder helper itself and buttons that already opened it with custom targets).
+    static func openSettingsPaneOnly(_ path: String) {
         if let url = URL(string: "x-apple.systempreferences:\(path)") {
             PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
             stepAside()

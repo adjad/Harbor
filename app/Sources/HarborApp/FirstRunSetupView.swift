@@ -2984,8 +2984,12 @@ struct FirstRunSetupView: View {
             permissionRow(.fullDiskAccess, icon: "envelope.open", title: PrivacyNames.fullDiskAccess,
                           detail: PrivacyNames.usesFilesAndFolders
                               ? OnboardingAccessPage.Row.fullDiskAccess.detail
-                                  + " On macOS 27.4+, you don't need Full Disk Access — add only the folders you want under Files & Folders › Harbor › + (press ⌘⇧G for ~/Library/Messages or ~/Library/Mail)."
+                                  + " On macOS 27.4+, you don't need Full Disk Access — Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (or show them in Finder)."
                               : OnboardingAccessPage.Row.fullDiskAccess.detail)
+            if PrivacyNames.usesFilesAndFolders && permissions.state(.fullDiskAccess) != .allowed {
+                ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
+                    .padding(.horizontal, 4).padding(.bottom, 10)
+            }
             if showsReopenCard {
                 // Back from System Settings with the switch not applied yet: the same card as on
                 // Finish, in place of the Mail note so the step stays short.
@@ -3268,7 +3272,7 @@ struct FirstRunSetupView: View {
                     OnboardingCard(icon: "envelope.open",
                                    title: PrivacyNames.usesFilesAndFolders ? "Files & Folders" : row.title,
                                    detail: PrivacyNames.usesFilesAndFolders
-                                       ? row.detail + " On macOS 27.4+, add just the folders you want under Files & Folders › Harbor › + (no Full Disk Access needed)."
+                                       ? row.detail + " On macOS 27.4+, Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (no Full Disk Access needed)."
                                        : row.detail) {
                         if fda == .allowed {
                             Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
@@ -3283,6 +3287,10 @@ struct FirstRunSetupView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityValue(fda == .allowed ? OnboardingAccessPage.grantedLabel : OnboardingAccessPage.notGrantedLabel)
+                    if PrivacyNames.usesFilesAndFolders && fda != .allowed && fda != .notOnThisMac {
+                        ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
+                            .padding(.horizontal, 4).padding(.bottom, 10)
+                    }
                     if showsReopenCard {
                         reopenCard
                     } else if fda != .allowed && fda != .notOnThisMac {
