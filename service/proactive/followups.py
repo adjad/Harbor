@@ -824,6 +824,8 @@ def mail_app_started() -> float | None:
     """When the user's own Mail.app process started, or None when it isn't
     running or that can't be told. The process's own start time (ps), else the
     first time this service saw that process; a new process starts over."""
+    if hostplatform.IS_LINUX:
+        return None
     try:
         import os
         import subprocess

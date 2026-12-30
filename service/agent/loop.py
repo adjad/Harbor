@@ -1187,12 +1187,16 @@ def _ask_too_long_text(model: str, window: int, short_request: bool,
 
 
 def _ask_window_setting(client) -> str:
-    """Where the person sets the window _ask_too_long_text names: the Linux
-    engine's is pinned, a cloud model's is its connection's Context window."""
-    if _host.IS_LINUX:
-        return ""
+    """Where the person sets the window _ask_too_long_text names: a cloud
+    model's is its connection's Context window; the service-managed Linux engine
+    exposes it in Settings › Models; the launcher-managed Linux engine's is pinned."""
     if getattr(getattr(client, "target", None), "profile", "") == "remote-only":
-        return "Harbor's cloud model settings (Context window)"
+        return _host.say("Harbor's cloud model settings (Context window)")
+    if _host.IS_LINUX:
+        from service.engine.linux import managed as linux_managed
+        if linux_managed():
+            return _host.say("Harbor's Settings › Models")
+        return ""
     return "oMLX's model settings"
 # Room a model-only Ask step always leaves for messages outside the system
 # prefix, and the slack kept on top of what the step must carry when that is
@@ -2067,6 +2071,17 @@ def _blocks() -> list[tuple[frozenset, str]]:
 _AGGREGATE_BLOCK_PREFIX = "- AGGREGATE QUESTIONS"
 
 
+def _adapt_system_for_host(text: str) -> str:
+    """Rewrite macOS-only prompt terms for Linux while keeping macOS text unchanged."""
+    text = _host.say(text)
+    if _host.IS_LINUX:
+        text = text.replace("open it in Mail/Messages", "open it in your mail/messages app")
+        text = text.replace("'open Safari'", "'open Firefox'")
+        text = text.replace("pbpaste/pbcopy", "wl-copy/xclip")
+        text = text.replace("run_shell/pmset", "run_shell/systemctl/loginctl")
+    return text
+
+
 def build_system(offered: set[str], *, planner: bool = False) -> str:
     """The system prompt cut down to the tools actually offered this turn.
 
@@ -2093,9 +2108,9 @@ def build_system(offered: set[str], *, planner: bool = False) -> str:
     # question, which contradicts the plan step's "fewest calls" rule and is
     # the measured over-collection shape (LFM2.5-24B, "whats on my todo list":
     # 7 calls, 5 outside what the question needed).
-    return _host.say("\n".join(text for named, text in _blocks()
-                               if (not named or (named & offered))
-                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
+    return _adapt_system_for_host("\n".join(text for named, text in _blocks()
+                                            if (not named or (named & offered))
+                                            and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 
 def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = False) -> str:
@@ -2107,9 +2122,9 @@ def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = Fal
     engine has cached for this turn and re-prefills everything, so the rules
     for newly loaded tools travel with the discovery receipt instead and the
     system message stays exactly as step 0 sent it."""
-    return _host.say("\n".join(text for named, text in _blocks()
-                               if named and (named & offered) and not (named & sent)
-                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
+    return _adapt_system_for_host("\n".join(text for named, text in _blocks()
+                                            if named and (named & offered) and not (named & sent)
+                                            and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 def explicit_skill_named(text: str) -> bool:
     """Whether `text` names an enabled skill as @name or $name, as a word of its

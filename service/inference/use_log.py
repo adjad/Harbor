@@ -365,6 +365,9 @@ def delete_all() -> int:
 
 
 def _exclude_from_backup(path: Path) -> None:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return
     try:
         subprocess.run(["/usr/bin/tmutil", "addexclusion", str(path)], timeout=5,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

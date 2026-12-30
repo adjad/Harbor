@@ -15,6 +15,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
 
+from service import hostplatform
 from service.inference import power_tier
 
 router = APIRouter()
@@ -23,7 +24,10 @@ router = APIRouter()
 def _native_only(request: Request) -> None:
     """A dependency, so it refuses before the body is even parsed."""
     if "origin" in request.headers:
-        raise HTTPException(403, "Change this from Harbor's notch.")
+        detail = hostplatform.say("Change this from Harbor's notch.")
+        if hostplatform.IS_LINUX and "notch" in detail.lower():
+            detail = "Change this from Harbor's Settings."
+        raise HTTPException(403, detail)
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")

@@ -136,6 +136,10 @@ def _pick(value, allowed: tuple[str, ...]) -> str:
 # --- paths -----------------------------------------------------------------------------------
 
 
+def _is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
 @dataclass
 class Paths:
     brief_dir: Path
@@ -146,6 +150,8 @@ class Paths:
     @classmethod
     def default(cls) -> "Paths":
         moe = Path(os.environ["HARBOR_HOME"]).expanduser() if os.environ.get("HARBOR_HOME") else Path.home() / ".moe"
+        if _is_linux():
+            return cls(brief_dir=moe / "proactive", mail_index=None, chat_db=None, out_dir=moe / "diagnostics")
         home = Path.home()
         mail = None
         try:
@@ -162,12 +168,13 @@ def access_problems(paths: Paths) -> list[str]:
     """The sources that exist but can't be read (Full Disk Access). Mail's folder
     itself is unreadable without it, so a hidden Envelope Index counts too."""
     problems = []
-    mail_root = Path.home() / "Library/Mail"
-    if paths.mail_index is None and mail_root.exists():
-        try:
-            os.listdir(mail_root)
-        except OSError:
-            problems.append("Mail")
+    if not _is_linux():
+        mail_root = Path.home() / "Library/Mail"
+        if paths.mail_index is None and mail_root.exists():
+            try:
+                os.listdir(mail_root)
+            except OSError:
+                problems.append("Mail")
     for name, path in (("Mail", paths.mail_index), ("Messages", paths.chat_db)):
         if path is None or name in problems:
             continue
