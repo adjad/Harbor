@@ -25,6 +25,7 @@ struct AccessProbeChecks {
         reopenPromptPane()
         relaunch()
         names()
+        folderTargets()
         print("AccessProbeChecks: \(count) checks passed")
     }
 
@@ -212,5 +213,38 @@ struct AccessProbeChecks {
         check(N.fullDiskAccessPane(for: v(27, 3)).hasSuffix("?Privacy_AllFiles")
                 && N.fullDiskAccessPane(for: v(27, 4)).hasSuffix("?Privacy_FilesAndFolders"),
               "macOS 27.4+ opens Privacy_FilesAndFolders instead of blocked Privacy_AllFiles")
+    }
+
+    static func folderTargets() {
+        let home = URL(fileURLWithPath: "/Users/synthetic", isDirectory: true)
+        check(Store.messages.expandedFolderPath(home: home) == "/Users/synthetic/Library/Messages",
+              "Messages expanded folder path has no unexpanded tilde")
+        check(Store.mail.expandedFolderPath(home: home) == "/Users/synthetic/Library/Mail",
+              "Mail expanded folder path has no unexpanded tilde")
+        check(Store.notes.expandedFolderPath(home: home)
+                == "/Users/synthetic/Library/Group Containers/group.com.apple.notes",
+              "Notes expanded folder path resolves cleanly")
+        check(ProtectedFolderTarget.whatsapp.expandedPath(home: home)
+                == "/Users/synthetic/Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
+              "WhatsApp expanded folder path resolves cleanly")
+
+        // Reveal URL falls back to closest existing ancestor when a store folder is missing.
+        let existingAll: (String) -> Bool = { _ in true }
+        check(ProtectedFolderTarget.store(.mail).revealURL(home: home, exists: existingAll).path
+                == "/Users/synthetic/Library/Mail",
+              "revealURL returns exact folder when present")
+        let onlyLibrary: (String) -> Bool = { $0 == "/Users/synthetic/Library" }
+        check(ProtectedFolderTarget.store(.notes).revealURL(home: home, exists: onlyLibrary).path
+                == "/Users/synthetic/Library",
+              "revealURL falls back to ~/Library when Notes container and Group Containers are absent")
+
+        // Target ordering puts refused/needed folders ahead of already-readable ones and omits missing stores.
+        let emptyTargets = ProtectedFolderTarget.targets(forReading: .empty)
+        check(emptyTargets == [.store(.messages), .store(.mail), .store(.notes)],
+              "empty probe offers all three Apple stores")
+        let partialReading = AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .refused, .notes: .missing])
+        let ordered = ProtectedFolderTarget.targets(forReading: partialReading)
+        check(ordered == [.store(.mail), .store(.messages)],
+              "refused stores come first, readable stay visible for progress, missing stores omitted")
     }
 }

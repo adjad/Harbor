@@ -17,8 +17,6 @@ struct NotchPermissionsView: View {
     /// first), not 0: it is learned a pass after the first layout, and from 0 the
     /// scroll's first cap was too tall, so the page drew taller for a frame and shrank.
     @State private var titleHeight: CGFloat = NotchPermissionsView.startingTitleHeight
-    /// Which protected folder path was just copied on macOS 27.4+, for brief feedback.
-    @State private var copiedFolderStore: AccessProbe.Store?
 
     /// The title row's height as last measured, kept for the app's lifetime only.
     private static var lastTitleHeight: CGFloat?
@@ -124,7 +122,7 @@ struct NotchPermissionsView: View {
                     .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 if PrivacyNames.usesFilesAndFolders {
-                    folderCopyBar(stores: unreadable)
+                    ProtectedFolderInlineBar(stores: unreadable, compact: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -247,7 +245,7 @@ struct NotchPermissionsView: View {
                 .padding(.top, 4)
             }
             if item == .fullDiskAccess && PrivacyNames.usesFilesAndFolders && access.state(.fullDiskAccess) != .allowed {
-                folderCopyBar(stores: AccessProbe.Store.allCases)
+                ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: true)
                     .padding(.top, 4)
             }
             if NotchPermissionPage.canStartOver(item, access.state(item), unanswered: access.unanswered[item] == true,
@@ -278,28 +276,6 @@ struct NotchPermissionsView: View {
                 button.keyboardShortcut(.defaultAction)
             } else {
                 button
-            }
-        }
-    }
-
-    /// One-click path copy buttons for macOS 27.4+ Files & Folders › Harbor › + (⌘⇧G).
-    private func folderCopyBar(stores: [AccessProbe.Store]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                ForEach(stores, id: \.self) { store in
-                    let copied = copiedFolderStore == store
-                    NotchSettingsChrome.pill(copied ? "Copied \(store.label) ✓" : "Copy \(store.copyLabel)", primary: false) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(store.folderPath, forType: .string)
-                        copiedFolderStore = store
-                    }
-                    .help("Copies \(store.folderPath) — press ⌘⇧G in the Files & Folders picker to paste")
-                }
-            }
-            if let store = copiedFolderStore, stores.contains(store) {
-                Text("Copied \(store.folderPath) — in Files & Folders, click Harbor (ⓘ) › + then press ⌘⇧G and paste.")
-                    .font(.harbor(.caption)).foregroundStyle(Theme.good)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

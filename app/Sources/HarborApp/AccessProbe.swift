@@ -30,17 +30,57 @@ enum AccessProbe {
             }
         }
 
-        /// The protected folder a user can grant individually in macOS 27.4+
-        /// Privacy & Security › Files & Folders (without enabling Full Disk Access).
-        var folderPath: String {
+        /// Relative path inside the user's home directory.
+        var relativeFolderPath: String {
             switch self {
-            case .messages: return "~/Library/Messages"
-            case .mail: return "~/Library/Mail"
-            case .notes: return "~/Library/Group Containers/group.com.apple.notes"
+            case .messages: return "Library/Messages"
+            case .mail: return "Library/Mail"
+            case .notes: return "Library/Group Containers/group.com.apple.notes"
             }
         }
 
-        /// Short button label for copying this store's folder path.
+        /// The protected folder a user can grant individually in macOS 27.4+
+        /// Privacy & Security › Files & Folders (without enabling Full Disk Access).
+        var folderPath: String { "~/" + relativeFolderPath }
+
+        /// Expanded file URL for drag-and-drop and Finder reveal (never unexpanded `~`).
+        func expandedFolderURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+            home.appendingPathComponent(relativeFolderPath, isDirectory: true)
+        }
+
+        /// Fully expanded POSIX path for clipboard fallback (works anywhere paths are pasted).
+        func expandedFolderPath(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+            expandedFolderURL(home: home).path
+        }
+
+        /// Actual folder name the user sees highlighted in Finder.
+        var folderDisplayName: String {
+            switch self {
+            case .messages: return "Messages"
+            case .mail: return "Mail"
+            case .notes: return "group.com.apple.notes"
+            }
+        }
+
+        /// Plain-English summary of what granting this folder unlocks.
+        var purposeSummary: String {
+            switch self {
+            case .messages: return "Texts & iMessages"
+            case .mail: return "Apple Mail when closed"
+            case .notes: return "Apple Notes when closed"
+            }
+        }
+
+        /// SF Symbol matching this store.
+        var symbol: String {
+            switch self {
+            case .messages: return "message.fill"
+            case .mail: return "envelope.fill"
+            case .notes: return "note.text"
+            }
+        }
+
+        /// Short button label for this store's folder.
         var copyLabel: String {
             switch self {
             case .messages: return "Messages folder"
@@ -193,9 +233,111 @@ enum AccessProbe {
         let list = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
         if usesFilesAndFolders {
             return "Harbor can read your allowed folders, but not \(list). You don't need Full Disk Access — "
-                + "add only the folders you want in Files & Folders › Harbor › + (press ⌘⇧G to enter a path)."
+                + "use Find & Add Folders to drag them into Files & Folders › Harbor › +, or show them in Finder."
         }
         return "Harbor can read some of your Mac but not \(list). Choose All Files in the page that opens."
+    }
+}
+
+/// A macOS 27.4+ protected folder target that Harbor can reveal in Finder,
+/// expose as a draggable folder card, or copy as an expanded absolute path.
+/// Pure Foundation model so it compiles standalone in AccessProbeChecks.
+enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
+    case store(AccessProbe.Store)
+    case whatsapp
+
+    var id: String {
+        switch self {
+        case .store(let store): return store.rawValue
+        case .whatsapp: return "whatsapp"
+        }
+    }
+
+    var store: AccessProbe.Store? {
+        if case .store(let store) = self { return store }
+        return nil
+    }
+
+    var label: String {
+        switch self {
+        case .store(let store): return store.label
+        case .whatsapp: return "WhatsApp"
+        }
+    }
+
+    var folderDisplayName: String {
+        switch self {
+        case .store(let store): return store.folderDisplayName
+        case .whatsapp: return "group.net.whatsapp.WhatsApp.shared"
+        }
+    }
+
+    var purpose: String {
+        switch self {
+        case .store(let store): return store.purposeSummary
+        case .whatsapp: return "Local WhatsApp chats (read-only)"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .store(let store): return store.symbol
+        case .whatsapp: return "bubble.left.and.bubble.right.fill"
+        }
+    }
+
+    var relativeFolderPath: String {
+        switch self {
+        case .store(let store): return store.relativeFolderPath
+        case .whatsapp: return "Library/Group Containers/group.net.whatsapp.WhatsApp.shared"
+        }
+    }
+
+    var displayPath: String { "~/" + relativeFolderPath }
+
+    func expandedURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent(relativeFolderPath, isDirectory: true)
+    }
+
+    func expandedPath(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        expandedURL(home: home).path
+    }
+
+    /// URL to hand to Finder's `activateFileViewerSelecting`: the folder itself if it
+    /// exists, otherwise its closest existing ancestor (e.g. `~/Library`), so Reveal
+    /// in Finder always opens somewhere helpful instead of failing silently. Pure.
+    func revealURL(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                   exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> URL {
+        let target = expandedURL(home: home)
+        if exists(target.path) { return target }
+        let parent = target.deletingLastPathComponent()
+        if exists(parent.path) { return parent }
+        let library = home.appendingPathComponent("Library", isDirectory: true)
+        return exists(library.path) ? library : home
+    }
+
+    static var defaultAppleTargets: [ProtectedFolderTarget] {
+        AccessProbe.Store.allCases.map { .store($0) }
+    }
+
+    static func targets(for stores: [AccessProbe.Store]) -> [ProtectedFolderTarget] {
+        stores.map { .store($0) }
+    }
+
+    /// Ordered for the helper UI: folders still needing access first, then already-allowed
+    /// ones so progress is visible. Omits stores that do not exist on this Mac when at least
+    /// one store is present; falls back to all three Apple stores before the first probe. Pure.
+    static func targets(forReading reading: AccessProbe.Reading) -> [ProtectedFolderTarget] {
+        guard !reading.outcomes.isEmpty else { return defaultAppleTargets }
+        let present = AccessProbe.Store.allCases.filter { reading.outcomes[$0] != .missing }
+        guard !present.isEmpty else { return defaultAppleTargets }
+        let ordered = present.sorted { lhs, rhs in
+            let lNeeds = reading.outcomes[lhs] != .readable
+            let rNeeds = reading.outcomes[rhs] != .readable
+            if lNeeds != rNeeds { return lNeeds }
+            return lhs < rhs
+        }
+        return ordered.map { .store($0) }
     }
 }
 
