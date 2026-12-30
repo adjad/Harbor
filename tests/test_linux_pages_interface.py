@@ -107,11 +107,14 @@ def test_the_fake_service_records_calls_and_can_answer_late():
 def test_a_cancelled_stream_says_nothing_more():
     ctx, seen = FakeContext(), []
     handle = ctx.api.stream("/agent", {}, seen.append, lambda *_: seen.append("done"))
+    assert handle.method == "POST" and ctx.api.calls[-1].http_method == "POST"
     handle.send({"type": "text", "text": "a"})
     handle.cancel()
     handle.send({"type": "text", "text": "b"})
     handle.finish()
     assert seen == [{"type": "text", "text": "a"}]
+    get_handle = ctx.api.stream("/research/jobs/j1/events?after=0", None, seen.append, method="GET")
+    assert get_handle.method == "GET" and ctx.api.calls[-1].http_method == "GET"
 
 
 def test_showing_hiding_events_and_timers():
