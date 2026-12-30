@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from . import spec
 from .accounts import Part, button, confirm, unreachable, waiting
-from .cloud import EVERYTHING, CloudPart
+from .cloud import EVERYTHING, PROVIDERS, CloudPart
 from .extras import size_words
 
 AUTO = "auto"
@@ -48,6 +48,97 @@ def no_room(engine: dict, model: dict) -> str:
     if free is None or needed <= free:
         return ""
     return f"It needs {gigabytes(needed)} of free space, and there is {gigabytes(free)}."
+
+
+def _local_app_label(base_url: str) -> str:
+    """Friendly label for the user's own local inference server."""
+    url = (base_url or "").strip().lower()
+    if ":11434" in url:
+        return "Ollama"
+    if ":1234" in url:
+        return "LM Studio"
+    if ":8080" in url:
+        return "llama.cpp"
+    return "local server"
+
+
+def _cloud_provider_name(cloud: dict) -> str:
+    label = str(cloud.get("provider_label") or "").strip()
+    if label:
+        return label
+    provider = str(cloud.get("provider") or "")
+    if provider in PROVIDERS:
+        return PROVIDERS[provider][0]
+    return "your cloud provider"
+
+
+def engine_source_summary(local_engine: dict | None, local_app: dict | None,
+                          cloud: dict | None) -> tuple[str, str, str] | None:
+    """Plain-language (badge, detail, tone) separating Harbor's built-in engine (llama.cpp),
+    the user's own local engine (Ollama / LM Studio / local server), and a cloud model. Pure."""
+    cloud_on = bool(cloud) and bool(cloud.get("enabled"))
+    cloud_all = cloud_on and bool(cloud.get("everything"))
+    app_on = bool(local_app) and bool(local_app.get("enabled"))
+    local_known = isinstance(local_engine, dict)
+    local_possible = local_known and bool(local_engine.get("local"))
+    active_model = next((m for m in (local_engine or {}).get("models", ()) if m.get("in_use")), None) \
+        if local_possible else None
+
+    if cloud_all:
+        who = _cloud_provider_name(cloud)
+        model_id = str(cloud.get("model_id") or "").strip()
+        model_part = f" ({model_id})" if model_id else ""
+        detail = f"Using cloud model from {who}{model_part} for all of Harbor's work — Harbor's built-in engine is not used."
+        if cloud.get("restart_required"):
+            detail += " Restart Harbor for this change to take effect."
+        return ("Cloud model · active", detail, "plain")
+
+    if app_on:
+        app_label = _local_app_label(str(local_app.get("base_url") or ""))
+        model_id = str(local_app.get("model_id") or "").strip()
+        uses = [words for use, words in APP_USES if use in (local_app.get("roles") or ())]
+        uses_text = ", ".join(uses) or "selected roles"
+        what = f"{app_label}, {model_id}" if model_id else app_label
+        if active_model is not None:
+            detail = (f"Using your own engine ({what}) for {uses_text} — other local work uses Harbor's "
+                      "built-in engine (llama.cpp).")
+        else:
+            detail = f"Using your own engine ({what}) for {uses_text}."
+        return ("Your own engine · active", detail, "good")
+
+    if local_possible and active_model is not None:
+        label = str(active_model.get("label") or active_model.get("id") or "local model")
+        if cloud_on:
+            who = _cloud_provider_name(cloud)
+            detail = (f"Using Harbor's built-in engine (llama.cpp, {label}) on this computer — "
+                      f"{who} handles your selected cloud roles.")
+        else:
+            detail = (f"Using Harbor's built-in engine (llama.cpp, {label}) on this computer — "
+                      "separate from any Ollama, LM Studio or local server you run.")
+        return ("Built-in engine · active", detail, "good")
+
+    if local_possible:
+        if cloud_on:
+            who = _cloud_provider_name(cloud)
+            detail = (f"Using cloud model from {who}. Harbor's built-in engine (llama.cpp) has no "
+                      "model downloaded yet.")
+            return ("Cloud model · active", detail, "good")
+        return ("Built-in engine · not ready",
+                "Set to Harbor's built-in engine (llama.cpp), with no model downloaded yet.", "muted")
+
+    if local_known and not local_possible:
+        if cloud_on:
+            who = _cloud_provider_name(cloud)
+            model_id = str(cloud.get("model_id") or "").strip()
+            model_part = f" ({model_id})" if model_id else ""
+            return ("Cloud model · active",
+                    f"Using cloud model from {who}{model_part}. This computer can't run Harbor's built-in engine.",
+                    "good")
+        return ("No engine active",
+                "This computer can't run Harbor's built-in engine. Connect your own local server or a cloud provider below.",
+                "warn")
+
+    return None
 
 
 class LocalModelPart(Part):
@@ -155,7 +246,7 @@ class LocalModelPart(Part):
         return spec.Spinner(self.busy) if self.busy and self.target == target else None
 
     def _head(self) -> spec.Row:
-        title = "The model on this computer"
+        title = "Harbor's built-in engine (llama.cpp)"
         if self.ready:
             return spec.Row(title, "What you ask it stays on this computer.")
         return spec.Row(title, "None yet. Download one to keep what you ask on this computer.")
@@ -360,7 +451,7 @@ class LocalAppPart(Part):
         if self.settings["enabled"]:
             return (spec.Card(tuple(self._connected()), key="local-app"),)
         name = "local_more"
-        return (spec.More("Use a model from another app", name in self.open, ("more", name),
+        return (spec.More("Use your own engine (Ollama, LM Studio, llama.cpp)", name in self.open, ("more", name),
                           (spec.Card(tuple(self._form()), key="local-app"),)),)
 
     def _connected(self) -> list[Any]:
@@ -369,8 +460,11 @@ class LocalAppPart(Part):
                             "stay as they are.", "Disconnect", "local_disconnect")]
         uses = [words for use, words in APP_USES if use in self.settings["roles"]]
         control = spec.Spinner(self.busy) if self.busy else button("Disconnect", "ask", "local_disconnect")
-        rows: list[Any] = [spec.Row("A model from another app", f"{self.settings['model_id']}. Used for "
-                                    f"{', '.join(uses) or 'nothing yet'}.", controls=(control,))]
+        rows: list[Any] = [
+            spec.Row("A model from another app", f"{self.settings['model_id']}. Used for "
+                     f"{', '.join(uses) or 'nothing yet'}.", controls=(control,)),
+            spec.Note("Overrides Harbor's built-in engine for the roles above."),
+        ]
         return [*rows, spec.Note(self.problem, "bad")] if self.problem else rows
 
     def _form(self) -> list[Any]:
@@ -420,7 +514,12 @@ class ModelsPart(Part):
         super().changed()
 
     def blocks(self) -> tuple:
+        summary = engine_source_summary(self.local.engine, self.app.settings, self.cloud.settings)
+        source = (spec.Card((spec.Row("Active engine", summary[1], summary[2],
+                                      controls=(spec.Text(summary[0], "footnote", summary[2]),),
+                                      key="engine-source"),), key="engine-source"),) if summary else ()
         note = (spec.Note("The cloud model does all of Harbor's work now, so these aren't used."),) \
             if self.cloud.everything else ()
-        return (spec.Group("On this computer", (*note, *self.local.blocks(), *self.app.blocks())),
+        return (*source,
+                spec.Group("On this computer", (*note, *self.local.blocks(), *self.app.blocks())),
                 spec.Group("In the cloud", self._cloud_blocks()))

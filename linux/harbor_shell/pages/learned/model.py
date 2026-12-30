@@ -6,6 +6,8 @@ a change. Typed text lives in drafts, which a refresh never touches until the pe
 """
 from __future__ import annotations
 
+import os
+import re
 import time
 from datetime import datetime
 from typing import Any
@@ -39,6 +41,63 @@ USAGE_PHRASES = {"brief": "your brief", "calendar": "checking your calendar", "r
 SAVE_FAILED = "That didn't save. Your changes are still here; try again."
 PROFILE_OFFLINE = "Harbor didn't answer, so your answers can't be shown yet. Nothing has changed."
 FORGET_HABITS = "Forgot what Harbor learned."
+MIRROR_NOTE = ("Facts learned from mail are never mirrored. Lines you add without a harbor id are not kept. "
+               "With two-way sync on, anyone who can change these files can change what Harbor remembers.")
+BACKFILL_MIN, BACKFILL_MAX, BACKFILL_STEP = 1, 100, 5
+
+
+def _linux_words(text: str) -> str:
+    """Keep wording natural on Linux when a shared service sentence names a Mac."""
+    text = re.sub(r"\b(?:your|this) Mac\b", "this computer", text)
+    text = re.sub(r"\bon a Mac\b", "on this computer", text)
+    return text
+
+
+def _abbreviate_home(path: str) -> str:
+    home = os.path.expanduser("~")
+    if path == home:
+        return "~"
+    if path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+def mirror_sync_line(mirror: dict) -> str:
+    """Last sync status line for the Markdown mirror card, or '' when none yet."""
+    problem = str(mirror.get("error") or "").strip()
+    if problem:
+        return _linux_words(problem)
+    when_ts = mirror.get("last_sync")
+    if when_ts is None:
+        return ""
+    try:
+        clock = study.clock(datetime.fromtimestamp(float(when_ts)), study.uses_24h())
+    except (OverflowError, ValueError, OSError, TypeError):
+        return ""
+    parts = [f"Last synced {clock}"]
+    edited = int(mirror.get("edited") or 0)
+    forgot = int(mirror.get("forgot") or 0)
+    if edited > 0:
+        parts.append(f"{edited} corrected from the files")
+    if forgot > 0:
+        parts.append(f"{forgot} forgotten from the files")
+    held = [str(h) for h in (mirror.get("held") or ()) if h]
+    if held:
+        parts.append(f"{', '.join(held)} lost most of its lines at once, so nothing was forgotten")
+    skipped = [str(s) for s in (mirror.get("skipped") or ()) if s]
+    if skipped:
+        parts.append(skipped[0] if len(skipped) == 1 else f"{skipped[0]} (and {len(skipped) - 1} more)")
+    return " · ".join(parts)
+
+
+def memory_overview_summary(overview: dict | None) -> str:
+    """Plain-language breakdown of remembered facts by group from GET /memory/overview."""
+    if not isinstance(overview, dict):
+        return ""
+    groups = [g for g in (overview.get("groups") or ()) if isinstance(g, dict) and int(g.get("total") or 0) > 0]
+    if not groups:
+        return ""
+    return " · ".join(f"{g.get('title') or g.get('key')}: {int(g['total'])}" for g in groups)
 
 
 def when(ts: float) -> str:
@@ -96,6 +155,13 @@ class LearnedModel(spec.Model):
         self.filters = {"facts": "active", "review": "proposed"}
         self.query = ""
         self.memory: dict = {}
+        self.storage: dict | None = None
+        self.overview: dict | None = None
+        self.mirror: dict | None = None
+        self.mirror_busy = False
+        self.mirror_error = ""
+        self.backfill_sessions = 20
+        self.backfill_note = ""
         self.details: dict[int, dict] = {}
         self.editing = 0
         self.list_token = 0
@@ -335,7 +401,29 @@ class LearnedModel(spec.Model):
                 self.memory = data
                 self.changed()
 
+        def got_storage(code: int, data: Any) -> None:
+            if 200 <= code < 300 and isinstance(data, dict):
+                self.storage = data
+                self.changed()
+
+        def got_overview(code: int, data: Any) -> None:
+            if token == self.list_token and 200 <= code < 300 and isinstance(data, dict):
+                self.overview = data
+                if isinstance(data.get("storage"), dict) and self.storage is None:
+                    self.storage = data["storage"]
+                self.changed()
+
+        def got_mirror(code: int, data: Any) -> None:
+            if 200 <= code < 300 and isinstance(data, dict) and "enabled" in data:
+                self.mirror = data
+                self.mirror_error = ""
+                self.changed()
+
         self.ctx.api.get("/memory/status", None, got_status)
+        self.ctx.api.get("/memory/storage", None, got_storage)
+        if scope == "facts":
+            self.ctx.api.get("/memory/overview?limit=50", None, got_overview)
+            self.ctx.api.get("/memory/mirror", None, got_mirror)
         self.ctx.api.get(path, None, got_facts)
 
     def do_filter(self, value: str) -> None:
@@ -434,6 +522,161 @@ class LearnedModel(spec.Model):
             self.changed()
 
         self.ctx.api.post("/memory/capture", {"enabled": bool(on)}, got)
+
+    # --- Markdown mirror ----------------------------------------------------------------------
+
+    def _mirror_put(self, body: dict, *, on_conflict_vault: bool = False) -> None:
+        if self.mirror_busy:
+            return
+        self.mirror_busy, self.mirror_error = True, ""
+
+        def done(code: int, data: Any) -> None:
+            self.mirror_busy = False
+            if 200 <= code < 300 and isinstance(data, dict) and "enabled" in data:
+                self.mirror, self.mirror_error = data, ""
+            elif code == 409 and on_conflict_vault:
+                self._reload_mirror(ask_plaintext=True)
+            else:
+                self.mirror_error = _linux_words(spec.problem(code, data))
+            self.changed()
+
+        self.ctx.api.put("/memory/mirror", body, done)
+        self.changed()
+
+    def _reload_mirror(self, *, ask_plaintext: bool = False) -> None:
+        def got(code: int, data: Any) -> None:
+            if 200 <= code < 300 and isinstance(data, dict) and "enabled" in data:
+                self.mirror = data
+                if ask_plaintext and data.get("vault"):
+                    self.mirror_error = ""
+                    self.asking = "mirror_plaintext"
+            self.changed()
+
+        self.ctx.api.get("/memory/mirror", None, got)
+
+    def do_mirror_toggle(self, on: bool) -> None:
+        if self.mirror is None or self.mirror_busy:
+            return
+        if on:
+            if self.mirror.get("vault"):
+                self.asking = "mirror_plaintext"
+                self.changed()
+                return
+            self._mirror_put({"enabled": True}, on_conflict_vault=True)
+        else:
+            self.asking = "mirror_off"
+            self.changed()
+
+    def do_mirror_enable_plaintext(self) -> None:
+        self.asking = ""
+        self._mirror_put({"enabled": True, "acknowledge_plaintext": True})
+
+    def do_mirror_disable(self, remove_files: bool) -> None:
+        self.asking = ""
+        body: dict[str, Any] = {"enabled": False}
+        if remove_files:
+            body["remove_files"] = True
+        self._mirror_put(body)
+
+    def do_mirror_two_way(self, on: bool) -> None:
+        self._mirror_put({"two_way": bool(on)})
+
+    def do_mirror_folder(self) -> None:
+        if self.mirror_busy:
+            return
+
+        def picked(path: str | None) -> None:
+            if path:
+                self._mirror_put({"folder": path})
+
+        self.ctx.choose_folder("Choose where Harbor mirrors your memory as Markdown files", picked)
+
+    def do_mirror_sync(self) -> None:
+        if self.mirror_busy:
+            return
+        self.mirror_busy, self.mirror_error = True, ""
+
+        def done(code: int, data: Any) -> None:
+            self.mirror_busy = False
+            if 200 <= code < 300 and isinstance(data, dict):
+                if isinstance(data.get("status"), dict):
+                    self.mirror = data["status"]
+                else:
+                    self._reload_mirror()
+                if data.get("ok") is False and data.get("error"):
+                    self.mirror_error = _linux_words(str(data["error"]))
+                else:
+                    self.mirror_error = ""
+            else:
+                self.mirror_error = _linux_words(spec.problem(code, data))
+            self.changed()
+
+        self.ctx.api.post("/memory/mirror/sync", {}, done)
+        self.changed()
+
+    # --- Backfill & queue retry ---------------------------------------------------------------
+
+    def do_backfill_sessions(self, count: int) -> None:
+        self.backfill_sessions = max(BACKFILL_MIN, min(BACKFILL_MAX, int(count)))
+        self.changed()
+
+    def do_backfill_start(self) -> None:
+        if self.busy:
+            return
+        self.busy, self.backfill_note = True, ""
+
+        def done(code: int, data: Any) -> None:
+            self.busy = False
+            if 200 <= code < 300 and isinstance(data, dict):
+                self.memory, self.notice = data, ""
+                queued = int(data.get("queued") or 0)
+                self.backfill_note = (
+                    f"Queued {queued} turn{'' if queued == 1 else 's'} from older conversations for review."
+                    if queued else "No unindexed turns were found in those conversations.")
+            else:
+                self._fail(code, data)
+            self.changed()
+
+        self.ctx.api.post("/memory/backfill", {"sessions": self.backfill_sessions}, done)
+        self.changed()
+
+    def do_backfill_cancel(self) -> None:
+        if self.busy:
+            return
+        self.busy, self.backfill_note = True, ""
+
+        def done(code: int, data: Any) -> None:
+            self.busy = False
+            if 200 <= code < 300 and isinstance(data, dict):
+                self.memory, self.notice = data, ""
+                cancelled = int(data.get("cancelled") or 0)
+                self.backfill_note = (
+                    f"Cancelled {cancelled} pending backfill turn{'' if cancelled == 1 else 's'}."
+                    if cancelled else "No pending backfill turns to cancel.")
+            else:
+                self._fail(code, data)
+            self.changed()
+
+        self.ctx.api.post("/memory/backfill/cancel", {}, done)
+        self.changed()
+
+    def do_memory_retry(self) -> None:
+        if self.busy:
+            return
+        self.busy, self.backfill_note = True, ""
+
+        def done(code: int, data: Any) -> None:
+            self.busy = False
+            if 200 <= code < 300 and isinstance(data, dict):
+                self.memory, self.notice = data, ""
+                retried = int(data.get("retried") or 0)
+                self.backfill_note = f"Retried {retried} failed job{'' if retried == 1 else 's'}."
+            else:
+                self._fail(code, data)
+            self.changed()
+
+        self.ctx.api.post("/memory/retry", {}, done)
+        self.changed()
 
     # --- Habits --------------------------------------------------------------------------------
 
@@ -641,10 +884,110 @@ class LearnedModel(spec.Model):
 
     # facts
 
+    def _storage_card(self) -> list[Any]:
+        if not self.storage:
+            return []
+        line = _linux_words(str(self.storage.get("line") or "Stored locally on this computer"))
+        detail = "Encrypted at rest in HarborVault." if self.storage.get("vault") else ""
+        return [spec.Card((spec.Row(line, detail, "good" if not self.storage.get("cloud") else "muted",
+                                    key="memory-storage"),), key="memory-storage")]
+
+    def _mirror_group(self) -> list[Any]:
+        m = self.mirror
+        if m is None:
+            return []
+        enabled = bool(m.get("enabled"))
+        folder = str(m.get("folder") or m.get("default_folder") or "")
+        rows: list[Any] = [
+            spec.Row(
+                "Mirror memory to Markdown folder",
+                "Keeps a readable copy of what Harbor knows about you as Markdown files.",
+                controls=(spec.Switch("Mirror memory to Markdown folder", enabled, ("mirror_toggle",),
+                                      enabled=not self.mirror_busy),),
+                key="mirror-enabled"),
+        ]
+        if m.get("vault") and m.get("warning"):
+            rows.append(spec.Note(_linux_words(str(m["warning"])), "bad"))
+        if self.asking == "mirror_plaintext":
+            rows.append(spec.Confirm(
+                "Mirror memory as plain text?",
+                _linux_words(str(m.get("warning") or "HarborVault is on, but this mirror writes your memories as plain text outside the encrypted vault.")),
+                spec.Button("Mirror as plain text", ("mirror_enable_plaintext",), style="danger"),
+                spec.Button("Cancel", ("never_mind",))))
+        elif self.asking == "mirror_off":
+            rows.append(spec.Confirm(
+                "Turn off the Markdown mirror?",
+                f"The files in {_abbreviate_home(folder)} still hold your memories as plain text. Harbor stops "
+                "updating them when the mirror is off, so memories you forget later stay in them.",
+                spec.Button("Turn off and delete files", ("mirror_disable", True), style="danger"),
+                spec.Button("Cancel", ("never_mind",))))
+            rows.append(spec.Controls((
+                spec.Button("Turn off, keep files", ("mirror_disable", False), enabled=not self.mirror_busy),)))
+        folder_controls: list[Any] = [spec.Button("Choose…", ("mirror_folder",), enabled=not self.mirror_busy)]
+        if enabled:
+            folder_controls.append(
+                spec.Spinner("Syncing…") if self.mirror_busy
+                else spec.Button("Sync now", ("mirror_sync",), enabled=not self.mirror_busy))
+        rows.append(spec.Row("Folder", _abbreviate_home(folder) or "No folder chosen",
+                             controls=tuple(folder_controls), key="mirror-folder"))
+        rows.append(spec.Row(
+            "Two-way sync",
+            "Editing a line corrects the memory; deleting a line forgets it.",
+            controls=(spec.Switch("Two-way sync", bool(m.get("two_way")), ("mirror_two_way",),
+                                  enabled=enabled and not self.mirror_busy, amber=True),),
+            key="mirror-two-way"))
+        if enabled:
+            sync_line = mirror_sync_line(m)
+            if sync_line:
+                rows.append(spec.Note(sync_line, "bad" if m.get("error") else "muted"))
+        rows.append(spec.Note(MIRROR_NOTE))
+        if self.mirror_error:
+            rows.append(spec.Note(self.mirror_error, "bad"))
+        return [spec.Group("Markdown mirror", (spec.Card(tuple(rows), key="memory-mirror"),), key="memory-mirror")]
+
+    def _backfill_block(self) -> list[Any]:
+        jobs = self.memory.get("jobs") if isinstance(self.memory.get("jobs"), dict) else {}
+        queued = int(jobs.get("queued") or 0)
+        failed = int(jobs.get("failed") or 0)
+        worker = str(self.memory.get("worker") or "")
+        less = ("backfill_sessions", max(BACKFILL_MIN, self.backfill_sessions - BACKFILL_STEP)) \
+            if self.backfill_sessions > BACKFILL_MIN else None
+        more = ("backfill_sessions", min(BACKFILL_MAX, self.backfill_sessions + BACKFILL_STEP)) \
+            if self.backfill_sessions < BACKFILL_MAX else None
+        rows: list[Any] = [
+            spec.Note("Historical statements become review candidates, never automatic facts. Old chats may "
+                      "contain tests or outdated information. At most 2,000 user turns are queued per run."),
+            spec.Row("Conversations to scan", f"Latest {self.backfill_sessions} conversations",
+                     controls=(spec.Stepper("Conversations to scan", f"{self.backfill_sessions}", less, more),),
+                     key="backfill-sessions"),
+        ]
+        if worker or queued or failed:
+            parts = []
+            if worker:
+                parts.append(f"Worker: {worker}")
+            if queued or failed:
+                parts.append(f"Queued: {queued} · Failed: {failed}")
+            rows.append(spec.Note(" · ".join(parts)))
+        buttons: list[Any] = [
+            spec.Button("Index older conversations", ("backfill_start",), style="primary", enabled=not self.busy),
+            spec.Button("Cancel pending", ("backfill_cancel",), enabled=not self.busy),
+        ]
+        if failed > 0:
+            buttons.append(spec.Button("Retry failed", ("memory_retry",), enabled=not self.busy))
+        rows.append(spec.Controls(tuple(buttons)))
+        if self.backfill_note:
+            rows.append(spec.Note(self.backfill_note, "plain"))
+        rows.append(spec.Note("Capture must be enabled and the agent model already loaded for queued work to run."))
+        return [spec.More("Index older conversations", "memory_backfill" in self.open, ("more", "memory_backfill"),
+                          (spec.Card(tuple(rows), key="memory-backfill"),))]
+
     def _facts(self) -> tuple:
         scope = self.scope
         count, waiting = self.memory.get("count"), self.memory.get("proposals")
+        jobs = self.memory.get("jobs") if isinstance(self.memory.get("jobs"), dict) else {}
+        queued, failed = int(jobs.get("queued") or 0), int(jobs.get("failed") or 0)
         body: list[Any] = [
+            *self._storage_card(),
             spec.Card((spec.Row("Remember new things I say", controls=(spec.Switch(
                 "Remember new things I say", bool(self.memory.get("capture_enabled", False)), ("capture",),
                 enabled=bool(self.memory)),)),)),
@@ -653,7 +996,19 @@ class LearnedModel(spec.Model):
                                        wide=True), spec.Button("Search", ("search",)))),
         ]
         if count is not None:
-            body.append(spec.Text(f"{count} saved · {waiting or 0} waiting for review", "footnote", "muted"))
+            stats = f"{count} saved · {waiting or 0} waiting for review"
+            worker = str(self.memory.get("worker") or "")
+            if worker:
+                stats += f" · {worker}"
+            if queued > 0 or failed > 0:
+                stats += f" · Queued: {queued} · Failed: {failed}"
+            body.append(spec.Text(stats, "footnote", "muted"))
+            if failed > 0:
+                body.append(spec.Controls((spec.Button("Retry failed", ("memory_retry",), enabled=not self.busy),)))
+        if scope == "facts":
+            breakdown = memory_overview_summary(self.overview)
+            if breakdown:
+                body.append(spec.Text(breakdown, "footnote", "muted"))
         if self.facts_state == "loading" and not self.facts:
             body.append(spec.Spinner("Loading"))
         elif self.facts_state == "failed" and not self.facts:
@@ -662,6 +1017,10 @@ class LearnedModel(spec.Model):
         elif not self.facts:
             body.append(spec.Empty(self._empty_line()))
         body += [self._fact_card(f) for f in self.facts]
+        if scope == "review":
+            body += self._backfill_block()
+        if scope == "facts":
+            body += self._mirror_group()
         body.append(spec.Text("Forgetting removes a memory and every correction of it.", "footnote", "muted"))
         return tuple(body)
 

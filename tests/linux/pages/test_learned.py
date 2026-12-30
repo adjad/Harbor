@@ -248,3 +248,125 @@ def test_switching_tabs_loads_that_tab_only():
     press(model, "tab", value="habits")
     assert [p for _, p, _ in ctx.sent][0].startswith("/behavior/settings")
     assert not any(p.startswith("/profile") for _, p, _ in ctx.sent)
+
+
+STORAGE_LOCAL = {
+    "local": True, "cloud": False, "sent_to": "", "vault": True,
+    "line": "Stored locally on your Mac · Never sent to cloud models",
+}
+OVERVIEW = {
+    "total": 4, "query": "", "offset": 0, "limit": 50, "mail_facts": True,
+    "groups": [
+        {"key": "people", "title": "People", "total": 2, "facts": [], "next_offset": None},
+        {"key": "work", "title": "Projects & Work", "total": 1, "facts": [], "next_offset": None},
+        {"key": "preferences", "title": "Preferences & Habits", "total": 1, "facts": [], "next_offset": None},
+    ],
+}
+MIRROR_OFF = {
+    "enabled": False, "folder": "/home/sam/Documents/Harbor Memory", "two_way": False,
+    "vault": False, "warning": "", "note": "", "default_folder": "/home/sam/Documents/Harbor Memory",
+}
+MIRROR_ON = {**MIRROR_OFF, "enabled": True, "last_sync": 1_700_000_000, "edited": 1, "forgot": 0, "error": ""}
+
+
+def test_storage_banner_and_overview_groups_show_on_facts_tab():
+    ctx, model = page("facts", **{
+        "GET /memory/storage": STORAGE_LOCAL,
+        "GET /memory/overview": OVERVIEW,
+        "GET /memory/status": {**STATUS, "worker": "idle", "jobs": {"queued": 2, "failed": 1}},
+    })
+    text = said(model)
+    assert "Stored locally on this computer · Never sent to cloud models" in text
+    assert "Encrypted at rest in HarborVault." in text
+    assert "People: 2 · Projects & Work: 1 · Preferences & Habits: 1" in text
+    assert "Queued: 2 · Failed: 1" in text
+    check_words(model)
+
+
+def test_markdown_mirror_enable_folder_two_way_sync_and_disable():
+    state = dict(MIRROR_OFF)
+
+    def put_mirror(body):
+        state.update({k: v for k, v in body.items() if k in ("enabled", "folder", "two_way")})
+        return {**state, "last_sync": 1_700_000_000}
+
+    ctx, model = page("facts", **{
+        "GET /memory/mirror": MIRROR_OFF,
+        "PUT /memory/mirror": put_mirror,
+        "POST /memory/mirror/sync": {"ok": True, "status": MIRROR_ON},
+    })
+    assert "Mirror memory to Markdown folder" in said(model)
+    check_words(model)
+    # Enable mirror without vault -> direct PUT
+    press(model, "mirror_toggle", value=True)
+    assert sent(ctx, "PUT", "/memory/mirror") == [{"enabled": True}]
+    assert "Sync now" in said(model)
+    # Choose folder
+    ctx.folder = "/home/sam/Vault/Memory"
+    press(model, "mirror_folder")
+    assert sent(ctx, "PUT", "/memory/mirror")[-1] == {"folder": "/home/sam/Vault/Memory"}
+    # Toggle two-way
+    press(model, "mirror_two_way", value=True)
+    assert sent(ctx, "PUT", "/memory/mirror")[-1] == {"two_way": True}
+    # Sync now
+    press(model, "mirror_sync")
+    assert sent(ctx, "POST", "/memory/mirror/sync") == [{}]
+    assert "1 corrected from the files" in said(model)
+    # Disable asks first with delete vs keep
+    press(model, "mirror_toggle", value=False)
+    assert "Turn off the Markdown mirror?" in said(model)
+    press(model, "mirror_disable", False)
+    assert sent(ctx, "PUT", "/memory/mirror")[-1] == {"enabled": False}
+    check_words(model)
+
+
+def test_markdown_mirror_with_vault_asks_plaintext_confirmation_first():
+    vault_mirror = {**MIRROR_OFF, "vault": True,
+                    "warning": "HarborVault is on, but this mirror writes your memories as plain text outside the encrypted vault."}
+    ctx, model = page("facts", **{
+        "GET /memory/mirror": vault_mirror,
+        "PUT /memory/mirror": {**vault_mirror, "enabled": True},
+    })
+    press(model, "mirror_toggle", value=True)
+    assert "Mirror memory as plain text?" in said(model)
+    assert not sent(ctx, "PUT", "/memory/mirror")
+    check_words(model)
+    press(model, "mirror_enable_plaintext")
+    assert sent(ctx, "PUT", "/memory/mirror") == [{"enabled": True, "acknowledge_plaintext": True}]
+
+
+def test_markdown_mirror_disable_can_delete_files():
+    ctx, model = page("facts", **{
+        "GET /memory/mirror": MIRROR_ON,
+        "PUT /memory/mirror": {**MIRROR_OFF, "removed": ["Index.md"]},
+    })
+    press(model, "mirror_toggle", value=False)
+    press(model, "mirror_disable", True)
+    assert sent(ctx, "PUT", "/memory/mirror") == [{"enabled": False, "remove_files": True}]
+
+
+def test_backfill_pilot_stepper_start_cancel_and_retry():
+    ctx, model = page("review", **{
+        "GET /memory/status": {**STATUS, "worker": "idle", "jobs": {"queued": 3, "failed": 2}},
+        "POST /memory/backfill": {**STATUS, "ok": True, "queued": 14, "worker": "running",
+                                  "jobs": {"queued": 17, "failed": 2}},
+        "POST /memory/backfill/cancel": {**STATUS, "ok": True, "cancelled": 14, "worker": "idle",
+                                         "jobs": {"queued": 3, "failed": 2}},
+        "POST /memory/retry": {**STATUS, "ok": True, "retried": 2, "worker": "running",
+                               "jobs": {"queued": 5, "failed": 0}},
+    })
+    press(model, "more", "memory_backfill", value=True)
+    assert "Latest 20 conversations" in said(model)
+    check_words(model)
+    press(model, "backfill_sessions", 25)
+    assert model.backfill_sessions == 25
+    press(model, "backfill_start")
+    assert sent(ctx, "POST", "/memory/backfill") == [{"sessions": 25}]
+    assert "Queued 14 turns" in said(model)
+    press(model, "backfill_cancel")
+    assert sent(ctx, "POST", "/memory/backfill/cancel") == [{}]
+    assert "Cancelled 14 pending backfill turns" in said(model)
+    press(model, "memory_retry")
+    assert sent(ctx, "POST", "/memory/retry") == [{}]
+    assert "Retried 2 failed jobs" in said(model)
+    check_words(model)

@@ -36,11 +36,15 @@ class Composer(Gtk.Box):
     def __init__(self, name: str, placeholder: str, *, changed: Callable[[str], Any], submit: Callable[[], Any],
                  stop: Callable[[], Any] | None = None, arrow: Callable[[str], str | None] | None = None,
                  files: Callable[[list[str]], Any] | None = None, picture: Callable[[Gdk.Texture], Any] | None = None,
-                 tools: Sequence[Gtk.Widget] = (), unattach: Callable[[], Any] | None = None):
+                 leading: Sequence[Gtk.Widget] = (), tools: Sequence[Gtk.Widget] = (),
+                 unattach: Callable[[], Any] | None = None):
         super().__init__(spacing=10)
         self._submit, self._stop, self._arrow = submit, stop, arrow
         self._files, self._picture = files, picture
         self._stopping = False
+        for widget in leading:
+            if widget.get_valign() == Gtk.Align.FILL:
+                widget.set_valign(Gtk.Align.CENTER)
         self.field = w.Field(name, placeholder, role="input", multiline=True, max_lines=6,
                              changed=changed, submitted=lambda _text: submit())
         self.chip_words = w.label("", "footnote", tone="secondary", wrap=False)
@@ -51,7 +55,8 @@ class Composer(Gtk.Box):
         self.chip.set_valign(Gtk.Align.CENTER)
         self.queue = w.label("", "footnote", tone="muted", weight="medium", wrap=False)
         self.send = w.icon_button("arrow-up", "Send", self._pressed, style="send", size=22, glyph=12)
-        w.pack(self, self.field, self.chip, self.queue, w.hbox(*tools, spacing=4) if tools else None, self.send)
+        w.pack(self, *leading, self.field, self.chip, self.queue, w.hbox(*tools, spacing=4) if tools else None,
+               self.send)
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._key)
         self.field.view.add_controller(keys)

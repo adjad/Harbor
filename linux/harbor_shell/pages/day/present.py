@@ -216,6 +216,27 @@ class DayPresenter(Actions, Planning):
     def block(self, plan: Any, item: DayItem) -> Any:
         return next((b for b in plan.display_blocks if b.id == item.block_id), None) if item.block_id else None
 
+    def task_of(self, plan: Any, item: DayItem) -> Any:
+        return next((t for t in plan.tasks if t.id == item.task_id), None) if item.task_id else None
+
+    def missed_offer(self, plan: Any, item: DayItem) -> float | None:
+        """Next open slot offered by the planner for a missed flexible block, or None."""
+        if item.style not in (DayStyle.SUGGESTED, DayStyle.TASK):
+            return None
+        if item.style == DayStyle.TASK and self.task_of(plan, item) is None:
+            return None
+        block = self.block(plan, item)
+        if block is None or block.missed is not True:
+            return None
+        start = block.suggested_reschedule_start
+        if start is None or start <= self.today.now:
+            return None
+        return start
+
+    def row_over(self, plan: Any, item: DayItem) -> bool:
+        """Whether a row is dim and finished; a missed flexible block with a move offer stays live."""
+        return item.is_over(self.cancel_active(plan, item)) and self.missed_offer(plan, item) is None
+
     def event_of(self, plan: Any, item: DayItem) -> ck.CheckInEvent | None:
         if item.style != DayStyle.CALENDAR:
             return None
@@ -378,7 +399,14 @@ class DayPresenter(Actions, Planning):
                            say=f"{MAKE_CARDS} for {deadline.title}"))
         busy = today.busy
         if item.style == DayStyle.SUGGESTED:
-            out.append(act("Keep", "keep", item.id, 0, enabled=not busy))
+            offer = self.missed_offer(plan, item)
+            if offer is not None:
+                label = self.day_clock(offer)
+                out.append(act(f"Move to {label}", "move_missed", item.id, offer, enabled=not busy,
+                               tip=f"Move this missed block to the next open slot at {label}",
+                               say=f"Move {item.label} to {label}"))
+            else:
+                out.append(act("Keep", "keep", item.id, 0, enabled=not busy))
         elif item.style == DayStyle.USUAL:
             out.append(act("Not today", "not_today", item.id, enabled=not busy and item.pattern_id is not None,
                            tip="Ignore this possible time away for today" if item.kind == "behavior_away"
@@ -414,6 +442,13 @@ class DayPresenter(Actions, Planning):
                                tip=flow.failed.get(reminder.id) or "Delete this reminder from "
                                + DayReminderCancel.label(DayReminderCancel.store(reminder.reason, reminder.backend)),
                                say=f"Cancel {reminder.title}"))
+        elif item.style == DayStyle.TASK:
+            offer = self.missed_offer(plan, item)
+            if offer is not None and self.task_of(plan, item) is not None:
+                label = self.day_clock(offer)
+                out.append(act(f"Move to {label}", "move_missed", item.id, offer, enabled=not busy,
+                               tip=f"Move this missed block to the next open slot at {label}",
+                               say=f"Move {item.label} to {label}"))
         return tuple(out), ""
 
     def record(self, item: DayItem) -> Any:
@@ -483,9 +518,8 @@ class DayPresenter(Actions, Planning):
 
     def row(self, plan: Any, item: DayItem, lane: bool = False) -> s.Row:
         today = self.today
-        active = self.cancel_active(plan, item)
         event = self.event_of(plan, item)
-        over = item.is_over(active)
+        over = self.row_over(plan, item)
         status = self.cancel_status(plan, item)
         struck = status is not None and not status[1]
         gutter = DayTimeline.gutter(item, today.clock)
@@ -748,8 +782,8 @@ class DayPresenter(Actions, Planning):
         base = line.agenda(today.now, self.following)
         agenda = DayTimeline.agenda_without(base, nxt, read)
         earlier = [i for i in agenda.earlier]
-        over = [i for i in earlier if i.is_over(self.cancel_active(plan, i))]
-        live = [i for i in earlier if not i.is_over(self.cancel_active(plan, i))]
+        over = [i for i in earlier if self.row_over(plan, i)]
+        live = [i for i in earlier if not self.row_over(plan, i)]
         if not agenda.earlier and not agenda.ahead:
             return None
         limit = DayTimeline.rows_before_more(AGENDA_ROWS - (1 if self.week(plan, line, False).full else 0),
@@ -783,8 +817,8 @@ class DayPresenter(Actions, Planning):
         """Later today, in the wide page: one short row each, with what is due by a time behind Show more."""
         today = self.today
         agenda = line.agenda(today.now, True)
-        over = [i for i in agenda.earlier if i.is_over(self.cancel_active(plan, i))]
-        live = [i for i in agenda.earlier if not i.is_over(self.cancel_active(plan, i))]
+        over = [i for i in agenda.earlier if self.row_over(plan, i)]
+        live = [i for i in agenda.earlier if not self.row_over(plan, i)]
         later = DayTimeline.later_rows(agenda, nxt)
         timed = live + later.timed
         limit = DayTimeline.rows_before_more(AGENDA_ROWS, has_next=nxt is not None, one_fewer=False)

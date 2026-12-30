@@ -64,7 +64,8 @@ class AskView(Gtk.Box):
         self._abilities()
         self.composer = Composer(
             "Ask Harbor", "Ask anything…", changed=self._typed, submit=m.submit, stop=m.stop, arrow=m.arrow,
-            files=self._files, picture=self._pasted, tools=(attach, self.eye, self.mic), unattach=lambda: m.attach(None))
+            files=self._files, picture=self._pasted, leading=(self.mic,), tools=(attach, self.eye),
+            unattach=lambda: m.attach(None))
         self.commands = w.vbox(css="h-commands")
         self.hearing = w.working("")
         # Under the listening sign: the service's sentence when the hearing process runs unsandboxed.

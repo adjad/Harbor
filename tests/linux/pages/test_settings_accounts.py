@@ -603,3 +603,136 @@ def test_other_accounts_ask_nothing_of_google():
                         **{STATUS: google_status(**{"sam@example.test": ELSEWHERE})})
     press(part, "ask", "account_remove:imap:sam@example.test")
     assert ELSEWHERE not in question(part).message and not [s for s in ctx.sent if "gmail" in s[1]]
+
+
+# --- People can ask Harbor (delegate) -------------------------------------------------------
+
+DELEGATE_OFF = {
+    "enabled": False, "owner_name": "", "horizon_days": 14, "model_fallback": False, "away_today": False,
+    "platforms": [{"id": "slack", "label": "Slack", "enabled": False, "in_channel": False},
+                  {"id": "discord", "label": "Discord", "enabled": False, "in_channel": False}],
+    "kinds": [
+        {"id": "free_now", "label": "Is free right now", "on": True, "acts": False},
+        {"id": "free_windows", "label": "Free times today or on a day", "on": True, "acts": False},
+        {"id": "leave_note", "label": "Leave you a note", "on": True, "acts": False},
+        {"id": "request_meeting", "label": "Ask for a meeting", "on": False, "acts": True},
+    ],
+    "sharing": "free_busy",
+    "sharing_text": "Free or busy only. Harbor says when you're free or busy, and never what an event is, who is in it or where it is.",
+    "people": [], "asks": [], "requests": [], "notes": [], "log": [], "state_problem": "",
+}
+DELEGATE_ON = {
+    **DELEGATE_OFF, "enabled": True, "owner_name": "Sam",
+    "platforms": [{"id": "slack", "label": "Slack", "enabled": True, "in_channel": False},
+                  {"id": "discord", "label": "Discord", "enabled": False, "in_channel": False}],
+    "kinds": [
+        {"id": "free_now", "label": "Is free right now", "on": True, "acts": False},
+        {"id": "request_meeting", "label": "Ask for a meeting", "on": True, "acts": True},
+    ],
+    "people": [{"key": "slack|T1|U100", "platform": "slack", "app": "Slack", "workspace_id": "T1",
+                "where": "workspace “Example Team” (T1)", "asker_id": "U100", "name": "Robin",
+                "status": "approved", "auto_accept": False}],
+    "asks": [{"id": "a1", "app": "Slack", "name": "Jo", "where": "workspace “Example Team” (T1)",
+              "asker_id": "U200", "kind": "Free times today or on a day", "when": "Wed Dec 9, 10:02 AM"}],
+    "requests": [{"id": "r1", "app": "Slack", "name": "Robin", "where": "workspace “Example Team” (T1)",
+                  "asker_id": "U100", "move": False, "when": "Thu Dec 10, 12:00 PM", "minutes": 30}],
+    "notes": [{"id": "n1", "app": "Slack", "name": "Robin", "where": "workspace “Example Team” (T1)",
+               "asker_id": "U100", "text": "Running a few minutes late.", "when": "Wed Dec 9, 9:40 AM"}],
+    "log": [{"when": "Wed Dec 9, 10:01 AM", "app": "Slack", "name": "Robin", "asker_id": "U100",
+             "kind": "Is free right now", "outcome": "Answered",
+             "shared": "Sam is free right now, until 10:30 AM.", "reason": "", "note": ""}],
+}
+
+
+def delegate_of(state=DELEGATE_ON, **routes):
+    return part_of(**{"GET /platforms": {"platforms": [JOINED]}, "GET /delegate": state, **routes})
+
+
+def test_delegate_hidden_on_404_and_offers_retry_when_offline():
+    _, part = part_of(**{"GET /platforms": {"platforms": [JOINED]}})
+    assert "People can ask Harbor" not in said(part)
+    ctx, part = delegate_of((0, None))
+    assert "People can ask Harbor" in said(part) and "isn't answering" in said(part)
+    ctx.routes["GET /delegate"] = DELEGATE_OFF
+    press(part, "delegate_check")
+    assert "Answer questions about your free time" in said(part)
+    check_words(part)
+
+
+def test_delegate_settings_name_platforms_and_kinds():
+    ctx, part = delegate_of(DELEGATE_OFF, **{
+        "POST /delegate/settings": lambda body: {**DELEGATE_ON, "enabled": body.get("enabled", True),
+                                                 "owner_name": body.get("owner_name", "Sam")},
+    })
+    type_in(part, "delegate_owner_name", "Sam")
+    press(part, "delegate_enabled", value=True)
+    assert sent(ctx, "POST", "/delegate/settings") == [{"enabled": True, "owner_name": "Sam"}]
+    check_words(part)
+    press(part, "delegate_platform", "discord", value=True)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"platforms": {"discord": {"enabled": True}}}
+    press(part, "delegate_in_channel", "slack", value=True)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"platforms": {"slack": {"in_channel": True}}}
+    press(part, "delegate_away", value=True)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"away_today": True}
+    press(part, "delegate_horizon", 15)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"horizon_days": 15}
+    press(part, "delegate_fallback", value=True)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"model_fallback": True}
+    press(part, "delegate_kind", "request_meeting", value=False)
+    assert sent(ctx, "POST", "/delegate/settings")[-1] == {"kinds": {"request_meeting": False}}
+
+
+def test_delegate_waiting_asks_requests_people_notes_and_log():
+    ctx, part = delegate_of(DELEGATE_ON, **{
+        "POST /delegate/asks/a1": {**DELEGATE_ON, "asks": []},
+        "POST /delegate/requests/r1": {**DELEGATE_ON, "requests": []},
+        "POST /delegate/people": lambda body: {**DELEGATE_ON, "people": [] if body["action"] == "remove" else DELEGATE_ON["people"]},
+        "POST /delegate/notes/clear": {**DELEGATE_ON, "notes": []},
+        "POST /delegate/log/clear": {**DELEGATE_ON, "log": []},
+    })
+    text = said(part)
+    assert "Waiting for you" in text and "Slack user U200" in text and "Running a few minutes late." in text
+    assert "Shared: Sam is free right now, until 10:30 AM." in text
+    check_words(part)
+    # Answer ask and meeting request
+    press(part, "delegate_ask", "a1", "always")
+    assert sent(ctx, "POST", "/delegate/asks/a1") == [{"decision": "always"}]
+    press(part, "delegate_request", "r1", True)
+    assert sent(ctx, "POST", "/delegate/requests/r1") == [{"decision": "approve"}]
+    # Auto-accept toggle and remove with confirm
+    press(part, "delegate_auto_accept", "slack|T1|U100", value=True)
+    assert sent(ctx, "POST", "/delegate/people")[-1] == {"action": "auto_accept", "key": "slack|T1|U100", "on": True}
+    press(part, "ask", "delegate_remove:slack|T1|U100")
+    assert "Anything waiting for them is dropped" in said(part)
+    press(part, "delegate_remove_person", "slack|T1|U100")
+    assert sent(ctx, "POST", "/delegate/people")[-1] == {"action": "remove", "key": "slack|T1|U100"}
+    # Add someone form (switch to Discord, check dm note, submit)
+    press(part, "delegate_add_open", True)
+    press(part, "delegate_add_platform", value="discord")
+    assert "Direct messages to the bot have no server" in said(part)
+    check_words(part)
+    type_in(part, "delegate_add_workspace", "dm")
+    type_in(part, "delegate_add_user", "999")
+    type_in(part, "delegate_add_name", "Alex")
+    press(part, "delegate_add_person", False)
+    assert sent(ctx, "POST", "/delegate/people")[-1] == {
+        "action": "add", "platform": "discord", "workspace_id": "dm", "asker_id": "999", "name": "Alex"}
+    # Clear note and clear log with confirm
+    press(part, "delegate_clear_note", "n1")
+    assert sent(ctx, "POST", "/delegate/notes/clear") == [{"id": "n1"}]
+    press(part, "ask", "delegate_clear_log")
+    assert "Clear Recent questions?" in said(part)
+    press(part, "delegate_clear_log")
+    assert sent(ctx, "POST", "/delegate/log/clear") == [{}]
+
+
+def test_delegate_damaged_state_asks_before_resetting():
+    damaged = {**DELEGATE_OFF, "state_problem": "Harbor's list of people and waiting questions is damaged."}
+    ctx, part = delegate_of(damaged, **{"POST /delegate/state/reset": DELEGATE_OFF})
+    assert "Harbor can't read who may ask" in said(part)
+    press(part, "ask", "delegate_reset")
+    assert "keeps the damaged file aside" in said(part) and not sent(ctx, "POST", "/delegate/state/reset")
+    check_words(part)
+    press(part, "delegate_reset")
+    assert sent(ctx, "POST", "/delegate/state/reset") == [{}]
+    assert "Harbor can't read who may ask" not in said(part)
