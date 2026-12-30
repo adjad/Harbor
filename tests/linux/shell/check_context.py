@@ -74,7 +74,8 @@ class Service:
             self.waiting.append(done)
         return send
 
-    def stream(self, path, _body, _event, _done=None):
+    def stream(self, path, _body, _event, _done=None, method="POST"):
+        self.sent.append((f"STREAM:{method}", path, _body))
         self.handle = Stream()
         return self.handle
 

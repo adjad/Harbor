@@ -46,17 +46,19 @@ class FakeApi:
     def patch(self, path, body, done): self._call("PATCH", path, body, done)
     def delete(self, path, body, done): self._call("DELETE", path, body, done)
 
-    def stream(self, path, body, event, done):
+    def stream(self, path, body, event, done, method: str = "POST"):
         """Keeps the stream open: a test plays it with ctx.streams[-1].event({...}) and .done(200, {})."""
+        verb = method.upper()
         self.ctx.sent.append(("STREAM", path, body))
-        handle = FakeStream(event, done)
+        handle = FakeStream(event, done, path=path, method=verb)
         self.ctx.streams.append(handle)
         return handle
 
 
 class FakeStream:
-    def __init__(self, event, done):
+    def __init__(self, event, done, path: str = "", method: str = "POST"):
         self.event, self.done, self.cancelled = event, done, False
+        self.path, self.method = path, method.upper()
 
     def cancel(self):
         self.cancelled = True

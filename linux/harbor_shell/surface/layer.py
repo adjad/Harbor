@@ -15,30 +15,51 @@ GAP = 0
 _loaded = False
 
 
+def _prepend_typelib_paths(own: Path) -> None:
+    typelib_dir = own / "girepository-1.0"
+    if not typelib_dir.is_dir():
+        return
+    try:
+        import gi
+    except ImportError:
+        return                      # PyGObject is missing: cli.py says so next
+    version_info = getattr(gi, "version_info", None)
+    versions = ("2.0", "3.0") if (isinstance(version_info, tuple) and version_info < (3, 52)) else ("3.0", "2.0")
+    for version in versions:
+        try:
+            gi.require_version("GIRepository", version)
+            from gi.repository import GIRepository
+        except (ImportError, ValueError):
+            continue
+        repo_cls = GIRepository.Repository
+        if version == "3.0":
+            if not hasattr(repo_cls, "dup_default"):
+                continue
+            repo = repo_cls.dup_default()
+        else:
+            default = repo_cls.get_default() if hasattr(repo_cls, "get_default") else None
+            repo = default if (default is not None and hasattr(default, "prepend_search_path")) else repo_cls
+        repo.prepend_search_path(str(typelib_dir))
+        repo.prepend_library_path(str(own))
+        return
+
+
 def preload(own: str | os.PathLike | None = None) -> bool:
     """Loads the desktop's library, or Harbor's own copy in `own` where the distribution has none."""
     global _loaded
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False
-    for name in (LIBRARY, str(Path(own) / LIBRARY) if own else ""):
-        if not name:
-            continue
+    candidates: list[tuple[str, bool]] = [(LIBRARY, False)]
+    if own:
+        candidates.append((str(Path(own) / LIBRARY), True))
+    for name, bundled in candidates:
         try:
             ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
         except OSError:
             continue
         _loaded = True
-        if own and (Path(own) / "girepository-1.0").is_dir():
-            try:
-                import gi
-
-                gi.require_version("GIRepository", "2.0")
-                from gi.repository import GIRepository
-            except (ImportError, ValueError):
-                return True         # PyGObject is missing: cli.py says so next
-
-            GIRepository.Repository.prepend_search_path(str(Path(own) / "girepository-1.0"))
-            GIRepository.Repository.prepend_library_path(str(own))
+        if bundled and own:
+            _prepend_typelib_paths(Path(own))
         return True
     return False
 

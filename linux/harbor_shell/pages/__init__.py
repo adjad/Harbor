@@ -106,7 +106,8 @@ class Api(Protocol):
     def put(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def patch(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def delete(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
-    def stream(self, path: str, body: Any, event: Callable[[dict], Any], done: Done | None = None) -> StreamHandle:
+    def stream(self, path: str, body: Any, event: Callable[[dict], Any], done: Done | None = None,
+               method: str = "POST") -> StreamHandle:
         """`event(dict)` for each server-sent event, then `done` once. After `cancel()` neither runs."""
     def data(self, path: str, done: Callable[[int, bytes], Any]) -> None:
         """A GET whose answer is not JSON, such as a picture."""

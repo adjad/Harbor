@@ -428,7 +428,7 @@ class ResearchModel(spec.Model):
                 return self._lose(GONE_LINE)
             self._after_stream(mine, stream, before)
 
-        self._stream = self.ctx.api.stream(path, None, event, done)
+        self._stream = self.ctx.api.stream(path, None, event, done, method="GET")
 
     def _after_stream(self, mine: int, stream: int, before: int) -> None:
         """The stream ended: read the job once, then listen again if it is still going."""

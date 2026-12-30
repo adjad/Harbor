@@ -299,6 +299,39 @@ def test_the_login_file_is_skipped_once_harbor_is_removed(tmp_path):
     assert "X-Harbor-Linux=true" in lines           # what the uninstaller looks for
 
 
+def test_autostart_falls_back_to_local_bin_when_path_omits_it(tmp_path):
+    local_harbor = tmp_path / ".local" / "bin" / "harbor"
+    local_harbor.parent.mkdir(parents=True)
+    local_harbor.write_text("#!/bin/sh\n")
+    local_harbor.chmod(0o644)                       # non-executable is skipped
+    env = {"HOME": str(tmp_path), "PATH": "", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+    assert autostart.command(env) == "harbor"
+    local_harbor.chmod(0o755)
+    assert autostart.command(env) == str(local_harbor)
+    assert autostart.set_enabled(True, env) == ""
+    lines = autostart.file(env).read_text().splitlines()
+    assert f"TryExec={local_harbor}" in lines
+    assert f'Exec="{local_harbor}" window --hidden' in lines
+
+
+def test_autostart_respects_harbor_bin_and_packaged_layout_fallback(tmp_path, monkeypatch):
+    from harbor_shell import paths
+
+    pkg_root = tmp_path / "pkg"
+    pkg_bin = pkg_root / "bin" / "harbor"
+    pkg_bin.parent.mkdir(parents=True)
+    pkg_bin.write_text("#!/bin/sh\n")
+    pkg_bin.chmod(0o755)
+    monkeypatch.setattr(paths, "layout", lambda environ=None: type("L", (), {"packaged": True, "root": pkg_root})())
+    env = {"HOME": str(tmp_path), "PATH": "", "XDG_CURRENT_DESKTOP": "GNOME"}
+    assert autostart.command(env) == str(pkg_bin)
+
+    custom = tmp_path / "custom-harbor"
+    custom.write_text("#!/bin/sh\n")
+    custom.chmod(0o755)
+    assert autostart.command({**env, "HARBOR_BIN": str(custom)}) == str(custom)
+
+
 # ---- the service
 
 class FakeService(http.server.BaseHTTPRequestHandler):
@@ -320,6 +353,13 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"type": "changed"}\n\n')
             self.wfile.flush()
             self.server.stop.wait(10)
+        elif self.path.startswith("/research/jobs/") and "/events" in self.path:
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b'data: {"type": "status", "text": "Running", "seq": 1}\n\n')
+            self.wfile.flush()
         elif self.path == "/picture":
             self.send_response(200)
             self.send_header("Content-Length", "3")
@@ -333,7 +373,11 @@ class FakeService(http.server.BaseHTTPRequestHandler):
         self._json({"deleted": json.loads(self.rfile.read(size)) if size else None, "as": self.headers.get("Content-Type")})
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        size = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(size)) if size else None
+        if self.path.startswith("/research/jobs/") and "/events" in self.path:
+            self._json({"detail": "Method Not Allowed"}, 405)
+            return
         if self.path != "/agent":
             self._json({"got": body})
             return
@@ -418,6 +462,51 @@ def test_a_stream_ends_once_and_is_silent_after_cancel(server):
         fn, args = loop.waiting.get()
         fn(*args)
     assert len(events) == 2 and len(ends) == 1
+
+
+def test_a_stream_supports_get_for_get_only_sse_endpoints(server):
+    loop = Loop()
+    api, events, ends = Api(loop.post), [], []
+    api.connect_to(server.server_port, "k")
+    api.stream("/research/jobs/j1/events?after=0", None, events.append, lambda *a: ends.append(a), method="GET")
+    loop.until(lambda: ends)
+    assert events == [{"type": "status", "text": "Running", "seq": 1}]
+    assert ends == [(200, None)]
+    assert ("/research/jobs/j1/events?after=0", "k") in server.seen
+    # Default method remains POST (GET-only endpoint rejects it with 405).
+    post_ends = []
+    api.stream("/research/jobs/j1/events?after=0", None, events.append, lambda *a: post_ends.append(a))
+    loop.until(lambda: post_ends)
+    assert post_ends == [(405, {"detail": "Method Not Allowed"})]
+
+
+def test_context_calls_forwards_stream_method(monkeypatch):
+    import importlib
+    import types
+
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda *a: None
+    repo = types.ModuleType("gi.repository")
+    repo.Gio = repo.GLib = repo.Gtk = types.SimpleNamespace()
+    gi.repository = repo
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", repo)
+    monkeypatch.setitem(sys.modules, "harbor_shell.kit.markdown", types.ModuleType("harbor_shell.kit.markdown"))
+    monkeypatch.delitem(sys.modules, "harbor_shell.card.context", raising=False)
+    context = importlib.import_module("harbor_shell.card.context")
+    monkeypatch.setitem(sys.modules, "harbor_shell.card.context", context)
+
+    seen = []
+
+    class _StubApi:
+        def stream(self, path, body, event, done=None, method="POST"):
+            seen.append((method, path, body))
+            return backend.Stream()
+
+    calls = context._Calls(_StubApi())
+    calls.stream("/agent", {"prompt": "hi"}, lambda e: None)
+    calls.stream("/research/jobs/j1/events?after=0", None, lambda e: None, method="GET")
+    assert seen == [("POST", "/agent", {"prompt": "hi"}), ("GET", "/research/jobs/j1/events?after=0", None)]
 
 
 class FakeLauncher:

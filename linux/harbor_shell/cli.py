@@ -58,17 +58,11 @@ class ModelMissing(LaunchError):
         self.download_gb = gigabytes
 
 
-def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
-                 watch: Callable[[float], None] | None = None, *, dest: Path | None = None) -> Path:
-    """Download the pinned model to `dest` (by default where the settings say) if it is not
-    already in place and verified. `watch` is told after every piece how much is done, 0 to 1;
-    raising from it stops the download, which continues from there the next time."""
-    lock = layout.lock()
-    asset = lock.model_asset()
-    dest = dest or paths.model_path(lock, environ)
+def _ensure_asset(asset, dest: Path, *, allowed, say=_err,
+                  watch: Callable[[float], None] | None = None, label: str = "the model") -> Path:
     if fetch.verified(dest, asset):
         return dest
-    say(f"Downloading the model ({asset.size / 1e9:.1f} GB) to {dest.parent} …")
+    say(f"Downloading {label} ({asset.size / 1e9:.1f} GB) to {dest.parent} …")
     last = [-1]
 
     def progress(done: int, total: int) -> None:
@@ -79,13 +73,42 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
         if percent != last[0] and sys.stderr.isatty():
             last[0] = percent
             print(f"\r  {percent:3d}%", end="", file=sys.stderr, flush=True)
-    fetch.fetch(asset, dest, allowed=lock.allowed_urls(), progress=progress,
-                waiting=lambda: say("Another Harbor is already downloading the model. "
+    fetch.fetch(asset, dest, allowed=allowed, progress=progress,
+                waiting=lambda: say(f"Another Harbor is already downloading {label}. "
                                     "Waiting for it to finish …"))
     if sys.stderr.isatty():
         print(file=sys.stderr)
-    say("Model verified.")
+    say("Model verified." if label == "the model" else f"{label} verified.")
     return dest
+
+
+def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
+                 watch: Callable[[float], None] | None = None, *, dest: Path | None = None) -> Path:
+    """Download the pinned model to `dest` (by default where the settings say) if it is not
+    already in place and verified. `watch` is told after every piece how much is done, 0 to 1;
+    raising from it stops the download, which continues from there the next time."""
+    lock = layout.lock()
+    asset = lock.model_asset()
+    dest = dest or paths.model_path(lock, environ)
+    return _ensure_asset(asset, dest, allowed=lock.allowed_urls(), say=say, watch=watch, label="the model")
+
+
+def ensure_setup_assets(layout: paths.Layout, environ=os.environ, say=_err,
+                        watch: Callable[[float], None] | None = None, *,
+                        model_id: str | None = None, include_embedding: bool = True) -> list[Path]:
+    """Download and verify the full local asset set for `model_id` (default: first pinned model):
+    the chat GGUF, its vision projector (mmproj) and the embedding model."""
+    lock = layout.lock()
+    assets = lock.setup_assets(model_id, include_embedding=include_embedding) if hasattr(lock, "setup_assets") else (
+        lock.model_asset(),)
+    folder = paths.model_dir(environ)
+    allowed = lock.allowed_urls()
+    ready: list[Path] = []
+    for index, asset in enumerate(assets):
+        dest = folder / asset.name
+        label = "the model" if index == 0 else asset.name
+        ready.append(_ensure_asset(asset, dest, allowed=allowed, say=say, watch=watch, label=label))
+    return ready
 
 
 def _agreed(name: str, gigabytes: float) -> bool:
@@ -361,13 +384,16 @@ def cmd_chat(layout: paths.Layout) -> int:
     return code
 
 
-def cmd_setup(layout: paths.Layout) -> int:
+def cmd_setup(layout: paths.Layout, environ=os.environ, *,
+              model_id: str | None = None, include_embedding: bool = True) -> int:
     try:
-        path = ensure_model(layout)
+        ready = ensure_setup_assets(layout, environ, model_id=model_id, include_embedding=include_embedding)
     except (fetch.FetchError, LockError, OSError) as error:
         _err(f"Setup failed: {error}")
         return 1
-    print(f"Model ready: {path}")
+    print(f"Model ready: {ready[0]}")
+    for extra in ready[1:]:
+        print(f"Asset ready: {extra}")
     return 0
 
 
@@ -437,7 +463,41 @@ def _screen_reader_bus(environ=os.environ) -> bool:
                for folder in folders if folder)
 
 
-def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
+def _load_doctor_main():
+    import harbor_doctor
+    main_fn = getattr(harbor_doctor, "main", None)
+    if callable(main_fn):
+        return main_fn
+    from harbor_doctor import __main__ as doctor_main
+    return doctor_main.main
+
+
+def _harbor_doctor_main(layout: paths.Layout | None = None):
+    """Return `harbor_doctor` main entry point when importable, else None."""
+    try:
+        return _load_doctor_main()
+    except ImportError:
+        pass
+    if "harbor_doctor" in sys.modules:
+        return None
+    # Source checkout (`PYTHONPATH=linux python3 -m harbor_shell doctor`): harbor_doctor
+    # lives in linux/doctor/ rather than beside harbor_shell/ as in a packaged install.
+    candidates = [Path(__file__).resolve().parent.parent / "doctor"]
+    if layout is not None and not getattr(layout, "packaged", False) and hasattr(layout, "root"):
+        candidates.append(Path(layout.root) / "linux" / "doctor")
+    for folder in candidates:
+        if (folder / "harbor_doctor").is_dir():
+            folder_str = str(folder)
+            if folder_str not in sys.path:
+                sys.path.insert(0, folder_str)
+            try:
+                return _load_doctor_main()
+            except ImportError:
+                return None
+    return None
+
+
+def _cmd_doctor_fallback(layout: paths.Layout, environ=os.environ) -> int:
     problems = 0
 
     def line(ok: bool | None, label: str, detail: str = "") -> None:
@@ -485,12 +545,24 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
     return 0 if problems == 0 else 1
 
 
+def cmd_doctor(layout: paths.Layout, environ=os.environ, argv: list[str] | None = None) -> int:
+    doctor_main = _harbor_doctor_main(layout)
+    if doctor_main is not None:
+        args_list = list(argv) if argv is not None else []
+        return doctor_main(args_list) if environ is os.environ else doctor_main(args_list, environ)
+    if argv:
+        fallback_parser = argparse.ArgumentParser(prog="harbor doctor",
+                                                  description="Show what is installed and what is missing.")
+        fallback_parser.parse_args(argv)
+    return _cmd_doctor_fallback(layout, environ)
+
+
 def _sigterm_to_exit(*_):
     raise SystemExit(143)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="harbor", description="Harbor for Linux (minimum build).")
+    parser = argparse.ArgumentParser(prog="harbor", description="Harbor for Linux")
     sub = parser.add_subparsers(dest="command")
     ask = sub.add_parser("ask", help="ask one question and print the answer")
     ask.add_argument("question")
@@ -505,10 +577,14 @@ def main(argv: list[str] | None = None) -> int:
     control = sub.add_parser("ctl", help="tell the running Harbor what to do, for your own shortcuts")
     control.add_argument("what", choices=sorted(ctl.COMMANDS), metavar="COMMAND",
                          help="; ".join(f"{name}: {does}" for name, does in ctl.COMMANDS.items()))
-    sub.add_parser("setup", help="download the model")
-    sub.add_parser("doctor", help="show what is installed and what is missing")
+    setup = sub.add_parser("setup", help="download the local model, vision projector and embedding model")
+    setup.add_argument("--model", default=None, help="model id from engine.lock.json (default: base model)")
+    setup.add_argument("--no-embedding", action="store_true", help="skip the Qwen3 embedding model")
+    sub.add_parser("doctor", help="show what is installed and what is missing", add_help=False)
     sub.add_parser("version", help="print the version")
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra and args.command != "doctor":
+        parser.parse_args(argv)
 
     signal.signal(signal.SIGTERM, _sigterm_to_exit)
     # Everything the launcher creates is private; mkdir(mode=) alone leaves parents (~/.moe) group-writable under umask 002.
@@ -538,9 +614,11 @@ def main(argv: list[str] | None = None) -> int:
             print(version(layout))
             return 0
         if command == "doctor":
-            return cmd_doctor(layout)
+            return cmd_doctor(layout, os.environ, extra) if extra else cmd_doctor(layout)
         if command == "setup":
-            return cmd_setup(layout)
+            if args.model is None and not args.no_embedding:
+                return cmd_setup(layout)
+            return cmd_setup(layout, model_id=args.model, include_embedding=not args.no_embedding)
         if command == "ctl":
             return cmd_ctl(layout, args.what)
         if command == "ask":
