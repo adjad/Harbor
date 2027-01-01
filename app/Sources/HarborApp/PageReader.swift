@@ -75,7 +75,7 @@ enum PageReader {
 
         let appName = app.localizedName ?? "app"
         let pid = app.processIdentifier
-        let trusted = AXIsProcessTrusted()
+        let trusted = Permissions.hasAccessibilityAccess(for: pid)
 
         // C and A, off the main thread: the notch, chat and menu bar stay
         // live however large the page is or however slowly its app answers.

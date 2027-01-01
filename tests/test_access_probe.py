@@ -154,12 +154,14 @@ def test_every_privacy_link_for_accessibility_comes_from_privacy_names():
 def test_python_names_follow_the_same_versions():
     old = ("Accessibility access", "Accessibility")
     renamed = ("Device Control and Data Access (called Accessibility before macOS 27)", "Device Control and Data Access")
+    override = ("System & App Protection Override (formerly Accessibility)", "System & App Protection Override")
     assert _accessibility_names("26.4") == old
     assert _accessibility_names("27.0") == renamed
     assert _accessibility_names("27.2") == renamed
     assert _accessibility_names("27.2.1") == renamed
-    assert _accessibility_names("27.3") == old
-    assert _accessibility_names("28.0") == old
+    assert _accessibility_names("27.3") == override
+    assert _accessibility_names("27.4") == override
+    assert _accessibility_names("28.0") == override
     assert _accessibility_names("") == old
 
 
@@ -167,9 +169,13 @@ def test_protected_folder_helper_supports_drag_reveal_and_expanded_paths():
     helper = _src("ProtectedFolderHelper.swift")
     assert "activateFileViewerSelecting" in helper
     assert ".onDrag" in helper
+    assert "draggableURL()" in helper
+    assert "isMovableByWindowBackground = false" in helper
     assert "target.expandedPath()" in helper
     assert "#if HARBOR_NOTCH_QA" in helper
     # Both permission surfaces expose the inline drag/reveal helper bar on macOS 27.4+.
     assert "ProtectedFolderInlineBar(" in _src("NotchPermissionsView.swift")
     assert "ProtectedFolderInlineBar(" in _src("FirstRunSetupView.swift")
     assert "ProtectedFolderHelperController.shared.showIfNeeded()" in _src("Permissions.swift")
+    assert "normalizedSettingsPane(" in _src("Permissions.swift")
+    assert "hasAccessibilityAccess(" in _src("Permissions.swift")

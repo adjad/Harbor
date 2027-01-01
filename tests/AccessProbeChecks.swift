@@ -185,18 +185,22 @@ struct AccessProbeChecks {
               "macOS 26 says Accessibility")
         check(N.accessibility(for: v(27, 0)) == "Device Control and Data Access"
                 && N.accessibility(for: v(27, 2)) == "Device Control and Data Access", "27.0 to 27.2 say Device Control and Data Access")
-        check(N.accessibility(for: v(27, 3)) == "Accessibility" && N.accessibility(for: v(28, 0)) == "Accessibility",
-              "27.3 and 28.0 say Accessibility again")
+        check(N.accessibility(for: v(27, 3)) == "System & App Protection Override"
+                && N.accessibility(for: v(28, 0)) == "System & App Protection Override",
+              "27.3 and 28.0 open System & App Protection Override for Privacy_Accessibility")
         check(N.protectionOverride(for: v(27, 3)) == "System & App Protection Override"
                 && N.protectionOverride(for: v(28, 0)) == "System & App Protection Override", "27.3 and later have the override pane")
         check(N.protectionOverride(for: v(26)) == nil && N.protectionOverride(for: v(27, 2)) == nil, "earlier versions have none")
         check(N.accessibilityWithFormerName(for: v(27, 1)) == "Device Control and Data Access (called Accessibility before macOS 27)",
               "27.1 names the old name too")
-        check(N.accessibilityWithFormerName(for: v(26)) == "Accessibility" && N.accessibilityWithFormerName(for: v(27, 3)) == "Accessibility",
-              "no old-name note where the name is Accessibility")
+        check(N.accessibilityWithFormerName(for: v(26)) == "Accessibility"
+                && N.accessibilityWithFormerName(for: v(27, 3)) == "System & App Protection Override (formerly Accessibility)",
+              "27.3+ names System & App Protection Override with former name")
         check(N.accessibilityPath(for: v(27, 0)) == "System Settings › Privacy & Security › Device Control and Data Access"
-                && N.accessibilityPath(for: v(27, 3)) == "System Settings › Privacy & Security › Accessibility",
+                && N.accessibilityPath(for: v(27, 3)) == "System Settings › Privacy & Security › System & App Protection Override",
               "the path names the pane of that version")
+        check(N.pasteboard == "Paste from Other Apps" && N.pasteboardPane.hasSuffix("?Privacy_Pasteboard"),
+              "Paste from Other Apps pane is named and anchored")
         for version in [v(26), v(27, 0), v(27, 2), v(27, 3), v(28)] {
             check(N.accessibilityPane(for: version).hasSuffix("Privacy_Accessibility")
                     && !N.accessibilityPane(for: version).contains("preference.security"),
@@ -227,13 +231,24 @@ struct AccessProbeChecks {
         check(ProtectedFolderTarget.whatsapp.expandedPath(home: home)
                 == "/Users/synthetic/Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
               "WhatsApp expanded folder path resolves cleanly")
+        check(ProtectedFolderTarget.safari.expandedPath(home: home) == "/Users/synthetic/Library/Safari"
+                && ProtectedFolderTarget.chrome.expandedPath(home: home)
+                    == "/Users/synthetic/Library/Application Support/Google/Chrome",
+              "Safari and Chrome browser history folders resolve cleanly")
+
+        // draggableURL ONLY returns exact existing folder (never parent ~/Library, which macOS 27.4 rejects).
+        let existingAll: (String) -> Bool = { _ in true }
+        let onlyLibrary: (String) -> Bool = { $0 == "/Users/synthetic/Library" }
+        check(ProtectedFolderTarget.store(.mail).draggableURL(home: home, exists: existingAll)?.path
+                == "/Users/synthetic/Library/Mail",
+              "draggableURL returns exact folder when present")
+        check(ProtectedFolderTarget.store(.notes).draggableURL(home: home, exists: onlyLibrary) == nil,
+              "draggableURL returns nil when target folder is absent (never drags broad ~/Library)")
 
         // Reveal URL falls back to closest existing ancestor when a store folder is missing.
-        let existingAll: (String) -> Bool = { _ in true }
         check(ProtectedFolderTarget.store(.mail).revealURL(home: home, exists: existingAll).path
                 == "/Users/synthetic/Library/Mail",
               "revealURL returns exact folder when present")
-        let onlyLibrary: (String) -> Bool = { $0 == "/Users/synthetic/Library" }
         check(ProtectedFolderTarget.store(.notes).revealURL(home: home, exists: onlyLibrary).path
                 == "/Users/synthetic/Library",
               "revealURL falls back to ~/Library when Notes container and Group Containers are absent")

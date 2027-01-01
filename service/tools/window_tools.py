@@ -38,12 +38,14 @@ def _as_str(value: str) -> str:
 
 
 def _accessibility_names(mac_version: str | None = None) -> tuple[str, str]:
-    """The Accessibility permission's name in a sentence, and its pane's name.
+    """The Accessibility / System & App Protection Override permission's name
+    in a sentence, and its pane's name.
 
     macOS 26 and before: "Accessibility". macOS 27.0 to 27.2: renamed "Device
     Control and Data Access" (the same switch). macOS 27.3 and later:
-    "Accessibility" again, with a separate "System & App Protection Override"
-    pane next to it. The app says the same (PrivacyNames.swift, which tests pin).
+    `Privacy_Accessibility` opens "System & App Protection Override" (while
+    "Accessibility" moved to assistive-tech-only `Privacy_AccessibilityApps`).
+    The app says the same (PrivacyNames.swift, which tests pin).
     """
     version = platform.mac_ver()[0] if mac_version is None else mac_version
     parts = (version or "0").split(".")
@@ -55,6 +57,9 @@ def _accessibility_names(mac_version: str | None = None) -> tuple[str, str]:
     if major == 27 and minor < 3:
         return ("Device Control and Data Access (called Accessibility before macOS 27)",
                 "Device Control and Data Access")
+    if major > 27 or (major == 27 and minor >= 3):
+        return ("System & App Protection Override (formerly Accessibility)",
+                "System & App Protection Override")
     return "Accessibility access", "Accessibility"
 
 

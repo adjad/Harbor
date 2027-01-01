@@ -2983,12 +2983,28 @@ struct FirstRunSetupView: View {
             // earlier), and the row re-checks when Harbor is back in front.
             permissionRow(.fullDiskAccess, icon: "envelope.open", title: PrivacyNames.fullDiskAccess,
                           detail: PrivacyNames.usesFilesAndFolders
-                              ? OnboardingAccessPage.Row.fullDiskAccess.detail
-                                  + " On macOS 27.4+, you don't need Full Disk Access — Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (or show them in Finder)."
+                              ? "Lets Harbor read Mail, Messages and Notes when closed. On macOS 27.4+, add just those folders in Files & Folders › Harbor (ⓘ) › + using the helper."
                               : OnboardingAccessPage.Row.fullDiskAccess.detail)
-            if PrivacyNames.usesFilesAndFolders && permissions.state(.fullDiskAccess) != .allowed {
-                ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
-                    .padding(.horizontal, 4).padding(.bottom, 10)
+            if PrivacyNames.usesFilesAndFolders {
+                if case .partial(let unreadable) = probe.state {
+                    Text(AccessProbe.partialNote(unreadable))
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4).padding(.bottom, 4)
+                    ProtectedFolderInlineBar(stores: unreadable, compact: false, primaryHelperButton: false,
+                                             useLiveTargets: true) {
+                        let defaults = UserDefaults.standard
+                        FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 8)
+                } else if permissions.state(.fullDiskAccess) != .allowed && permissions.state(.fullDiskAccess) != .notOnThisMac {
+                    ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false, primaryHelperButton: false,
+                                             useLiveTargets: true) {
+                        let defaults = UserDefaults.standard
+                        FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 8)
+                }
             }
             if showsReopenCard {
                 // Back from System Settings with the switch not applied yet: the same card as on
@@ -3272,24 +3288,49 @@ struct FirstRunSetupView: View {
                     OnboardingCard(icon: "envelope.open",
                                    title: PrivacyNames.usesFilesAndFolders ? "Files & Folders" : row.title,
                                    detail: PrivacyNames.usesFilesAndFolders
-                                       ? row.detail + " On macOS 27.4+, Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (no Full Disk Access needed)."
+                                       ? row.detail + " On macOS 27.4+, add just Messages, Mail, or Notes in Files & Folders › Harbor (ⓘ) › + using the floating helper (no Full Disk Access needed)."
                                        : row.detail) {
                         if fda == .allowed {
-                            Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
+                            if case .partial(let unreadable) = probe.state, PrivacyNames.usesFilesAndFolders {
+                                Label("Some folders allowed", systemImage: "checkmark.circle")
+                                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(OnboardingPalette.gold)
+                                Button("Add remaining") { Task { await permissions.request(.fullDiskAccess) } }
+                                    .buttonStyle(FirstRunButtonStyle())
+                                    .accessibilityLabel("Open System Settings to add \(unreadable.map(\.label).joined(separator: ", "))")
+                            } else {
+                                Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
+                            }
                         } else if fda == .notOnThisMac {
                             Text("Not needed").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
                         } else {
                             Button(OnboardingAccessPage.openSettingsTitle) { Task { await permissions.request(.fullDiskAccess) } }
                                 .buttonStyle(FirstRunButtonStyle(primary: true))
-                                .accessibilityLabel("Open System Settings for Full Disk Access")
+                                .accessibilityLabel("Open System Settings for \(PrivacyNames.fullDiskAccess)")
                         }
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityValue(fda == .allowed ? OnboardingAccessPage.grantedLabel : OnboardingAccessPage.notGrantedLabel)
-                    if PrivacyNames.usesFilesAndFolders && fda != .allowed && fda != .notOnThisMac {
-                        ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
-                            .padding(.horizontal, 4).padding(.bottom, 10)
+                    if PrivacyNames.usesFilesAndFolders {
+                        if case .partial(let unreadable) = probe.state {
+                            Text(AccessProbe.partialNote(unreadable))
+                                .font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 4).padding(.bottom, 4)
+                            ProtectedFolderInlineBar(stores: unreadable, compact: false, primaryHelperButton: false,
+                                                     useLiveTargets: true) {
+                                let defaults = UserDefaults.standard
+                                FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                            }
+                            .padding(.horizontal, 4).padding(.bottom, 8)
+                        } else if fda != .allowed && fda != .notOnThisMac {
+                            ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false, primaryHelperButton: false,
+                                                     useLiveTargets: true) {
+                                let defaults = UserDefaults.standard
+                                FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                            }
+                            .padding(.horizontal, 4).padding(.bottom, 8)
+                        }
                     }
                     if showsReopenCard {
                         reopenCard
@@ -3400,11 +3441,14 @@ struct FirstRunSetupView: View {
     /// What can be read right now, for the prompts.
     private var live: OnboardingLiveSources {
         let mailFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mail").path
+        let mailReadableByProbe: Bool = {
+            if probe.hasProbed { return probe.reading.outcomes[.mail] == .readable }
+            return permissions.state(.fullDiskAccess) == .allowed && FileManager.default.fileExists(atPath: mailFolder)
+        }()
         let connected = google.status.accounts.filter { $0.state == .connected }
         return OnboardingLiveSources(
             calendar: permissions.state(.calendar) == .allowed,
-            mail: permissions.state(.mail) == .allowed
-                || (permissions.state(.fullDiskAccess) == .allowed && FileManager.default.fileExists(atPath: mailFolder)),
+            mail: permissions.state(.mail) == .allowed || mailReadableByProbe,
             google: !connected.isEmpty,
             googleCalendar: connected.contains { $0.calendar == true })
     }

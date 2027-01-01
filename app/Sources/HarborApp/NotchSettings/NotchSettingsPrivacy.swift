@@ -557,7 +557,7 @@ struct NotchSettingsPrivacy: View {
 
     @ViewBuilder private var macPermissionsRows: some View {
         NotchSettingsRow("Mac permissions", help: "What Harbor can reach on this Mac, and the one thing to do for each that's off.") {
-            Text("Calendar, Mail, Full Disk Access and more")
+            Text("Calendar, Mail, \(PrivacyNames.fullDiskAccess) and more")
         } control: {
             HStack(spacing: 6) {
                 NotchSettingsChrome.pill("Review") { model.openPermissionPage(nil) }
@@ -571,7 +571,7 @@ struct NotchSettingsPrivacy: View {
         NotchSettingsChrome.note("Review shows what Harbor reads, such as Calendar, Mail and Messages, each "
                                  + "with its own Allow. More Access… asks for Screen Recording, "
                                  + "\(PrivacyNames.accessibilityWithFormerName) and "
-                                 + "Full Disk Access, one at a time.")
+                                 + "\(PrivacyNames.fullDiskAccess), one at a time.")
     }
 }
 

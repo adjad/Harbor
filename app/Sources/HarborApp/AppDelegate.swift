@@ -955,6 +955,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func firstRunClosed() {
+        ProtectedFolderHelperController.shared.close()
         let defaults = UserDefaults.standard
         let canAnswer = setupModel.status?.canAnswer == true
         // Only Done (or a last-step prompt) ends setup. A close while Harbor is
@@ -3554,11 +3555,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.messageText = "Give Harbor more access"
             alert.informativeText = missing.map { "• \($0.title), \($0.reason)." }.joined(separator: "\n")
                 + (missing.count > 1 ? "\n\nOne at a time: choose More Access… again for the next." : "")
-            alert.addButton(withTitle: next == .fullDiskAccess ? "Open Full Disk Access…" : "Allow \(next.title)…")
+            alert.addButton(withTitle: next == .fullDiskAccess ? "Open \(PrivacyNames.fullDiskAccess)…" : "Allow \(next.title)…")
             alert.addButton(withTitle: "Not Now")
         } else {
             alert.messageText = "Harbor has all the access it can use"
-            alert.informativeText = "Screen Recording, \(PrivacyNames.accessibility) and Full Disk Access are on."
+            alert.informativeText = "Screen Recording, \(PrivacyNames.accessibility) and \(PrivacyNames.fullDiskAccess) are on."
             alert.addButton(withTitle: "OK")
         }
         NSApp.activate(ignoringOtherApps: true)

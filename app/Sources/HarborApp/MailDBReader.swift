@@ -92,7 +92,7 @@ final class MailDBReader {
     static func closedReadFailure(mailDirectoryExists: Bool, listErrno: Int32,
                                   hasIndex: Bool) -> (kind: String, reason: String) {
         guard mailDirectoryExists else { return notConfigured }
-        if listErrno == EPERM {
+        if listErrno == EPERM || listErrno == EACCES {
             return (kind: "full_disk_access",
                     reason: "Harbor reads Mail while Mail is open. Open Mail, or give Harbor Full Disk Access "
                         + "to read it when Mail is closed.")

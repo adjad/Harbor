@@ -46,7 +46,11 @@ def _run(argv: list[str], input_text: str | None = None) -> subprocess.Completed
 def clipboard_read() -> str:
     p = _run(["pbpaste"])
     if p.returncode != 0:
-        return f"(could not read clipboard: {p.stderr.strip() or 'unknown error'})"
+        err = p.stderr.strip() or "unknown error"
+        if "not permitted" in err.lower() or "denied" in err.lower():
+            return (f"(could not read clipboard: {err}. On macOS 27.4+, allow Harbor under "
+                    "System Settings › Privacy & Security › Paste from Other Apps.)")
+        return f"(could not read clipboard: {err})"
     text = p.stdout
     if not text.strip():
         return "(clipboard is empty)"

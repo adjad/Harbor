@@ -153,6 +153,11 @@ enum NotchPermissionPage {
                     + "If you allow it, Mail stays open in the background so Harbor can read it."
             case .messages:
                 return "macOS asks above this page. Messages opens for a moment to ask, then closes."
+            case .accessibility:
+                if let overridePane = PrivacyNames.protectionOverride {
+                    return "Opens Privacy & Security › \(overridePane), where you can choose specific apps for Harbor to read or control (instead of your whole Mac)."
+                }
+                return "macOS asks above this page, once."
             default:
                 return "macOS asks above this page, once."
             }
@@ -167,7 +172,7 @@ enum NotchPermissionPage {
                 page = "Harbor is off in System Settings, under \(PrivacyNames.accessibilityWithFormerName). "
                     + "In the page that opens, switch on Harbor."
             } else if item == .accessibility, let overridePane = PrivacyNames.protectionOverride {
-                page = "Harbor is off in System Settings. On this macOS version, open Privacy & Security › \(overridePane) to allow Harbor (you can choose specific apps instead of your whole Mac)."
+                page = "Harbor is off in System Settings. In Privacy & Security › \(overridePane), add Harbor and choose specific apps (or allow all apps)."
             } else {
                 page = "Harbor is off in System Settings. In the page that opens, switch on Harbor."
             }

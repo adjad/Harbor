@@ -174,7 +174,8 @@ enum WhatsAppSender {
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: WhatsAppStore.bundleID) else {
             return refuse(actionId, .notInstalled)
         }
-        guard AXIsProcessTrusted() else { return refuse(actionId, .accessibility) }
+        let waPID = NSRunningApplication.runningApplications(withBundleIdentifier: WhatsAppStore.bundleID).first?.processIdentifier
+        guard Permissions.hasAccessibilityAccess(for: waPID) else { return refuse(actionId, .accessibility) }
         guard let url = sendURL(phone: phone, text: text) else { return refuse(actionId, .badText) }
 
         // A compose field that already holds exactly this text (a draft left in

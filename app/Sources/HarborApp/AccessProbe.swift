@@ -245,11 +245,15 @@ enum AccessProbe {
 enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
     case store(AccessProbe.Store)
     case whatsapp
+    case safari
+    case chrome
 
     var id: String {
         switch self {
         case .store(let store): return store.rawValue
         case .whatsapp: return "whatsapp"
+        case .safari: return "safari"
+        case .chrome: return "chrome"
         }
     }
 
@@ -262,6 +266,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.label
         case .whatsapp: return "WhatsApp"
+        case .safari: return "Safari"
+        case .chrome: return "Chrome"
         }
     }
 
@@ -269,6 +275,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.folderDisplayName
         case .whatsapp: return "group.net.whatsapp.WhatsApp.shared"
+        case .safari: return "Safari"
+        case .chrome: return "Chrome"
         }
     }
 
@@ -276,6 +284,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.purposeSummary
         case .whatsapp: return "Local WhatsApp chats (read-only)"
+        case .safari: return "Safari browsing history"
+        case .chrome: return "Chrome browsing history"
         }
     }
 
@@ -283,6 +293,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.symbol
         case .whatsapp: return "bubble.left.and.bubble.right.fill"
+        case .safari: return "safari.fill"
+        case .chrome: return "globe"
         }
     }
 
@@ -290,6 +302,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.relativeFolderPath
         case .whatsapp: return "Library/Group Containers/group.net.whatsapp.WhatsApp.shared"
+        case .safari: return "Library/Safari"
+        case .chrome: return "Library/Application Support/Google/Chrome"
         }
     }
 
@@ -301,6 +315,16 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
 
     func expandedPath(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         expandedURL(home: home).path
+    }
+
+    /// Exact folder URL safe to drag into macOS 27.4's Files & Folders `+` picker:
+    /// returns `nil` if the folder itself does not exist, so Harbor NEVER drags a
+    /// broad parent like `~/Library` or `~/Library/Group Containers` (which macOS
+    /// 27.4 rejects with "This protected folder contains too many other folders."). Pure.
+    func draggableURL(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                      exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> URL? {
+        let target = expandedURL(home: home)
+        return exists(target.path) ? target : nil
     }
 
     /// URL to hand to Finder's `activateFileViewerSelecting`: the folder itself if it

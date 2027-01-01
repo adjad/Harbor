@@ -499,13 +499,14 @@ enum ScreenTree {
         state.keyTarget = nil
         state.snapshotPID = nil
         state.acceptedPIDs = []
-        guard AXIsProcessTrusted() else {
-            return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
-        }
         let front: Front
         switch self.front(state: state, forAction: false) {
         case .failure(let failure): return failure.wire
         case .success(let found): front = found
+        }
+        guard Permissions.hasAccessibilityAccess(for: front.pid) else {
+            return ScreenLogic.failure(ScreenLogic.errNotPermitted,
+                                       "Harbor needs \(PrivacyNames.accessibility) to use other apps.")
         }
         prepare(front, state: state)
         let axApp = AXUIElementCreateApplication(front.pid)

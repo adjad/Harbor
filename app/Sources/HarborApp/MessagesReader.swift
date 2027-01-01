@@ -1405,7 +1405,7 @@ struct MessagesReadFailure: Equatable {
     }
 
     static func classify(systemErrno: Int32, sqliteCode: Int32, sqliteMessage: String) -> MessagesReadFailure {
-        if systemErrno == EPERM || sqliteCode & 0xff == SQLITE_AUTH
+        if systemErrno == EPERM || systemErrno == EACCES || sqliteCode & 0xff == SQLITE_AUTH
             || sqliteMessage.lowercased().contains("authorization denied") {
             return MessagesReadFailure(kind: .fullDiskAccess, reason: fullDiskAccessReason)
         }

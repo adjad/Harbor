@@ -97,10 +97,13 @@ struct NotchSettingsAppControl: View {
         if shown.enabled {
             if !accessGranted {
                 NotchSettingsChrome.hairline
-                NotchSettingsRow("Needs \(PrivacyNames.accessibility)",
-                                 help: "Switch on Harbor in \(PrivacyNames.accessibilityPath).",
+                let note = PrivacyNames.protectionOverride != nil
+                    ? "Allow Harbor in \(PrivacyNames.accessibilityPath) — you can choose specific apps or allow all apps."
+                    : "Harbor can't use apps until it's switched on in \(PrivacyNames.accessibilityPath)."
+                NotchSettingsRow(PrivacyNames.protectionOverride != nil ? PrivacyNames.accessibility : "Needs \(PrivacyNames.accessibility)",
+                                 help: "Allow Harbor in \(PrivacyNames.accessibilityPath).",
                                  detailLines: nil) {
-                    Text("Harbor can't use apps until it's switched on in \(PrivacyNames.accessibilityPath).")
+                    Text(note)
                 } control: {
                     NotchSettingsChrome.pill("Allow…", primary: true) {
                         Permissions.requestAccessibility()

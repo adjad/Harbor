@@ -93,21 +93,35 @@ struct OnboardingAskedLater: View {
     }
 }
 
-/// Where Full Disk Access is switched on, drawn as a small System Settings window:
-/// Privacy & Security picked in the sidebar, Full Disk Access open, Harbor's switch
-/// on, with numbered marks matching the steps beside it. Not a screenshot: plain
-/// shapes and words, so it stays true as macOS's look shifts a little.
+/// Where Full Disk Access / Files & Folders is configured, drawn as a small System
+/// Settings window: on macOS 27.4+, Files & Folders with Harbor (ⓘ) and `+` protected
+/// folders; earlier versions show Full Disk Access with Harbor's switch on. Not a
+/// screenshot: plain shapes and words, so it stays true as macOS's look shifts.
 struct SystemSettingsHint: View {
     /// Shown beside the picture, in order; the picture carries the same numbers.
-    static let steps = [
-        "Click Open System Settings.",
-        "Find Harbor in the list.",
-        "Turn its switch on. Your Mac may ask for your password.",
-        "Come back here. Harbor checks by itself.",
-    ]
+    static var steps: [String] {
+        if PrivacyNames.usesFilesAndFolders {
+            return [
+                "Click Open System Settings.",
+                "In Files & Folders, click Harbor (ⓘ), then click +.",
+                "Drag Messages, Mail, or Notes from Harbor's folder helper into the picker.",
+                "Come back here. Harbor checks by itself.",
+            ]
+        }
+        return [
+            "Click Open System Settings.",
+            "Find Harbor in the list.",
+            "Turn its switch on. Your Mac may ask for your password.",
+            "Come back here. Harbor checks by itself.",
+        ]
+    }
 
     /// The two moves made in System Settings itself, under the picture, numbered as on it.
-    static let captions = ["Find Harbor", "Turn its switch on"]
+    static var captions: [String] {
+        PrivacyNames.usesFilesAndFolders
+            ? ["Click Harbor (ⓘ) › +", "Drag folders from helper"]
+            : ["Find Harbor", "Turn its switch on"]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -122,7 +136,7 @@ struct SystemSettingsHint: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("How to switch on Full Disk Access: " + Self.steps.joined(separator: " "))
+        .accessibilityLabel("How to allow \(PrivacyNames.fullDiskAccess): " + Self.steps.joined(separator: " "))
     }
 
     private func badge(_ number: Int) -> some View {
@@ -137,6 +151,7 @@ struct SystemSettingsHint: View {
         let window = Color(white: 0.16)
         let sidebar = Color(white: 0.12)
         let line = Color.white.opacity(0.10)
+        let usesFolders = PrivacyNames.usesFilesAndFolders
         return VStack(spacing: 0) {
             // Title bar with its three buttons.
             HStack(spacing: 5) {
@@ -174,33 +189,53 @@ struct SystemSettingsHint: View {
                 .frame(width: 118, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background(sidebar)
-                // The page: Full Disk Access, its list, Harbor's switch on.
+                // The page: Files & Folders (macOS 27.4+) or Full Disk Access (earlier).
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 3) {
                         Image(systemName: "chevron.left").font(.system(size: 7, weight: .bold))
-                        Text("Full Disk Access").font(.system(size: 10, weight: .bold))
+                        Text(usesFolders ? "Files & Folders" : "Full Disk Access").font(.system(size: 10, weight: .bold))
                     }
                     .foregroundStyle(.white).padding(.bottom, 7)
                     VStack(spacing: 0) {
-                        otherRow(width: 46)
+                        otherRow(width: 46, usesFolders: usesFolders)
                         Rectangle().fill(line).frame(height: 0.5)
                         HStack(spacing: 6) {
                             DaybreakMark(size: 14)
-                            Text("Harbor").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white)
-                            Spacer()
-                            Capsule().fill(OnboardingPalette.mint).frame(width: 24, height: 13)
-                                .overlay(alignment: .trailing) { Circle().fill(.white).frame(width: 11, height: 11).padding(1) }
-                                .overlay(alignment: .bottomTrailing) {
-                                    Image(systemName: "cursorarrow").font(.system(size: 15)).foregroundStyle(.white)
-                                        .shadow(color: .black.opacity(0.6), radius: 1)
-                                        .offset(x: 8, y: 13)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Harbor").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white)
+                                if usesFolders {
+                                    Text("Messages, Mail, Notes").font(.system(size: 7)).foregroundStyle(OnboardingPalette.mint)
                                 }
+                            }
+                            Spacer()
+                            if usesFolders {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "plus").font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(OnboardingPalette.onMint)
+                                        .frame(width: 15, height: 15)
+                                        .background(Circle().fill(OnboardingPalette.mint))
+                                    Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(.white.opacity(0.85))
+                                }
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "cursorarrow").font(.system(size: 14)).foregroundStyle(.white)
+                                        .shadow(color: .black.opacity(0.6), radius: 1)
+                                        .offset(x: 6, y: 12)
+                                }
+                            } else {
+                                Capsule().fill(OnboardingPalette.mint).frame(width: 24, height: 13)
+                                    .overlay(alignment: .trailing) { Circle().fill(.white).frame(width: 11, height: 11).padding(1) }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Image(systemName: "cursorarrow").font(.system(size: 15)).foregroundStyle(.white)
+                                            .shadow(color: .black.opacity(0.6), radius: 1)
+                                            .offset(x: 8, y: 13)
+                                    }
+                            }
                         }
                         .padding(.horizontal, 7).padding(.vertical, 6)
                         .background(OnboardingPalette.gold.opacity(0.12))
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(OnboardingPalette.gold, lineWidth: 1))
                         Rectangle().fill(line).frame(height: 0.5)
-                        otherRow(width: 58)
+                        otherRow(width: 58, usesFolders: usesFolders)
                     }
                     .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.05)))
                     Spacer(minLength: 0)
@@ -218,13 +253,17 @@ struct SystemSettingsHint: View {
         .accessibilityHidden(true)
     }
 
-    private func otherRow(width: CGFloat) -> some View {
+    private func otherRow(width: CGFloat, usesFolders: Bool) -> some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.2)).frame(width: 14, height: 14)
             Capsule().fill(Color.white.opacity(0.18)).frame(width: width, height: 5)
             Spacer()
-            Capsule().fill(Color.white.opacity(0.16)).frame(width: 24, height: 13)
-                .overlay(alignment: .leading) { Circle().fill(Color(white: 0.75)).frame(width: 11, height: 11).padding(1) }
+            if usesFolders {
+                Image(systemName: "info.circle").font(.system(size: 9)).foregroundStyle(Color.white.opacity(0.28))
+            } else {
+                Capsule().fill(Color.white.opacity(0.16)).frame(width: 24, height: 13)
+                    .overlay(alignment: .leading) { Circle().fill(Color(white: 0.75)).frame(width: 11, height: 11).padding(1) }
+            }
         }
         .padding(.horizontal, 7).padding(.vertical, 6)
     }

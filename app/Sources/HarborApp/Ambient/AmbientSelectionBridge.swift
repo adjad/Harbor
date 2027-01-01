@@ -52,7 +52,8 @@ enum AmbientSelectionBridge {
         pb.setString(text, forType: .string)
         let posted = sendCommandKey(virtualKey: CGKeyCode(kVK_ANSI_V))
         try? await Task.sleep(nanoseconds: 120_000_000)
-        restorePasteboard(pb, from: saved)
+        // Only restore if we actually captured prior items (avoids clearing when macOS 27.4 Paste from Other Apps blocks reading).
+        if !saved.isEmpty { restorePasteboard(pb, from: saved) }
         return posted
     }
 
@@ -94,7 +95,7 @@ enum AmbientSelectionBridge {
         guard sendCommandKey(virtualKey: CGKeyCode(kVK_ANSI_C)) else { return "" }
         try? await Task.sleep(nanoseconds: 90_000_000)
         let result = (pb.changeCount != beforeCount) ? (pb.string(forType: .string) ?? "") : ""
-        restorePasteboard(pb, from: saved)
+        if !saved.isEmpty { restorePasteboard(pb, from: saved) }
         return result
     }
 

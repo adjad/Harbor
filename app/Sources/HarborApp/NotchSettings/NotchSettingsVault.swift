@@ -170,11 +170,11 @@ struct NotchSettingsVault: View {
     }
 
     /// Clears the copied recovery key after a minute, unless something else was copied since.
+    /// Uses `changeCount` alone so macOS 27.4+ doesn't treat a clipboard check as a Paste from Other Apps read.
     static func clearPasteboardLater(holding key: String) {
         let change = NSPasteboard.general.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            if NSPasteboard.general.changeCount == change,
-               NSPasteboard.general.string(forType: .string) == key {
+            if NSPasteboard.general.changeCount == change {
                 NSPasteboard.general.clearContents()
             }
         }
