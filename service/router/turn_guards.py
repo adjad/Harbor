@@ -2171,8 +2171,8 @@ def _notes_reminder_read_sources(text: str) -> list[str]:
         # 'reminder' before that location is content, not another obligation.
         location = re.search(
             r"\b(?:in|from)\s+(?:(?:my|the|our|apple)\s+)*"
-            r"(?P<sources>(?:notes?|reminders?)(?:\s+and\s+"
-            r"(?:(?:my|the|our|apple)\s+)*(?:notes?|reminders?))?)\b", clause, re.I)
+            r"(?P<sources>(?:notes?|reminders?)(?:(?:\s*,\s*|\s+and\s+)"
+            r"(?:(?:my|the|our|apple)\s+)*(?:notes?|reminders?))*)\b", clause, re.I)
         head = re.split(
             r"\b(?:for|about|containing|matching|named|titled)\b", clause,
             maxsplit=1, flags=re.I)[0]
@@ -2769,7 +2769,8 @@ def _domain_subset(t: str, pre_claims: list[_Claim] | None = None) -> RouteDecis
         # also names the calendar ("my reminders and calendar today") reads
         # both instead of losing the reminder read.
         sources = _notes_reminder_read_sources(t) or ["search_reminders"]
-        if (re.search(r"\b(?:calendar|events?|meetings?)\b", t, re.I)
+        if (re.search(r"\b(?:calendar|events?|meetings?|schedule|appointments?|conflicts?|"
+                      r"anything\s+(?:on|today|tomorrow|this\s+week|next\s+week))\b", t, re.I)
                 and "get_upcoming" not in sources):
             sources = [*sources, "get_upcoming"]
         d = _mk_scoped(sources, "Notes/Reminders source lookup -> " + ", ".join(sources),

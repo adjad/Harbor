@@ -188,6 +188,18 @@ struct QuickSettingsSearchEntry: Identifiable, Equatable {
 }
 
 enum QuickSettingsSearchIndex {
+    private static var accessibilityPermissionLabel: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3))
+            ? "System & App Protection Override" : "Accessibility"
+    }
+
+    private static var diskPermissionLabel: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
     static var all: [QuickSettingsSearchEntry] { [
         // General
         .init(id: "login", title: "Open Harbor when you log in", detail: "Launch at login",
@@ -288,7 +300,7 @@ enum QuickSettingsSearchIndex {
               breadcrumb: "Privacy › Standing rules", keywords: "standing rules always allow block grants",
               route: .init(section: .privacy, privacyPage: .standingRules)),
         .init(id: "mac-permissions", title: "Mac permissions",
-              detail: "Screen Recording, \(PrivacyNames.accessibility), \(PrivacyNames.fullDiskAccess)",
+              detail: "Screen Recording, \(accessibilityPermissionLabel), \(diskPermissionLabel)",
               breadcrumb: "Privacy", keywords: "mac permissions screen recording accessibility system app protection override files folders fda",
               route: .init(section: .privacy)),
         .init(id: "privacy-sources", title: "What Harbor reads", detail: "Browser history, Contacts, Mail, attachments, writing style",

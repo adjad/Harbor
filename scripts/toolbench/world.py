@@ -1338,7 +1338,21 @@ def make_fakes(w: World) -> dict:
             # next week; the fake world stands in with the same range's events.
             return get_upcoming(period=str(day).replace("_", " "))
         from service.tools.proactive_tools import render_day_plan
-        tomorrow = str(day or "today").strip().lower() == "tomorrow"
+        raw_day = str(day or "today").strip().lower()
+        target_day_arg = "today"
+        if raw_day == "tomorrow":
+            target_day_arg = "tomorrow"
+        elif raw_day and raw_day != "today":
+            from service.tools.timeranges import BadPeriod, resolve_span
+            try:
+                lo, _, _ = resolve_span(raw_day, now=w.now, forward=True)
+                target_dt = datetime.fromtimestamp(lo).date()
+                if target_dt == w.today + timedelta(days=1):
+                    target_day_arg = "tomorrow"
+                elif target_dt != w.today:
+                    return get_upcoming(period=raw_day)
+            except BadPeriod:
+                pass
         now = w.now.timestamp()
         todos = []
         for e in w.events:
@@ -1361,7 +1375,7 @@ def make_fakes(w: World) -> dict:
                   "why": "the meeting moved and they asked you to bring the forecast deck"}]
         snap = {"summary": "A few things are time-bound today and one email is waiting on a reply.",
                 "todos": todos, "threads": threads, "cards": cards, "state": "ready"}
-        return render_day_plan(snap, now=now, tz=LOCAL_TZ, day="tomorrow" if tomorrow else "today")
+        return render_day_plan(snap, now=now, tz=LOCAL_TZ, day=target_day_arg)
 
     def predict_my_day(day=None, **_):
         day = day if day in ("today", "tomorrow") else "tomorrow"
@@ -1411,20 +1425,29 @@ def make_fakes(w: World) -> dict:
     def add_calendar_event(title, when_iso="", duration_min=None, location=None, when=None, **a):
         _service_ready()
         from service.tools import assistant_tools as at
+        if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+            from service.tools.timeranges import BadWhen, resolve_when_range
+            try:
+                resolved_dt, parsed_dur, _ = resolve_when_range(when.strip(), now=w.now)
+            except BadWhen as exc:
+                return f"(error: {exc}; nothing changed.)"
+            when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+            if duration_min is None and parsed_dur is not None:
+                duration_min = parsed_dur
         if problem := at.calendar_time_problem(when_iso):
             return problem
-        when = datetime.fromisoformat(when_iso)
-        if when.replace(tzinfo=None) < w.now - timedelta(seconds=60):
+        when_dt = datetime.fromisoformat(when_iso)
+        if when_dt.replace(tzinfo=None) < w.now - timedelta(seconds=60):
             return f"({when_iso} is in the past — not added)"
         dur = 60 if duration_min is None else duration_min
         if not isinstance(title, str) or not title.strip() or type(dur) is not int or not 1 <= dur <= 10080:
             return "(error: a title and duration of 1–10080 minutes are required; nothing changed.)"
         _record(w, "add_calendar_event", {"title": title, "when_iso": when_iso,
                                           "duration_min": duration_min, "location": location})
-        w.events.append(_event(title.strip(), when.date(), when.strftime("%I:%M %p").lstrip("0"),
+        w.events.append(_event(title.strip(), when_dt.date(), when_dt.strftime("%I:%M %p").lstrip("0"),
                                location or "", duration=dur, account="iCloud"))
-        end = when + timedelta(minutes=dur)
-        interval = f"{when:%a %b %-d, %Y %-I:%M %p} to {end:%a %b %-d, %Y %-I:%M %p} ({dur} min)"
+        end = when_dt + timedelta(minutes=dur)
+        interval = f"{when_dt:%a %b %-d, %Y %-I:%M %p} to {end:%a %b %-d, %Y %-I:%M %p} ({dur} min)"
         return f"Added “{title}” to your calendar for {interval}."
 
     def _move_plan(title="", when_iso="", duration_min=None, location="", new_title="",
@@ -1486,6 +1509,25 @@ def make_fakes(w: World) -> dict:
 
     def update_event(title, when_iso="", duration_min=None, current_when_iso=None, location=None,
                      new_title=None, when=None, shift_minutes=None, **_):
+        if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+            from service.tools.timeranges import BadWhen, resolve_when_range
+            try:
+                resolved_dt, parsed_dur, _ = resolve_when_range(when.strip(), now=w.now)
+            except BadWhen as exc:
+                return f"(error: {exc}; nothing was moved.)"
+            when_iso = resolved_dt.replace(second=0, microsecond=0).isoformat()
+            if duration_min is None and parsed_dur is not None:
+                duration_min = parsed_dur
+        elif shift_minutes is not None and not (isinstance(when_iso, str) and when_iso.strip()):
+            if type(shift_minutes) is not int or shift_minutes == 0 or not -525600 <= shift_minutes <= 525600:
+                return "(error: shift_minutes must be a non-zero integer within ±525600 minutes; nothing was moved.)"
+            needle = " ".join(str(title or "").split()).casefold()
+            live = sorted((e for e in w.events if _ev_times(e)[1] > w.now), key=lambda e: _ev_times(e)[0])
+            key = lambda e: " ".join(e["title"].split()).casefold()  # noqa: E731
+            matches = [e for e in live if key(e) == needle] or [e for e in live if needle in key(e)]
+            if matches:
+                s0 = _ev_times(matches[0])[0]
+                when_iso = (s0 + timedelta(minutes=shift_minutes)).replace(second=0, microsecond=0).isoformat()
         plan = _move_plan(title, when_iso, duration_min, location or "", new_title or "",
                           current_when_iso or "")
         if "error" in plan:
@@ -1504,7 +1546,7 @@ def make_fakes(w: World) -> dict:
         now = w.now
         live = [("event", e, _ev_times(e)[0]) for e in w.events
                 if _ev_times(e)[1] > now and q in e["title"].lower()
-                and _ev_times(e)[0] < now + timedelta(days=60)]
+                and (_ev_times(e)[0] < now + timedelta(days=60) or e.get("calendar_writable") is False)]
         live += [("reminder", r, _rem_due(r)) for r in w.reminders
                  if _rem_due(r) is not None and _rem_due(r) >= now and not _rem_stale(w, r)
                  and q in r["title"].lower() and _rem_due(r) < now + timedelta(days=60)]
@@ -1538,6 +1580,17 @@ def make_fakes(w: World) -> dict:
     def add_reminder(title, when_iso=None, kind=None, all_day=None, task_list=None, notes=None,
                      when=None, **_):
         all_day = False if all_day is None else all_day
+        if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+            from service.tools.timeranges import BadPeriod, BadWhen, resolve_span, resolve_when
+            try:
+                if all_day:
+                    lo, _, _ = resolve_span(when.strip(), now=w.now, forward=True)
+                    when_iso = datetime.fromtimestamp(lo).date().isoformat()
+                else:
+                    resolved_dt, _ = resolve_when(when.strip(), now=w.now)
+                    when_iso = resolved_dt.isoformat(timespec="seconds")
+            except (BadWhen, BadPeriod) as exc:
+                return f"(error: {exc}; nothing was added.)"
         if type(all_day) is not bool or (all_day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(when_iso))):
             return '(error: all-day reminders require an explicit YYYY-MM-DD date; nothing was added.)'
         try:
@@ -1631,6 +1684,13 @@ def make_fakes(w: World) -> dict:
 
     def update_reminder(title=None, when_iso=None, day=None, new_title=None, expected_id=None,
                         notes=None, when=None, **_):
+        if isinstance(when, str) and when.strip() and not (isinstance(when_iso, str) and when_iso.strip()):
+            from service.tools.timeranges import BadWhen, resolve_when
+            try:
+                resolved_dt, _ = resolve_when(when.strip(), now=w.now)
+                when_iso = resolved_dt.isoformat(timespec="seconds")
+            except BadWhen as exc:
+                return f"(error: {exc}; the reminder was not changed.)"
         rename_only = not when_iso and day not in {"today", "tomorrow"} and bool((new_title or "").strip())
         if not when_iso and day not in {"today", "tomorrow"} and not rename_only:
             return ("(error: pass when_iso, or day='today'/'tomorrow', or new_title to rename; "

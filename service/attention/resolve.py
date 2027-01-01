@@ -315,18 +315,30 @@ def _resolve(text: str, arrival: datetime, tz: str, source_id: str) -> Resolved:
     # The day the message itself arrived on is dropped when another day is named
     # ("Quick Sunday heads-up. ... due Monday"): it describes the present, not the plan.
     days: dict[date, tuple[tuple[str, ...], int]] = {}
-    for f in facts:
-        s = f.start
-        if s.year and s.month and s.day:
-            days.setdefault(date(s.year, s.month, s.day), ((), f.span.start))
-        elif s.month and s.day:
-            cand = _yearless(arrival, s.month, s.day)
+    def _add_day(val, span_start: int, quote_str: str, extra: tuple[str, ...] = ()) -> None:
+        if val.year and val.month and val.day:
+            days.setdefault(date(val.year, val.month, val.day), (extra, span_start))
+        elif val.month and val.day:
+            cand = _yearless(arrival, val.month, val.day)
             if cand:
-                days.setdefault(cand, (("date:year",), f.span.start))
+                days.setdefault(cand, (("date:year",) + extra, span_start))
         else:
-            cand = _weekday_date(arrival, f.span.quote)
+            cand = _weekday_date(arrival, quote_str)
             if cand:
-                days.setdefault(cand, (("date:nearest_weekday",), f.span.start))
+                days.setdefault(cand, (("date:nearest_weekday",) + extra, span_start))
+
+    for f in facts:
+        if f.end is not None and f.relation == "alternatives":
+            ctx_before = (f.context_span.quote or "")[:max(0, (f.span.start - f.context_span.start))]
+            if (re.search(r"\b(?:moved|rescheduled|shifted|pushed|changed|postponed)\b[^.?!]{0,40}\bfrom\b",
+                          ctx_before, re.I)
+                    and re.search(r"\bto\b", f.span.quote, re.I)):
+                _add_day(f.end, f.span.start, f.span.quote, extra=("date:rescheduled_to",))
+            else:
+                _add_day(f.start, f.span.start, f.span.quote)
+                _add_day(f.end, f.span.start, f.span.quote)
+        else:
+            _add_day(f.start, f.span.start, f.span.quote)
     if len(days) > 1 and arrival.date() in days:
         del days[arrival.date()]
     if len(days) > 1:

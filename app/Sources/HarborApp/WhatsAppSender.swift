@@ -166,6 +166,20 @@ enum WhatsAppSender {
         }
     }
 
+    /// Checks global Accessibility trust, plus macOS 27.3+ per-app System & App
+    /// Protection Override grants without depending on `Permissions.swift` so
+    /// standalone reader contract gates can compile `WhatsAppSender.swift` directly.
+    private static func hasAccessibilityAccess(for pid: pid_t?) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let hasPerAppOverride = v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)
+        guard hasPerAppOverride, let pid, pid > 0 else { return false }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.35)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute as CFString, &role) == .success
+    }
+
     private static func run(actionId: String, to: String, text: String, name: String) {
         let deadline = Deadline()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,7 +189,7 @@ enum WhatsAppSender {
             return refuse(actionId, .notInstalled)
         }
         let waPID = NSRunningApplication.runningApplications(withBundleIdentifier: WhatsAppStore.bundleID).first?.processIdentifier
-        guard Permissions.hasAccessibilityAccess(for: waPID) else { return refuse(actionId, .accessibility) }
+        guard hasAccessibilityAccess(for: waPID) else { return refuse(actionId, .accessibility) }
         guard let url = sendURL(phone: phone, text: text) else { return refuse(actionId, .badText) }
 
         // A compose field that already holds exactly this text (a draft left in

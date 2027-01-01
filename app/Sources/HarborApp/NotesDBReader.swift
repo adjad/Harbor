@@ -207,7 +207,7 @@ final class NotesDBReader {
     ///   sent to a setting that won't help.
     static func failure(openErrno: Int32) -> (kind: String, reason: String) {
         switch openErrno {
-        case EPERM, EACCES:
+        case EPERM:
             return ("full_disk_access", "Harbor reads Notes while Notes is open. Open Notes, or give Harbor "
                     + "Full Disk Access to read it when Notes is closed.")
         case ENOENT:
@@ -221,7 +221,7 @@ final class NotesDBReader {
     /// refuses the file itself, otherwise a store this reader doesn't know.
     private static func unreadable(_ path: String) -> (kind: String, reason: String) {
         let code = openErrno(path)
-        if code == EPERM || code == EACCES { return failure(openErrno: code) }
+        if code == EPERM { return failure(openErrno: code) }
         return ("", "Notes' saved data is in a form Harbor can't read. Open Notes, and Harbor will read it from there.")
     }
 
@@ -229,8 +229,7 @@ final class NotesDBReader {
     /// pages): still EPERM if macOS refuses the file itself, otherwise the
     /// plain "just now" reason, since the next read may well succeed.
     private static func interrupted(_ path: String) -> (kind: String, reason: String) {
-        let code = openErrno(path)
-        return failure(openErrno: (code == EPERM || code == EACCES) ? code : 0)
+        failure(openErrno: openErrno(path) == EPERM ? EPERM : 0)
     }
 
     /// SQLite's own errno after a failed open isn't reliable, so the file is

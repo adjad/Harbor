@@ -100,7 +100,9 @@ struct BriefTimeViewChecks {
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Failure(description: "\(name): no PNG") }
             try png.write(to: output.appendingPathComponent("brief-\(name).png"))
             print("\(name): \(content.lede)")
+            window.contentView = nil
             window.close()
+            BriefFollowsToday.forget()
 
             var unknownObject = try JSONSerialization.jsonObject(with: NotchQADriver.fixturePlan(day: "2026-10-22", dayStart: start.timeIntervalSince1970)) as! [String: Any]
             unknownObject["sources"] = [String: Any]()
@@ -240,7 +242,7 @@ struct BriefTimeViewChecks {
         window.contentView = host
         window.setContentSize(host.fittingSize)
         window.orderFrontRegardless()
-        defer { window.close() }
+        defer { window.contentView = nil; window.close(); BriefFollowsToday.forget() }
         try await Task.sleep(for: .milliseconds(250))
 
         func snapshot() throws -> Data {

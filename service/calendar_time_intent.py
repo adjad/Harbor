@@ -151,6 +151,8 @@ def named_calendar_time(text: str) -> CalendarTimeIntent | None:
     if not (source_cue or explicit_source):
         if re.match(r'(?:a|an)\s+', title, re.I):
             return None
+        if re.search(r'\b(?:getting|being)\s+\w+', title, re.I) and not has_kind:
+            return None
         if personal and not has_kind:
             return None
         if re.search(r'\bdoes\s*$', head.group(), re.I) and not has_relation and not personal:

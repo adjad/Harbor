@@ -108,6 +108,7 @@ _NEXT_DAY = rf"(?:next\s+(?=(?:{_WEEKDAY})\b))?"
 # participate in identifying or validating the clock span.
 _ATTEMPTED_ALERT = re.compile(
     rf"(?<![\w:])(?:(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}\b|"
+    rf"(?:on\s+)?{_NEXT_DAY}{_ALERT_DAY}(?:\s+(?:{_TIME_WORD}))?\s+at\s+{_CLOCK_PHRASE}(?![\w:])|"
     rf"at\s+{_CLOCK_PHRASE}(?![\w:]))", re.I)
 _TRAILING_ALERT = re.compile(
     rf"(?<![\w:])(?P<time>(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}|"
