@@ -50,6 +50,7 @@ final class AccessProbeMonitor: ObservableObject {
     private var leftForSettingsFor: TimeInterval?
     private var returnHandledFor: TimeInterval?
     private var returnedAt: TimeInterval?
+    private var unreadableBeforeSettings: [AccessProbe.Store]?
     private var promptDismissed = false
 
     /// Call once at launch.
@@ -90,6 +91,11 @@ final class AccessProbeMonitor: ObservableObject {
     private func resignedActive() {
         guard let opened = PrivacyRelaunch.paneOpenedAt(), recent(opened) else { return }
         leftForSettingsFor = opened
+        if case .partial(let unreadable) = reading.state {
+            unreadableBeforeSettings = unreadable
+        } else {
+            unreadableBeforeSettings = nil
+        }
     }
 
     private func becameActive() {
@@ -136,7 +142,16 @@ final class AccessProbeMonitor: ObservableObject {
         let hadProbed = hasProbed
         hasProbed = true
         if next != before { reading = next }
-        if next.state == .on { returnedAt = nil }
+        if next.state == .on {
+            returnedAt = nil
+            unreadableBeforeSettings = nil
+        } else if case .partial(let unreadable) = next.state,
+                  let before = unreadableBeforeSettings,
+                  !Set(before).isSubset(of: Set(unreadable)) {
+            // Adding a new folder worked: clear the reopen prompt for this trip.
+            returnedAt = nil
+            unreadableBeforeSettings = nil
+        }
         updatePrompt()
         // The first probe at launch isn't a change: the readers start on their own then.
         guard hadProbed, next != before else { return }
@@ -148,13 +163,20 @@ final class AccessProbeMonitor: ObservableObject {
 
     private func updatePrompt() {
         let shows = ReopenPrompt.shows(returnedAt: returnedAt, now: Date().timeIntervalSince1970,
-                                       access: reading.state, dismissed: promptDismissed)
+                                       access: reading.state, dismissed: promptDismissed,
+                                       unreadableBeforeReturn: unreadableBeforeSettings)
         if shows != reopenPromptVisible { reopenPromptVisible = shows }
     }
 
     #if HARBOR_NOTCH_QA
     /// NotchQA's renders: the Reopen Harbor prompt as it looks after a return from System Settings.
     func qaShowReopenPrompt(_ shown: Bool) { reopenPromptVisible = shown }
+
+    /// NotchQA's renders: a fixed AccessProbe reading (e.g. `.partial` for 1 of 3 folders granted).
+    func qaShowReading(_ fixture: AccessProbe.Reading, probed: Bool = true) {
+        reading = fixture
+        hasProbed = probed
+    }
     #endif
 
     func dismissPrompt() {

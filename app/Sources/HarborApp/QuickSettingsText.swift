@@ -718,9 +718,12 @@ enum ModelUseGroups {
         connected ? saved : []
     }
 
-    /// The menu's role runs on the local app (Agent follows General use), active or paused.
+    /// The menu's role runs on the local app (General/Agent follow General use), active or paused.
     static func onLocalApp(_ group: Group, localAppRoles: Set<String>) -> Bool {
-        localAppRoles.contains(group.primary == "general" ? "agent" : group.primary)
+        if group.primary == "general" {
+            return localAppRoles.contains("agent") || localAppRoles.contains("general")
+        }
+        return localAppRoles.contains(group.primary)
     }
 }
 

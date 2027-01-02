@@ -16,6 +16,18 @@ struct OnboardingCustomizeStep: View {
     /// Set when a third tab is pressed at the cap; cleared by the next change.
     @State private var blockedNote: String?
 
+#if HARBOR_NOTCH_QA
+    init(qaInitiallyChanging: Bool = false, qaTriggerBlockedTab: NotchTab? = nil) {
+        let saved = QuaysidePersonaStore.persona()
+        let initialTabs = WildcardTabs.chosen()
+        _persona = State(initialValue: saved)
+        _group = State(initialValue: saved?.group)
+        _tabs = State(initialValue: initialTabs)
+        _kind = State(initialValue: QuaysidePersonaStore.ideateKind())
+        _changing = State(initialValue: qaInitiallyChanging)
+        _blockedNote = State(initialValue: qaTriggerBlockedTab.flatMap { WildcardTabs.press($0, in: initialTabs).blockedNote })
+    }
+#else
     init() {
         let saved = QuaysidePersonaStore.persona()
         _persona = State(initialValue: saved)
@@ -23,10 +35,11 @@ struct OnboardingCustomizeStep: View {
         _tabs = State(initialValue: WildcardTabs.chosen())
         _kind = State(initialValue: QuaysidePersonaStore.ideateKind())
     }
+#endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingHeading(title: "Who are you?",
+            OnboardingHeading(title: "Tailor your tabs",
                               subtitle: "Harbor adds one or two tabs to \(DisplayGeometry.shared.layout.placeName) to suit you. "
                                   + "It's one choice kept on this Mac, "
                                   + "and you can change it any time in Settings. Skip it to keep the tabs you have.")

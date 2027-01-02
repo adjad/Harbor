@@ -932,6 +932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// This is the only way setup becomes done (FirstRunSetup.marksDone).
     private func finishFirstRun(asking prompt: String? = nil) {
         firstRunFinishing = true
+        defer { firstRunFinishing = false }
         let ready = setupModel.status?.canAnswer == true
         // Read before the window closes: its close is what marks setup done.
         let setupUnfinished = FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) })
@@ -940,7 +941,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (Done in Permissions… opened later is not setup, and owes nothing.)
         if setupUnfinished { oweFirstBrief() }
         settleFirstBrief(canAnswer: ready)
+        let hadWindow = firstRunWindow != nil
         firstRunWindow?.close()
+        if !hadWindow { firstRunClosed() }
         // Not ready yet: the quiet cue (a line on Ask) carries the download in the
         // notch, and a notification says when Harbor can answer. Not after setup:
         // `ready` is only unknown there, and nothing is downloading.

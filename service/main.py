@@ -80,6 +80,7 @@ from service.config import (
     save_installed_models,
     set_cloud_provider,
     set_local_provider,
+    LOCAL_PROVIDER_FULL_ONLY_ROLES,
     LOCAL_PROVIDER_ROLES,
     LOCAL_PROVIDER_TOOL_ROLES,
     PROVIDER_CONNECTION_ROLES,
@@ -233,6 +234,14 @@ ResearchManager = None
 
 _LOCAL_PROVIDER_PROBE_TIMEOUT_SECONDS = 35
 _local_provider_operation_generation = 0
+_pending_local_provider_fast = 0
+
+
+def _local_provider_touches_fast_unlocked() -> bool:
+    if _pending_local_provider_fast > 0:
+        return True
+    binding = models_config().get("inference", {}).get("bindings", {}).get("fast")
+    return isinstance(binding, dict) and binding.get("endpoint") == "local_provider"
 
 
 def _supersede_local_provider_probe() -> int:
@@ -341,7 +350,13 @@ def _sync_keep_warm() -> None:
     """
     if remote_only_profile() is not None:
         return
-    keep = {role_target("fast").model}
+    keep: set[str] = set()
+    try:
+        fast = role_target("fast")
+        if fast.endpoint.managed:
+            keep.add(fast.model)
+    except ValueError:
+        pass
     try:
         agent = role_target("agent")
         if agent.endpoint.managed:
@@ -1813,18 +1828,26 @@ async def qualify_local_provider_inference(body: dict[str, Any]) -> dict[str, An
 
 @app.post("/inference/local-provider")
 async def connect_local_provider_inference(body: dict[str, Any]) -> dict[str, Any]:
+    global _pending_local_provider_fast
     endpoint_cfg, provider_endpoint = _local_provider_endpoint(body)
     model_id, context_window = _local_provider_probe_args(body)
     roles = body.get("roles")
     if (not isinstance(roles, list) or not roles or len(set(roles)) != len(roles)
             or any(role not in LOCAL_PROVIDER_ROLES for role in roles)):
         raise HTTPException(status_code=400,
-                            detail="Choose Reasoning, Agent, or Coding for this app.")
-    generation = _supersede_local_provider_probe()
+                            detail="Choose Fast, General, Reasoning, Agent, or Coding for this app.")
+    if LOCAL_PROVIDER_FULL_ONLY_ROLES & set(roles) and "agent" not in roles:
+        raise HTTPException(status_code=400,
+                            detail="Fast requires Agent (full local app mode) and the tool-calling test to pass first.")
+    targets_fast = "fast" in roles
+    with _local_provider_operation_lock:
+        generation = _supersede_local_provider_probe_unlocked()
+        if targets_fast:
+            _pending_local_provider_fast += 1
     qualified_report: dict[str, Any] | None = None
     evidence: tuple | None = None
     try:
-        if LOCAL_PROVIDER_TOOL_ROLES & set(roles):
+        if (LOCAL_PROVIDER_TOOL_ROLES | LOCAL_PROVIDER_FULL_ONLY_ROLES) & set(roles):
             # The SERVER decides whether tool use is allowed, from its own probe.
             report, evidence = await _qualify_local_provider_with_evidence(
                 provider_endpoint, model_id, context_window, fresh=False)
@@ -1892,6 +1915,10 @@ async def connect_local_provider_inference(body: dict[str, Any]) -> dict[str, An
     except Exception:
         raise HTTPException(status_code=400,
                             detail="The local inference app could not be reached.") from None
+    finally:
+        if targets_fast:
+            with _local_provider_operation_lock:
+                _pending_local_provider_fast = max(0, _pending_local_provider_fast - 1)
     return await get_local_provider_inference()
 
 
@@ -1915,9 +1942,11 @@ async def config(body: dict[str, Any]) -> dict[str, Any]:
                        if isinstance(r, str) and r and isinstance(m, str) and m}
         if len(assignments) != len(group) or not set(assignments) <= set(models_config()["roles"]):
             return {"ok": False, "error": "Unknown role or empty model."}
-        if set(assignments) & set(PROVIDER_CONNECTION_ROLES):
+        if set(assignments) & set(PROVIDER_CONNECTION_ROLES) or "fast" in assignments:
             with _local_provider_operation_lock:
-                _supersede_local_provider_probe_unlocked()
+                if (set(assignments) & set(PROVIDER_CONNECTION_ROLES)
+                        or ("fast" in assignments and _local_provider_touches_fast_unlocked())):
+                    _supersede_local_provider_probe_unlocked()
                 set_roles(assignments)
         else:
             set_roles(assignments)
@@ -1925,12 +1954,13 @@ async def config(body: dict[str, Any]) -> dict[str, Any]:
             _sync_keep_warm()
         return {"ok": True, "roles": {r: role_to_model(r) for r in models_config()["roles"]}}
     if role and model:
-        if role in PROVIDER_CONNECTION_ROLES:
+        if role in PROVIDER_CONNECTION_ROLES or role == "fast":
             # A pending provider connection will rewrite these bindings when it saves.
             # Supersede it under the same lock as the new choice, so the older
             # connection fails its generation check instead of undoing this one.
             with _local_provider_operation_lock:
-                _supersede_local_provider_probe_unlocked()
+                if role in PROVIDER_CONNECTION_ROLES or _local_provider_touches_fast_unlocked():
+                    _supersede_local_provider_probe_unlocked()
                 set_role(role, model)
         else:
             set_role(role, model)
@@ -5411,6 +5441,14 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **receipt, "client_source": source,
             "scope_tier": scope_tier or "full",
             "consent_notice": gmail_source.UNVERIFIED_NOTICE if source == "builtin" else ""}
+
+
+@app.post("/assistant/gmail/cancel")
+async def gmail_cancel(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Abort any waiting Google OAuth sign-in immediately."""
+    from service import gmail_source
+    cancelled = gmail_source.cancel_pending_authorization()
+    return {"ok": True, "cancelled": cancelled}
 
 
 @app.post("/assistant/gmail/workspace")

@@ -63,7 +63,7 @@ enum NotchQASetup {
         return try! decoder.decode(SetupStatus.self, from: JSONSerialization.data(withJSONObject: doc))
     }
 
-    static func task(_ state: String, done: Double, total: Double = 5.5e9, speed: Double = 0,
+    static func task(_ state: String, done: Double, total: Double = 5.3e9, speed: Double = 0,
                      message: String? = nil) -> SetupGuideModel.DownloadTask {
         let doc: [String: Any] = ["model": gemma, "state": state, "progress": total > 0 ? done / total * 100 : 0,
                                   "downloaded_bytes": done, "total_bytes": total, "bytes_per_second": speed,
@@ -95,7 +95,7 @@ enum NotchQASetup {
             ("setup-paused", model(status(), downloads: [task("cancelled", done: 2.4e9)])),
             ("setup-failed", model(status(), downloads: [task("failed", done: 2.4e9,
                                                              message: "The connection to Hugging Face dropped.")])),
-            ("setup-finishing", model(status(), downloads: [task("completed", done: 5.5e9)])),
+            ("setup-finishing", model(status(), downloads: [task("completed", done: 5.3e9)])),
             ("setup-ready", model(status(ready: true, installed: true))),
             ("setup-no-fit", model(status(ram: 4, fits: false))),
             ("setup-external", model(status(bundled: false))),

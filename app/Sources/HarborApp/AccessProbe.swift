@@ -118,6 +118,12 @@ enum AccessProbe {
             case .off, .unknown: return false
             }
         }
+
+        /// True when some protected stores read and others are still refused.
+        var isPartial: Bool {
+            if case .partial = self { return true }
+            return false
+        }
     }
 
     /// The states from what each store said. A store that doesn't exist is left out
@@ -141,6 +147,19 @@ enum AccessProbe {
         var outcomes: [Store: Outcome]
         var state: State { AccessProbe.decide(outcomes) }
         static let empty = Reading(outcomes: [:])
+
+        /// Stores present on this Mac (excluding `.missing`).
+        var presentCount: Int { outcomes.values.filter { $0 != .missing }.count }
+        /// Stores currently readable.
+        var readableCount: Int { outcomes.values.filter { $0 == .readable }.count }
+
+        /// Concise partial-grant summary, e.g. "1 of 3 · Mail, Notes still off".
+        var partialSummary: String? {
+            guard case .partial(let unreadable) = state else { return nil }
+            let total = presentCount > 0 ? presentCount : Store.allCases.count
+            let names = unreadable.sorted().map(\.label).joined(separator: ", ")
+            return "\(readableCount) of \(total) · \(names) still off"
+        }
     }
 
     // MARK: Thin I/O
@@ -233,7 +252,7 @@ enum AccessProbe {
         let list = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
         if usesFilesAndFolders {
             return "Harbor can read your allowed folders, but not \(list). You don't need Full Disk Access — "
-                + "use Find & Add Folders to drag them into Files & Folders › Harbor › +, or show them in Finder."
+                + "use Folder Helper… to drag them into Files & Folders › Harbor › +, or show them in Finder."
         }
         return "Harbor can read some of your Mac but not \(list). Choose All Files in the page that opens."
     }
@@ -376,11 +395,22 @@ enum ReopenPrompt {
     ///   - returnedAt: when the person came back from System Settings (seconds since
     ///     1970), nil if they haven't since the page was opened.
     ///   - dismissed: the person pressed Not now for this return.
+    ///   - unreadableBeforeReturn: stores that were still unreadable before visiting
+    ///     Files & Folders; when `.partial` returns with the same (or larger) unreadable
+    ///     set after 10 s, macOS may need a relaunch to apply the newly added folder.
     static func shows(returnedAt: TimeInterval?, now: TimeInterval, access: AccessProbe.State,
-                      dismissed: Bool = false) -> Bool {
+                      dismissed: Bool = false,
+                      unreadableBeforeReturn: [AccessProbe.Store]? = nil) -> Bool {
         guard let returnedAt, !dismissed, now >= returnedAt, now - returnedAt >= delay else { return false }
-        // Only a probe that really fails: on and partial work, and unknown can't say.
-        return access == .off
+        switch access {
+        case .off:
+            return true
+        case .partial(let unreadable):
+            guard let before = unreadableBeforeReturn, !before.isEmpty else { return false }
+            return Set(before).isSubset(of: Set(unreadable))
+        case .on, .unknown:
+            return false
+        }
     }
 
     static let title = "macOS needs Harbor to reopen"

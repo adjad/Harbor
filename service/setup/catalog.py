@@ -245,7 +245,7 @@ EMBEDDING_FILES = (   # sha256 and bytes of mlx-community/Qwen3-Embedding-0.6B-4
 EMBEDDING_MODEL = CatalogModel(
     "Qwen3-Embedding-0.6B-4bit-DWQ", "Qwen3 Embedding 0.6B", "4-bit", 0.35, 8,
     "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
-    "Powers Smart Search (⌘⇧F). Small enough to stay loaded beside the main model.", tested=True,
+    "Powers local semantic recall and memory search. Small enough to stay loaded beside the main model.", tested=True,
     pinned_files=EMBEDDING_FILES)
 
 # Below 4 bits the model picked the wrong tool about half the time (measured).

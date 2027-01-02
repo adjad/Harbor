@@ -201,9 +201,23 @@ def _match_expect(case: Case, calls: list[dict], today: date, *, effects: list[d
     A `refused` tool (the case expects the world to refuse it) needs no effect."""
     cursor = 0
     unspent = Counter(e["tool"] for e in effects)
+    effect_args: dict[str, list[dict]] = {}
+    for e in effects:
+        effect_args.setdefault(e["tool"], []).append(e.get("args") or {})
+
+    def _effective_args(call: dict) -> dict:
+        args = dict(call.get("args") or {})
+        name = call["name"]
+        if "when_iso" not in args and (args.get("when") or args.get("shift_minutes") is not None):
+            for ea in effect_args.get(name, ()):
+                if ea.get("when_iso"):
+                    args["when_iso"] = ea["when_iso"]
+                    break
+        return args
+
     for i, step in enumerate(case.expect):
         named = [j for j in range(cursor, len(calls)) if calls[j]["name"] in step.tools]
-        matching = [j for j in named if not match_args(step.args, calls[j].get("args") or {}, today)]
+        matching = [j for j in named if not match_args(step.args, _effective_args(calls[j]), today)]
         hit = next((j for j in matching if calls[j]["name"] not in write_tools
                     or calls[j]["name"] in refused or unspent[calls[j]["name"]] > 0), None)
         if hit is not None:
@@ -215,7 +229,7 @@ def _match_expect(case: Case, calls: list[dict], today: date, *, effects: list[d
         if matching:
             return ["no_effect"], [f"step {i + 1} {want}: called, but it never took effect"]
         if named:
-            why = match_args(step.args, calls[named[0]].get("args") or {}, today)
+            why = match_args(step.args, _effective_args(calls[named[0]]), today)
             return ["bad_args"], [f"step {i + 1} {want}: {'; '.join(why)}"]
         if any(c["name"] in step.tools for c in calls[:cursor]):
             return ["out_of_order"], [f"step {i + 1} {want} only appears before step {i}"]

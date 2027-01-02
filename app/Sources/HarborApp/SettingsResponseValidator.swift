@@ -148,7 +148,7 @@ enum SettingsResponseValidator {
         guard bool("enabled"), string("base_url"), string("api_prefix"),
               string("model_id"), integer("context_window", maximum: windowLimit) else { return false }
         if path == "inference/local-provider" {
-            let allowedRoles: Set<String> = ["reasoning", "agent", "coding"]
+            let allowedRoles: Set<String> = ["fast", "general", "reasoning", "agent", "coding"]
             guard bool("active"), bool("authenticated"),
                   object["authenticated"] as? Bool == false,
                   Set(roles).count == roles.count,

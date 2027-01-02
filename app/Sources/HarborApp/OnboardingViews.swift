@@ -89,7 +89,7 @@ struct OnboardingHeading: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.bottom, compact ? 12 : 20)
+        .padding(.bottom, compact ? 10 : 14)
     }
 }
 
@@ -130,11 +130,11 @@ struct OnboardingCard<Trailing: View>: View {
             Spacer(minLength: 10)
             trailing().fixedSize()
         }
-        .padding(.horizontal, 16).padding(.vertical, 13)
+        .padding(.horizontal, 15).padding(.vertical, 11)
         .frame(maxHeight: fillsHeight ? .infinity : nil)
         .background(RoundedRectangle(cornerRadius: 14).fill(OnboardingPalette.cardFill))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline))
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
     }
 }
 
@@ -163,20 +163,29 @@ struct OnboardingGoogleStep: View {
             OnboardingHeading(title: "Connect Google",
                               subtitle: OnboardingGoogleCopy.optionalLine,
                               badge: OnboardingGoogleCopy.optionalBadge)
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
                 ForEach(OnboardingGoogleCopy.gives, id: \.title) { item in
-                    OnboardingTile(icon: item.icon, title: item.title, detail: item.line) { EmptyView() }
+                    OnboardingTile(icon: item.icon, title: item.title, detail: item.line, compact: true) { EmptyView() }
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, 14)
+            .padding(.bottom, 10)
             ForEach(model.status.accounts) { account in accountCard(account) }
             if model.authorizing {
                 OnboardingCard(icon: "globe", title: "Waiting for Google…",
                                detail: "Finish signing in in your browser, then come back here.") {
-                    ProgressView().controlSize(.small)
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        if model.lastAuthURL != nil {
+                            Button("Open again") { model.reopenBrowser() }
+                                .buttonStyle(FirstRunButtonStyle())
+                        }
+                        Button("Cancel") { model.cancelAuthorization() }
+                            .buttonStyle(FirstRunButtonStyle())
+                            .accessibilityHint("Cancels waiting for Google sign-in")
+                    }
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
             } else {
                 connectRow
             }
@@ -217,7 +226,7 @@ struct OnboardingGoogleStep: View {
                 // first account and another one alike.
                 // The same weight as the footer's Skip: connecting is a choice, not the way on.
                 Button(model.status.clientSource == "builtin" ? NotchGoogleModel.continueTitle : OnboardingGoogleCopy.signInTitle) { model.connect() }
-                    .buttonStyle(FirstRunButtonStyle())
+                    .buttonStyle(FirstRunButtonStyle(tinted: true))
                     .disabled(!model.loaded || model.authorizing)
                     .accessibilityHint(first ? "Opens Google's sign-in page in your browser"
                                              : "Adds another Google account. Opens Google's sign-in page in your browser")
@@ -303,11 +312,12 @@ enum OnboardingGoogleCopy {
     static let optionalLine = "Read Gmail in a web browser? Connect it here so Harbor can see it. "
         + "If you use the Apple Mail app, you can skip this (Harbor reads Mail once you allow it in Your apps)."
 
-    /// What connecting gives, one tile each (2026-12-17: was one long paragraph).
+    /// What connecting gives, honest about the minimal read-only default scope tier
+    /// (Gmail + Calendar on sign-in, with Drive/Docs/Tasks opt-in later in Settings).
     static let gives: [(icon: String, title: String, line: String)] = [
-        ("sun.horizon", "In your Brief", "Your Gmail and Google Calendar, in what needs you today."),
-        ("doc.text.magnifyingglass", "In Ask", "Your Drive files, Docs, Sheets, Slides, Google Chat and Contacts."),
-        ("checklist", "Google Tasks", "Harbor can add, tick off, change and delete them, just as it does your reminders."),
+        ("envelope.open", "Gmail (read-only)", "Included on sign-in: spots deadlines and replies you owe in Brief."),
+        ("calendar", "Google Calendar", "Included on sign-in: brings your schedule into Brief and Day."),
+        ("plus.square.on.square", "Drive, Docs & Tasks", "Optional add-ons: turn them on later in Settings ▸ Accounts if you want."),
     ]
 
     /// Harbor's built-in Google sign-in is still in Google's testing stage (README,

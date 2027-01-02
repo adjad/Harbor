@@ -2116,5 +2116,44 @@ struct FirstRunSetupChecks {
                                                      log: { badEnvLogs.append($0) }) == 1
               && !badEnvLogs.isEmpty,
               "Invalid HARBOR_KEEP_APP_BACKUPS falls back to 1 with a log message")
+
+        // Audit P1-3: Finish (.access) never shows a premature green checkmark on Steps 1-6,
+        // and How to use (.tour) ticks cleanly once visited and moved past.
+        check(!FirstRunSetupView.isStepDone(.access, brainReady: true, testFailed: false,
+                                            permissionsAllAnswered: true, hasGoogleAccount: true,
+                                            knowYouFinished: true, tabsChosen: true,
+                                            visitedTour: true, currentStep: .permissions),
+              "Step 7 (Finish) never shows a green checkmark early")
+        check(!FirstRunSetupView.isStepDone(.tour, brainReady: true, testFailed: false,
+                                            permissionsAllAnswered: true, hasGoogleAccount: false,
+                                            knowYouFinished: false, tabsChosen: false,
+                                            visitedTour: false, currentStep: .access),
+              "Step 6 (How to use) does not tick before it has been visited")
+        check(FirstRunSetupView.isStepDone(.tour, brainReady: true, testFailed: false,
+                                           permissionsAllAnswered: true, hasGoogleAccount: false,
+                                           knowYouFinished: false, tabsChosen: false,
+                                           visitedTour: true, currentStep: .access),
+              "Step 6 (How to use) ticks cleanly once visited and moved past")
+        check(!FirstRunSetupView.isStepDone(.tour, brainReady: true, testFailed: false,
+                                            permissionsAllAnswered: true, hasGoogleAccount: false,
+                                            knowYouFinished: false, tabsChosen: false,
+                                            visitedTour: true, currentStep: .tour),
+              "Current step shows active gold, not a done checkmark")
+
+        // Audit P0-2: 1-click built-in engine escape hatch offered only when using external oMLX
+        // on a Mac where the built-in engine is available.
+        check(status(bundled: false, available: true).canSwitchToBuiltInEngine,
+              "External oMLX with available built-in engine offers 1-click switch")
+        check(!status(bundled: true, available: true).canSwitchToBuiltInEngine,
+              "Already on built-in engine does not offer switch")
+        check(!status(bundled: false, available: false).canSwitchToBuiltInEngine,
+              "External oMLX when built-in engine is unavailable does not offer switch")
+
+        // Audit P0-1: Full Cloud (remote_only) unlocks Harbor with zero local model download.
+        let cloudOnlyStatus = status(ready: false, remoteOnly: true)
+        check(cloudOnlyStatus.canAnswer, "remote_only == true unlocks Harbor (canAnswer)")
+        if case .ready = FirstRunBrain.from(status: cloudOnlyStatus, downloads: []) {} else {
+            check(false, "remote_only == true resolves FirstRunBrain to .ready")
+        }
     }
 }

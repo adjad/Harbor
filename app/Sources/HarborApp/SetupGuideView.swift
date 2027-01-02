@@ -123,6 +123,17 @@ struct SetupStatus: Decodable {
         case offering(model: String, label: String)
     }
 
+    /// True when Harbor is pointed at the user's own external oMLX app, yet Harbor's
+    /// built-in engine is supported on this Mac and can be switched to with one click.
+    var canSwitchToBuiltInEngine: Bool {
+        omlx.bundled != true && bundledEngine?.available == true
+    }
+
+    static let useBuiltInTitle = "Use Harbor's built-in engine (recommended)"
+    static let builtInLabel = "Built-in engine"
+    static let ownOmlxLabel = "Your own oMLX app"
+    static let pickInOwnOmlxTitle = "Pick a model in your oMLX app"
+
     /// Setup is on the person's own oMLX app: not the built-in engine, oMLX.app is
     /// installed, Harbor can't answer yet, and at least one role runs locally. Whether
     /// its model list has filled in is a separate question (`existingOmlx`).
@@ -729,18 +740,49 @@ final class SetupGuideModel: ObservableObject {
         }
     }
 
-    func connectExternal(port: Int, model: String, withTools: Bool = false) async {
+    /// Switches Harbor from the user's external oMLX app to Harbor's built-in engine
+    /// (`POST /engine/mode {"mode":"bundled"}`), restarts the backend, and refreshes setup status.
+    func switchToBuiltInEngine() async {
         guard busy == nil else { return }
         beginMutation()
-        busy = withTools ? "Testing tool calling… this can take up to a minute." : "Testing the connection…"
+        busy = "Switching to Harbor's built-in engine…"
+        defer { busy = nil }
+        do {
+            _ = try await call("POST", "engine/mode", body: ["mode": "bundled"], timeout: 20)
+            NotificationCenter.default.post(name: .harborInferenceConfigurationChanged, object: nil)
+            NotificationCenter.default.post(name: Notification.Name("harbor.restartBackend"), object: nil)
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !monitoringStopped, !Task.isCancelled else { return }
+                await refresh(quiet: true)
+                if status?.omlx.bundled == true {
+                    message = nil
+                    messageIsError = false
+                    return
+                }
+            }
+            await refresh(quiet: true)
+        } catch { fail(error) }
+    }
+
+    func connectExternal(port: Int, model: String, withTools: Bool = false, allRoles: Bool = false) async {
+        guard busy == nil else { return }
+        beginMutation()
+        let needsTools = withTools || allRoles
+        let roles = allRoles
+            ? ["fast", "general", "coding", "reasoning", "agent"]
+            : (withTools ? ["reasoning", "agent"] : ["reasoning"])
+        busy = needsTools ? "Testing tool calling… this can take up to a minute." : "Testing the connection…"
         defer { busy = nil }
         do {
             _ = try await call("POST", "inference/local-provider", body: [
                 "base_url": "http://127.0.0.1:\(port)", "api_prefix": "/v1",
-                "model_id": model, "context_window": withTools ? 16384 : 8192,
-                "roles": withTools ? ["reasoning", "agent"] : ["reasoning"],
-            ], timeout: withTools ? 420 : 60)
-            message = withTools
+                "model_id": model, "context_window": needsTools ? 16384 : 8192,
+                "roles": roles,
+            ], timeout: needsTools ? 420 : 60)
+            message = allRoles
+                ? "Connected \(model) for all text roles. Harbor tested tool calling and saved the context window the app really uses."
+                : withTools
                 ? "Connected \(model) for Reasoning and Agent. Harbor tested tool calling and saved the context window the app really uses."
                 : "Connected \(model) for Reasoning. Tools and everything else stay on oMLX."
             messageIsError = false
@@ -1022,6 +1064,15 @@ struct SetupGuideView: View {
     private func engineSection(_ s: SetupStatus) -> some View {
         let check = s.checks.first { $0.id == "engine" }
         return card(step: "1", title: "Engine", state: check?.state ?? "todo") {
+            HStack(spacing: 8) {
+                pill(s.omlx.bundled == true ? SetupStatus.builtInLabel : SetupStatus.ownOmlxLabel, on: s.omlx.running)
+                if s.canSwitchToBuiltInEngine {
+                    action(SetupStatus.useBuiltInTitle) {
+                        Task { await model.switchToBuiltInEngine() }
+                    }
+                    .disabled(model.busy != nil)
+                }
+            }
             if let bundled = s.bundledEngine, !bundled.available,
                let reason = bundled.unavailableReason {
                 Text(reason).font(.harbor(.body)).foregroundStyle(palette.textSecondary)
@@ -1179,15 +1230,15 @@ struct SetupGuideView: View {
         }
     }
 
-    // MARK: 3 · Smart Search
+    // MARK: 3 · Semantic search (optional)
 
     private func searchSection(_ s: SetupStatus) -> some View {
         let check = s.checks.first { $0.id == "search" }
-        return card(step: "3", title: "Smart Search (optional)", state: check?.state ?? "warn") {
+        return card(step: "3", title: "Semantic search (optional)", state: check?.state ?? "warn") {
             Text(check?.detail ?? "").font(.harbor(.body)).foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let download = s.models.embeddingDownload {
-                downloadCard(download, headline: "Adds semantic search to ⌘⇧F", tag: "embed", omlx: s.omlx)
+                downloadCard(download, headline: "Optional local embedding model for semantic recall", tag: "embed", omlx: s.omlx)
             }
         }
     }

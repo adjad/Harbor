@@ -31,6 +31,8 @@ final class GoogleAccountModel: ObservableObject {
     @Published var authorizationPhase = ""
     @Published var authorizing = false
     @Published var message = ""
+    /// Last Google OAuth URL opened in the browser, so the waiting card can offer "Open again".
+    @Published var lastAuthURL: URL?
     /// The user's own OAuth client (Advanced ▸ Use your own OAuth client).
     @Published var clientID = ""
     @Published var clientSecret = ""
@@ -182,10 +184,32 @@ final class GoogleAccountModel: ObservableObject {
                 return
             }
             clientSecret = ""
+            lastAuthURL = url
             NSWorkspace.shared.open(url)
             message = "Finish signing in with Google in your browser."
             authorizing = true
             watchForCompletion(generation: generation)
+        }
+    }
+
+    func reopenBrowser() {
+        guard let url = lastAuthURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Cancels an in-flight OAuth wait immediately so the user is never stuck on
+    /// "Waiting for Google…" if they closed the browser tab or hit an OAuth error.
+    func cancelAuthorization() {
+        polling?.cancel()
+        polling = nil
+        authorizing = false
+        authorizationState = "cancelled"
+        authorizationError = ""
+        message = ""
+        lastAuthURL = nil
+        Task {
+            _ = await request("POST", "assistant/gmail/cancel", body: [:], timeout: 5)
+            await refresh()
         }
     }
 
@@ -227,6 +251,7 @@ final class GoogleAccountModel: ObservableObject {
                     return
                 }
                 if !self.authorizing {
+                    self.lastAuthURL = nil
                     self.message = self.authorizationGeneration == generation && self.authorizationState == "connected"
                         ? "Account connected."
                         : (self.authorizationError.isEmpty ? "Sign-in did not finish. Try again." : self.authorizationError)

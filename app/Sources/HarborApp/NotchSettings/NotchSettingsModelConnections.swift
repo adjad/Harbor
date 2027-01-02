@@ -6,19 +6,66 @@ struct NotchSettingsLocalApp: View {
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    /// Compact onboarding sheet mode: highlights Ollama/LM Studio presets, selects all
+    /// text roles by default so external apps genuinely skip the local download, and keeps
+    /// the Connect CTA above the fold.
+    let onboardingMode: Bool
+    let detectedEngines: [SetupStatus.Engine]
     @State private var confirmingDisconnect = false
     @State private var showAdvanced = false
+    @State private var showIndividualRoles = false
 
-    init(settings: SettingsLoader, refreshes: Bool) {
+    init(settings: SettingsLoader, refreshes: Bool, onboardingMode: Bool = false,
+         detectedEngines: [SetupStatus.Engine] = []) {
         self.settings = settings
         self.refreshes = refreshes
+        self.onboardingMode = onboardingMode
+        self.detectedEngines = detectedEngines
     }
 
     private static let roles: [(id: String, title: String, detail: String)] = [
+        ("fast", "Fast & routing", "Quick replies, routing, and summaries."),
+        ("general", "General", "Everyday chat and explanations."),
         ("reasoning", "Reasoning", "Answers questions; no tools."),
         ("agent", "Agent", "Runs Harbor's tools: calendar, mail, messages, files, and more."),
         ("coding", "Coding", "Code questions, with tools when needed."),
     ]
+
+    private var allTextRolesSelected: Bool {
+        SettingsLoader.localProviderAllTextRoles.isSubset(of: settings.localProviderRoles)
+    }
+
+    private struct LocalPreset: Identifiable {
+        let id: String
+        let label: String
+        let baseURL: String
+        let models: [String]
+        let running: Bool
+    }
+
+    private var localPresets: [LocalPreset] {
+        var out: [LocalPreset] = []
+        let byID = Dictionary(uniqueKeysWithValues: detectedEngines.map { ($0.id, $0) })
+        for (id, label, fallbackPort) in [("ollama", "Ollama", 11434), ("lmstudio", "LM Studio", 1234)] {
+            let found = byID[id]
+            let port = found?.port ?? fallbackPort
+            out.append(LocalPreset(
+                id: id,
+                label: found?.running == true ? "\(label) (running)" : "\(label) :\(port)",
+                baseURL: "http://127.0.0.1:\(port)",
+                models: found?.modelIds ?? [],
+                running: found?.running == true
+            ))
+        }
+        for engine in detectedEngines where engine.id != "omlx" && engine.id != "ollama" && engine.id != "lmstudio" && engine.running {
+            if let port = engine.port {
+                out.append(LocalPreset(id: engine.id, label: "\(engine.label) :\(port)",
+                                       baseURL: "http://127.0.0.1:\(port)",
+                                       models: engine.modelIds ?? [], running: true))
+            }
+        }
+        return out
+    }
 
     private var rolesLocked: Bool {
         settings.localProviderStateUnknown || settings.localProviderSaving || settings.localProviderTesting
@@ -51,14 +98,22 @@ struct NotchSettingsLocalApp: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.card { header }
+        VStack(alignment: .leading, spacing: onboardingMode ? 8 : 12) {
+            if !onboardingMode {
+                NotchSettingsChrome.card { header }
+            }
             NotchSettingsChrome.card { connection }
             NotchSettingsChrome.card { rolesCard }
             if showAdvanced {
                 NotchSettingsChrome.card { testCard }
             }
-            NotchSettingsChrome.card { saveCard }
+            if !onboardingMode {
+                NotchSettingsChrome.card { saveCard }
+            } else {
+                NotchSettingsChrome.card {
+                    NotchSettingsChrome.note(privacyText).padding(.top, 10)
+                }
+            }
         }
         .onChange(of: settings.localProviderConnected) { _, connected in
             if !connected { confirmingDisconnect = false }
@@ -86,26 +141,79 @@ struct NotchSettingsLocalApp: View {
 
     private var connection: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if onboardingMode {
+                NotchSettingsRow("Local app", help: "Pick a local app or enter its address below.") {
+                    EmptyView()
+                } control: {
+                    ConnectionChipFlow(spacing: 6) {
+                        ForEach(localPresets) { preset in
+                            NotchSettingsChrome.choice(preset.label, chosen: settings.localProviderBaseURL == preset.baseURL) {
+                                settings.localProviderBaseURL = preset.baseURL
+                                if !preset.models.isEmpty {
+                                    settings.localProviderModels = preset.models
+                                    settings.localProviderModelID = preset.models[0]
+                                }
+                            }
+                        }
+                    }
+                }
+                if settings.localProviderStatus != "Not connected" && !settings.localProviderStatus.hasPrefix("Checking") {
+                    ConnectionInfoLine(text: settings.localProviderStatus)
+                }
+                NotchSettingsChrome.hairline
+            }
             NotchSettingsRow("App address", help: "Where the app listens on this Mac.") {
                 EmptyView()
             } control: {
-                NotchSettingsChrome.field("http://127.0.0.1:8767", text: $settings.localProviderBaseURL,
+                NotchSettingsChrome.field("http://127.0.0.1:11434", text: $settings.localProviderBaseURL,
                                           label: "App address", monospaced: true)
             }
             NotchSettingsChrome.hairline
-            NotchSettingsRow("Models in the app", help: "Asks the app which models it can serve.") {
-                Text(settings.localProviderModels.isEmpty
-                     ? "Find the models the app can serve."
-                     : "Found \(settings.localProviderModels.count). Choose one below.")
-            } control: {
-                NotchSettingsChrome.pill("Find Models") {
-                    guard refreshes else { return }
-                    settings.discoverLocalProviderModels()
+            if !onboardingMode {
+                NotchSettingsRow("Models in the app", help: "Asks the app which models it can serve.") {
+                    Text(settings.localProviderModels.isEmpty
+                         ? "Find the models the app can serve."
+                         : "Found \(settings.localProviderModels.count). Choose one below.")
+                } control: {
+                    NotchSettingsChrome.pill("Find Models") {
+                        guard refreshes else { return }
+                        settings.discoverLocalProviderModels()
+                    }
+                    .disabled(settings.localProviderSaving)
+                    .connectionDimmed(settings.localProviderSaving)
                 }
-                .disabled(settings.localProviderSaving)
-                .connectionDimmed(settings.localProviderSaving)
+                if !settings.localProviderModels.isEmpty {
+                    ConnectionChipFlow(spacing: 6) {
+                        ForEach(settings.localProviderModels, id: \.self) { id in
+                            ConnectionModelChip(id: id, chosen: settings.localProviderModelID == id) {
+                                settings.localProviderModelID = id
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Available models")
+                }
+                NotchSettingsChrome.hairline
             }
-            if !settings.localProviderModels.isEmpty {
+            NotchSettingsRow("Model ID", help: "The exact model ID the app serves.") {
+                EmptyView()
+            } control: {
+                HStack(spacing: 6) {
+                    NotchSettingsChrome.field("Exact model ID", text: $settings.localProviderModelID,
+                                              label: "Model ID", width: onboardingMode ? 190 : 240, monospaced: true)
+                    if onboardingMode {
+                        NotchSettingsChrome.pill("Find Models") {
+                            guard refreshes else { return }
+                            settings.discoverLocalProviderModels()
+                        }
+                        .disabled(settings.localProviderSaving)
+                        .connectionDimmed(settings.localProviderSaving)
+                    }
+                }
+            }
+            if onboardingMode && !settings.localProviderModels.isEmpty {
                 ConnectionChipFlow(spacing: 6) {
                     ForEach(settings.localProviderModels, id: \.self) { id in
                         ConnectionModelChip(id: id, chosen: settings.localProviderModelID == id) {
@@ -114,24 +222,19 @@ struct NotchSettingsLocalApp: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 11)
+                .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 9)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Available models")
             }
-            NotchSettingsChrome.hairline
-            NotchSettingsRow("Model ID", help: "The exact model ID the app serves.") {
-                EmptyView()
-            } control: {
-                NotchSettingsChrome.field("Exact model ID", text: $settings.localProviderModelID,
-                                          label: "Model ID", monospaced: true)
-            }
-            NotchSettingsChrome.hairline
-            NotchSettingsRow("Advanced connection options",
-                             help: "API prefix, context window, and synthetic tool-calling qualification.") {
-                Text("API prefix, context window & tool test")
-            } control: {
-                NotchSettingsChrome.pill(showAdvanced ? "Hide" : "Show") { showAdvanced.toggle() }
-                    .accessibilityLabel(showAdvanced ? "Hide advanced connection options" : "Show advanced connection options")
+            if !onboardingMode {
+                NotchSettingsChrome.hairline
+                NotchSettingsRow("Advanced connection options",
+                                 help: "API prefix, context window, and synthetic tool-calling qualification.") {
+                    Text("API prefix, context window & tool test")
+                } control: {
+                    NotchSettingsChrome.pill(showAdvanced ? "Hide" : "Show") { showAdvanced.toggle() }
+                        .accessibilityLabel(showAdvanced ? "Hide advanced connection options" : "Show advanced connection options")
+                }
             }
             if showAdvanced {
                 NotchSettingsChrome.hairline
@@ -154,25 +257,94 @@ struct NotchSettingsLocalApp: View {
 
     private var rolesCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Use this app for").font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
+            if onboardingMode {
+                NotchSettingsRow("Use for all text roles",
+                                 help: "Assigns Fast, General, Reasoning, Agent, and Coding to this app so Harbor needs no local download.",
+                                 detailLines: nil) {
+                    Text(allTextRolesSelected
+                         ? "Replaces Harbor's local download (Fast, General, Reasoning, Agent, Coding)."
+                         : "Only selected roles use this app. Choose all text roles to skip Harbor's download.")
+                } control: {
+                    HStack(spacing: 6) {
+                        NotchSettingsChrome.pill(showIndividualRoles ? "Hide roles" : "Customize") {
+                            showIndividualRoles.toggle()
+                        }
+                        Toggle("Use for all text roles", isOn: Binding(
+                            get: { allTextRolesSelected },
+                            set: { on in
+                                settings.localProviderRoles = on ? SettingsLoader.localProviderAllTextRoles : ["reasoning"]
+                            }))
+                        .toggleStyle(NotchSwitch())
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("Use this app for").font(.harbor(.reading, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    NotchSettingsChrome.pill(allTextRolesSelected ? "Reasoning only" : "Use for all text roles") {
+                        settings.localProviderRoles = allTextRolesSelected ? ["reasoning"] : SettingsLoader.localProviderAllTextRoles
+                    }
+                }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, NotchSettingsChrome.inset).padding(.top, 11)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(Self.roles, id: \.id) { role in
-                NotchSettingsRow(role.title, help: role.detail, detailLines: nil) {
-                    Text(role.detail)
-                } control: {
-                    Toggle(role.title, isOn: Binding(
-                        get: { settings.localProviderRoles.contains(role.id) },
-                        set: { enabled in
-                            if enabled { settings.localProviderRoles.insert(role.id) }
-                            else { settings.localProviderRoles.remove(role.id) }
-                        }))
-                    .toggleStyle(NotchSwitch())
+            }
+            if !onboardingMode || showIndividualRoles {
+                ForEach(Self.roles, id: \.id) { role in
+                    NotchSettingsRow(role.title, help: role.detail, detailLines: nil) {
+                        Text(role.detail)
+                    } control: {
+                        Toggle(role.title, isOn: Binding(
+                            get: { settings.localProviderRoles.contains(role.id) },
+                            set: { enabled in
+                                if enabled { settings.localProviderRoles.insert(role.id) }
+                                else { settings.localProviderRoles.remove(role.id) }
+                            }))
+                        .toggleStyle(NotchSwitch())
+                    }
                 }
+            }
+            if onboardingMode {
+                NotchSettingsChrome.hairline
+                onboardingLocalActions
             }
         }
         .disabled(rolesLocked)
+    }
+
+    @ViewBuilder private var onboardingLocalActions: some View {
+        if confirmingDisconnect && settings.localProviderConnected {
+            NotchSettingsChrome.confirm(
+                "Disconnect this app?",
+                message: "Everything Harbor used this app for goes back to Harbor's managed model.",
+                confirmTitle: "Disconnect", destructive: true,
+                confirm: {
+                    confirmingDisconnect = false
+                    guard refreshes else { return }
+                    settings.disconnectLocalProvider()
+                },
+                cancel: { confirmingDisconnect = false })
+        } else {
+            HStack(spacing: 8) {
+                NotchSettingsChrome.pill(showAdvanced ? "Hide advanced" : "Advanced") {
+                    showAdvanced.toggle()
+                }
+                if settings.localProviderConnected {
+                    NotchSettingsChrome.dangerPill("Disconnect") { confirmingDisconnect = true }
+                        .disabled(disconnectDisabled)
+                        .connectionDimmed(disconnectDisabled)
+                }
+                Spacer(minLength: 8)
+                if settings.localProviderSaving { NotchSettingsChrome.spinner }
+                NotchSettingsChrome.pill(settings.localProviderConnected ? "Test & Save" : "Connect", primary: true) {
+                    guard refreshes else { return }
+                    settings.connectLocalProvider()
+                }
+                .disabled(connectDisabled)
+                .connectionDimmed(connectDisabled)
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 10)
+        }
     }
 
     private var testCard: some View {
@@ -237,6 +409,9 @@ struct NotchSettingsCloud: View {
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    /// Compact onboarding sheet mode: keeps Connect above the fold and folds optional
+    /// per-role overrides behind a disclosure so users can connect & enable Full Cloud cleanly.
+    let onboardingMode: Bool
     @State private var confirmingDisconnect = false
     /// The kind (CloudConsent: Super Model or a role) switched on for a provider that
     /// hasn't had a yes for it: asked in place of its row.
@@ -250,10 +425,12 @@ struct NotchSettingsCloud: View {
     @State private var askingExisting: [String] = []
     @State private var checkedExisting = false
     @State private var showAdvanced = false
+    @State private var showWorkloads = false
 
-    init(settings: SettingsLoader, refreshes: Bool) {
+    init(settings: SettingsLoader, refreshes: Bool, onboardingMode: Bool = false) {
         self.settings = settings
         self.refreshes = refreshes
+        self.onboardingMode = onboardingMode
     }
 
     /// Once the saved cloud settings are known, asks about any kind already on that
@@ -346,11 +523,30 @@ struct NotchSettingsCloud: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NotchSettingsChrome.card { header }
+        VStack(alignment: .leading, spacing: onboardingMode ? 8 : 12) {
+            if !onboardingMode {
+                NotchSettingsChrome.card { header }
+            }
             NotchSettingsChrome.card { connection }
-            NotchSettingsChrome.card { workloads }
-            NotchSettingsChrome.card { saveCard }
+            if !onboardingMode || showWorkloads || !askingExisting.isEmpty {
+                NotchSettingsChrome.card { workloads }
+            }
+            if !onboardingMode {
+                NotchSettingsChrome.card { saveCard }
+            } else {
+                NotchSettingsChrome.card {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "lock.shield").font(.harbor(size: Theme.iconGlyphSize, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text("Selected prompts and their conversation context are sent to \(providerName) and may incur charges. Your API key stays in macOS Keychain.")
+                            .font(.harbor(.footnote))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 9)
+                }
+            }
         }
         .onChange(of: settings.cloudConnected) { _, connected in
             if !connected { confirmingDisconnect = false }
@@ -392,7 +588,7 @@ struct NotchSettingsCloud: View {
                 ConnectionChipFlow(spacing: 6) {
                     ForEach(settings.cloudPresets) { preset in
                         NotchSettingsChrome.choice(preset.label, chosen: settings.cloudPreset == preset.id) {
-                            settings.selectCloudPreset(preset.id)
+                            settings.selectCloudPreset(preset.id, fillDefaultModel: onboardingMode)
                         }
                     }
                 }
@@ -419,7 +615,7 @@ struct NotchSettingsCloud: View {
                                           ? "Leave blank to keep saved key" : "Stored only in Keychain",
                                           text: $settings.cloudAPIKey, label: "API key", secure: true)
             }
-            if settings.cloudPreset != "custom" {
+            if !onboardingMode && settings.cloudPreset != "custom" {
                 NotchSettingsChrome.hairline
                 NotchSettingsRow("Advanced provider options",
                                  help: "HTTPS endpoint and context window.") {
@@ -455,6 +651,55 @@ struct NotchSettingsCloud: View {
                     ConnectionContextStepper(value: $settings.cloudContextWindow)
                 }
             }
+            if onboardingMode {
+                NotchSettingsChrome.hairline
+                onboardingCloudActions
+            }
+        }
+    }
+
+    @ViewBuilder private var onboardingCloudActions: some View {
+        if confirmingDisconnect && settings.cloudConnected {
+            NotchSettingsChrome.confirm(
+                "Disconnect the cloud model?",
+                message: "Cloud workloads go back to local models, Super Model turns off, and the saved API key is removed from Keychain.",
+                confirmTitle: "Disconnect", destructive: true,
+                confirm: {
+                    confirmingDisconnect = false
+                    guard refreshes else { return }
+                    settings.disconnectCloud()
+                },
+                cancel: { confirmingDisconnect = false })
+        } else if !askingSave.isEmpty {
+            consentConfirm(askingSave, confirm: {
+                CloudConsent.record(askingSave, provider: providerKey)
+                askingSave = []
+                settings.connectCloud()
+            }, cancel: { askingSave = [] })
+        } else {
+            HStack(spacing: 6) {
+                if settings.cloudPreset != "custom" {
+                    NotchSettingsChrome.pill(showAdvanced ? "Hide advanced" : "Advanced") {
+                        showAdvanced.toggle()
+                    }
+                }
+                NotchSettingsChrome.pill(showWorkloads ? "Hide roles" : "Workloads") {
+                    showWorkloads.toggle()
+                }
+                if settings.cloudConnected {
+                    NotchSettingsChrome.dangerPill("Disconnect") { confirmingDisconnect = true }
+                        .disabled(disconnectDisabled)
+                        .connectionDimmed(disconnectDisabled)
+                }
+                Spacer(minLength: 6)
+                if settings.cloudSaving { NotchSettingsChrome.spinner }
+                NotchSettingsChrome.pill(settings.cloudConnected ? "Test & Save" : "Connect", primary: true) {
+                    save()
+                }
+                .disabled(connectDisabled)
+                .connectionDimmed(connectDisabled)
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.vertical, 10)
         }
     }
 

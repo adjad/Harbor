@@ -348,6 +348,12 @@ final class SettingsLoader: ObservableObject {
     @PublishedIfChanged var cloudSaving = false
     @PublishedIfChanged var cloudStatus = "Checking cloud settings…"
     @PublishedIfChanged var localProviderBaseURL = "http://127.0.0.1:8767"
+    /// Preferred loopback address discovered from `/setup/status.engines` (e.g. Ollama :11434
+    /// or LM Studio :1234) so unconnected local-app setup never stalls on hardcoded :8767.
+    private var preferredDetectedLocalURL: String?
+    private var preferredDetectedLocalModels: [String] = []
+    /// All text roles a qualified external local app can serve to replace Harbor's download.
+    static let localProviderAllTextRoles: Set<String> = ["fast", "general", "coding", "reasoning", "agent"]
     @PublishedIfChanged var localProviderAPIPrefix = "/v1"
     @PublishedIfChanged var localProviderModelID = ""
     @PublishedIfChanged var localProviderContextWindow = 8_192
@@ -530,12 +536,51 @@ final class SettingsLoader: ObservableObject {
         return true
     }
 
+    /// Prefills the local app form with the best detected external local engine from
+    /// `/setup/status.engines` (e.g. Ollama on 11434 or LM Studio on 1234) when nothing
+    /// is connected yet, instead of leaving hardcoded `http://127.0.0.1:8767`.
+    func prefillDetectedLocalProvider(from engines: [SetupStatus.Engine], selectAllTextRoles: Bool = false) {
+        let external = engines.filter { $0.id != "omlx" && $0.port != nil }
+        let picked = external.first(where: { $0.running })
+            ?? external.first(where: { $0.id == "ollama" })
+            ?? external.first(where: { $0.id == "lmstudio" })
+            ?? external.first
+        let candidateURL = picked?.port.map { "http://127.0.0.1:\($0)" } ?? "http://127.0.0.1:11434"
+        preferredDetectedLocalURL = candidateURL
+        preferredDetectedLocalModels = picked?.modelIds ?? []
+        if !localProviderConnected {
+            if localProviderBaseURL.isEmpty || localProviderBaseURL == "http://127.0.0.1:8767" {
+                localProviderBaseURL = candidateURL
+            }
+            if localProviderModels.isEmpty && !preferredDetectedLocalModels.isEmpty {
+                localProviderModels = preferredDetectedLocalModels
+            }
+            if localProviderModelID.isEmpty, let first = preferredDetectedLocalModels.first {
+                localProviderModelID = first
+            }
+            if selectAllTextRoles {
+                localProviderRoles = Self.localProviderAllTextRoles
+            }
+        }
+    }
+
     private func applyLocalProviderState(_ object: [String: Any]) {
-        setIfChanged(\.localProviderConnected, object["enabled"] as? Bool ?? false)
+        let connected = object["enabled"] as? Bool ?? false
+        setIfChanged(\.localProviderConnected, connected)
         setIfChanged(\.localProviderActive, object["active"] as? Bool ?? false)
-        setIfChanged(\.localProviderBaseURL, object["base_url"] as? String ?? localProviderBaseURL)
+        let serverURL = object["base_url"] as? String ?? localProviderBaseURL
+        if connected || serverURL != "http://127.0.0.1:8767" || preferredDetectedLocalURL == nil {
+            setIfChanged(\.localProviderBaseURL, serverURL)
+        } else if let detected = preferredDetectedLocalURL {
+            setIfChanged(\.localProviderBaseURL, detected)
+        }
         setIfChanged(\.localProviderAPIPrefix, object["api_prefix"] as? String ?? localProviderAPIPrefix)
-        setIfChanged(\.localProviderModelID, object["model_id"] as? String ?? localProviderModelID)
+        let serverModel = object["model_id"] as? String ?? localProviderModelID
+        if connected || !serverModel.isEmpty {
+            setIfChanged(\.localProviderModelID, serverModel)
+        } else if localProviderModelID.isEmpty, let first = preferredDetectedLocalModels.first {
+            setIfChanged(\.localProviderModelID, first)
+        }
         setIfChanged(\.localProviderContextWindow,
             SettingsResponseValidator.contextValue(object["context_window"], minimum: 512) ?? localProviderContextWindow)
         let savedRoles = Set(object["roles"] as? [String] ?? [])
@@ -547,7 +592,11 @@ final class SettingsLoader: ObservableObject {
             && SettingsResponseValidator.toolQualificationContext(object) != nil)
         setIfChanged(\.localProviderQualifiedContext, SettingsResponseValidator.contextValue(object["qualified_context"]) ?? 0)
         setIfChanged(\.localProviderStateUnknown, false)
-        setIfChanged(\.localProviderRoles, localProviderConnected ? savedRoles : ["reasoning"])
+        if connected {
+            setIfChanged(\.localProviderRoles, savedRoles)
+        } else if localProviderRoles.isEmpty {
+            setIfChanged(\.localProviderRoles, ["reasoning"])
+        }
         setIfChanged(\.localProviderStatus, !localProviderConnected ? "Not connected"
             : localProviderSavedAssigned
             ? (localProviderToolsQualified
@@ -759,11 +808,14 @@ final class SettingsLoader: ObservableObject {
         cloudPresets.first(where: { $0.id == cloudPreset }) ?? cloudPresets[0]
     }
 
-    func selectCloudPreset(_ id: String) {
+    func selectCloudPreset(_ id: String, fillDefaultModel: Bool = false) {
         cloudPreset = id
         guard let preset = cloudPresets.first(where: { $0.id == id }) else { return }
         cloudBaseURL = preset.baseURL
         cloudAPIPrefix = preset.apiPrefix
+        if fillDefaultModel && (cloudModelID.isEmpty || cloudPresets.contains(where: { $0.defaultModelID == cloudModelID })) {
+            cloudModelID = preset.defaultModelID
+        }
     }
 
     func setCloudRole(_ role: String, enabled: Bool) {
@@ -1108,6 +1160,7 @@ final class SettingsLoader: ObservableObject {
                 }
                 self.roles = (await client.models()).roles
                 await refreshLocalProvider()
+                await refreshGeminiEverything()
             } catch {
                 cloudStatus = error.localizedDescription
                 if PendingCloudCredential.load() != nil { cloudStateUnknown = true }
@@ -1254,6 +1307,7 @@ final class SettingsLoader: ObservableObject {
                 }
                 self.roles = (await client.models()).roles
                 await refreshLocalProvider()
+                await refreshGeminiEverything()
             } catch {
                 cloudStatus = error.localizedDescription
                 if PendingCloudCredential.load() != nil { cloudStateUnknown = true }

@@ -1041,17 +1041,20 @@ CLOUD_ASSIGNABLE_ROLES = ("reasoning", "coding", "research")
 CLOUD_ROLE_WINDOW_LIMIT = 262144
 
 
-LOCAL_PROVIDER_ROLES = ("reasoning", "agent", "coding")
+LOCAL_PROVIDER_ROLES = ("reasoning", "agent", "coding", "general", "fast")
 # Roles that run Harbor's tool loop and therefore require a passing qualification.
 LOCAL_PROVIDER_TOOL_ROLES = frozenset({"agent", "coding"})
+# `fast` stays managed-local on its own; it may only bind to an external local app
+# as part of a tool-qualified full-role setup that also binds `agent`.
+LOCAL_PROVIDER_FULL_ONLY_ROLES = frozenset({"fast"})
 # Schema 1 did not bind the API prefix and cannot establish this identity.
 LOCAL_PROVIDER_QUALIFICATION_SCHEMA = 2
 # Every role a provider connection can bind or reset, plus `general`, which
 # set_roles also points `agent` at. Connecting rewrites the whole provider role
 # set (selected roles bind, any other provider-bound role resets), so a change to
 # any of these while a connection test is pending must supersede that test.
-PROVIDER_CONNECTION_ROLES = (frozenset(LOCAL_PROVIDER_ROLES) | frozenset(CLOUD_ASSIGNABLE_ROLES)
-                             | {"general"})
+PROVIDER_CONNECTION_ROLES = (frozenset({"reasoning", "agent", "coding"})
+                             | frozenset(CLOUD_ASSIGNABLE_ROLES) | {"general"})
 
 
 def local_provider_qualification(endpoint_cfg: dict, model_id: str, base_url: str,
@@ -1100,6 +1103,32 @@ def local_provider_settings() -> dict:
     }
 
 
+def local_provider_ready_for_harbor() -> dict | None:
+    """Return active, tool-qualified external local provider details when it can
+    power Harbor on its own without downloading a managed model, else None.
+
+    Requires the external loopback app to be enabled, active (not shadowed by
+    Cloud Super Model), bound to `agent` (Harbor's primary tool-using role), and
+    backed by a valid schema-2 tool-calling qualification for this exact origin,
+    API prefix, and model ID.
+    """
+    settings = local_provider_settings()
+    model_id = str(settings.get("model_id") or "").strip()
+    roles = list(settings.get("roles") or [])
+    if (settings.get("active") is True
+            and settings.get("tools_qualified") is True
+            and "agent" in roles
+            and model_id):
+        return {
+            "model_id": model_id,
+            "base_url": str(settings.get("base_url") or ""),
+            "api_prefix": str(settings.get("api_prefix") or "/v1"),
+            "roles": roles,
+            "qualified_context": int(settings.get("qualified_context") or 0),
+        }
+    return None
+
+
 def _local_role_reset(role: str) -> dict:
     return {"endpoint": "local", "model_id": _local_role_model(role),
             "revision": "", "profile": "", "context_window": None,
@@ -1119,10 +1148,12 @@ def set_local_provider(endpoint_cfg: dict, model_id: str, context_window: int,
     require_local_models_disabled("Inference settings changes")
     if (not roles or len(set(roles)) != len(roles)
             or any(role not in LOCAL_PROVIDER_ROLES for role in roles)):
-        raise ValueError("Choose Reasoning, Agent, or Coding for the local provider")
+        raise ValueError("Choose Fast, General, Reasoning, Agent, or Coding for the local provider")
+    if LOCAL_PROVIDER_FULL_ONLY_ROLES & set(roles) and "agent" not in roles:
+        raise ValueError("Fast requires Agent and the tool-calling test to pass first")
     qualified = bool(qualification and qualification.get("qualified") is True)
-    if LOCAL_PROVIDER_TOOL_ROLES & set(roles) and not qualified:
-        raise ValueError("Agent and Coding need the tool-calling test to pass first")
+    if (LOCAL_PROVIDER_TOOL_ROLES | LOCAL_PROVIDER_FULL_ONLY_ROLES) & set(roles) and not qualified:
+        raise ValueError("Agent, Coding, and Fast need the tool-calling test to pass first")
     window = context_window
     if qualified:
         window = min(context_window, int(qualification["effective_context"]))

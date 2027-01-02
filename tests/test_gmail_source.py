@@ -3692,6 +3692,117 @@ class BuiltInGoogleClient(unittest.TestCase):
         asyncio.run(run())
         self.assertIn("declined or cancelled", G._authorization["error"])
 
+    def test_cancel_pending_authorization_while_waiting_closes_server_and_fences_late_callback(self):
+        from urllib.parse import parse_qs, urlparse
+        start, callback = GmailSource.fake_oauth_server()
+
+        async def run():
+            with patch("asyncio.start_server", start), \
+                 patch.object(G, "_finish", AsyncMock(return_value="late@gmail.com")) as finish:
+                receipt = await G.begin_authorization("synthetic", include_receipt=True, timeout=60)
+                gen = receipt["generation"]
+                flow = G._pending_flow
+                self.assertIsNotNone(flow)
+                self.assertTrue(G.status()["authorizing"])
+                self.assertEqual(G.status()["authorization"]["state"], "authorizing")
+
+                cancelled = G.cancel_pending_authorization()
+                self.assertTrue(cancelled)
+                self.assertIsNone(G._pending_flow)
+                flow["server"].close.assert_called()
+                self.assertTrue(flow["done"].is_set())
+                st = G.status()
+                self.assertFalse(st["authorizing"])
+                self.assertEqual(st["authorization"]["state"], "cancelled")
+                # Keep the cancelled attempt's generation so polling UI transitions to idle.
+                self.assertEqual(st["authorization"]["generation"], gen)
+
+                # Late callback carrying the cancelled flow's state must be ignored.
+                state = parse_qs(urlparse(receipt["auth_url"]).query)["state"][0]
+                await callback("state=" + state + "&code=late-code")
+                finish.assert_not_awaited()
+                self.assertEqual(G.status()["authorization"]["state"], "cancelled")
+
+                # Second cancel when already idle returns False and leaves status intact.
+                self.assertFalse(G.cancel_pending_authorization())
+                # Let the woken expiry task finish cleanly on this event loop.
+                await asyncio.sleep(0)
+
+        asyncio.run(run())
+
+    def test_cancel_pending_authorization_when_idle_and_from_worker_thread(self):
+        import threading
+        # Idle: returns False and preserves a non-authorizing state (e.g. connected).
+        G._pending_flow = None
+        G._authorization.update(state="connected", email=ME, error="")
+        self.assertFalse(G.cancel_pending_authorization())
+        self.assertEqual(G._authorization["state"], "connected")
+        self.assertEqual(G._authorization["email"], ME)
+
+        # Thread-safe cancel from a worker thread while a flow is waiting on the event loop.
+        start, _ = GmailSource.fake_oauth_server()
+        results = []
+
+        async def run():
+            with patch("asyncio.start_server", start):
+                await G.begin_authorization("synthetic", include_receipt=True, timeout=60)
+                flow = G._pending_flow
+                self.assertIsNotNone(flow)
+
+                def worker():
+                    results.append(G.cancel_pending_authorization())
+
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join(timeout=5)
+                self.assertFalse(t.is_alive())
+                # Allow call_soon_threadsafe shutdown callback to run on the event loop.
+                await asyncio.sleep(0)
+                flow["server"].close.assert_called()
+                self.assertTrue(flow["done"].is_set())
+
+        asyncio.run(run())
+        self.assertEqual(results, [True])
+        self.assertIsNone(G._pending_flow)
+        self.assertEqual(G._authorization["state"], "cancelled")
+
+    def test_cancel_route_cancels_waiting_flow_and_reports_idle(self):
+        app = self.route("gmail_cancel")
+        start, _ = GmailSource.fake_oauth_server()
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://127.0.0.1:8765") as client:
+                # Idle (with empty body and with JSON body).
+                G._pending_flow = None
+                G._authorization.update(state="idle", error="")
+                idle_empty = await client.post("/assistant/gmail/cancel")
+                self.assertEqual(idle_empty.status_code, 200)
+                self.assertEqual(idle_empty.json(), {"ok": True, "cancelled": False})
+
+                idle_json = await client.post("/assistant/gmail/cancel", json={})
+                self.assertEqual(idle_json.status_code, 200)
+                self.assertEqual(idle_json.json(), {"ok": True, "cancelled": False})
+
+                # Waiting flow: route cancels immediately and returns cancelled=True.
+                with patch("asyncio.start_server", start):
+                    await G.begin_authorization("synthetic", include_receipt=True, timeout=60)
+                    flow = G._pending_flow
+                    resp = await client.post("/assistant/gmail/cancel", json={})
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertEqual(resp.json(), {"ok": True, "cancelled": True})
+                    self.assertIsNone(G._pending_flow)
+                    flow["server"].close.assert_called()
+                    self.assertEqual(G.status()["authorization"]["state"], "cancelled")
+
+                    # Subsequent cancel is idle -> cancelled=False.
+                    again = await client.post("/assistant/gmail/cancel")
+                    self.assertEqual(again.status_code, 200)
+                    self.assertEqual(again.json(), {"ok": True, "cancelled": False})
+                    await asyncio.sleep(0)
+
+        asyncio.run(run())
+
     def test_reconnect_passes_the_account_as_login_hint(self):
         from urllib.parse import parse_qs, urlparse
         app = self.route("gmail_connect")

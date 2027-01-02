@@ -126,7 +126,13 @@ struct AccessProbeChecks {
         check(!shows(t, at: t, .off) && !shows(t, at: t + 9.9, .off), "not before 10 s after coming back")
         check(shows(t, at: t + 10, .off) && shows(t, at: t + 60, .off), "shown once 10 s have passed and the probe still fails")
         check(!shows(t, at: t + 10, .on) && !shows(t, at: t + 10, .partial(unreadable: [.mail])),
-              "never when the probe passes, even partly")
+              "never when the probe passes, even partly without an unchanged unreadable set")
+        check(ReopenPrompt.shows(returnedAt: t, now: t + 10, access: .partial(unreadable: [.mail, .notes]),
+                                 dismissed: false, unreadableBeforeReturn: [.mail, .notes]),
+              "partial shows Reopen Harbor after 10 s if returning from Files & Folders did not reduce the unreadable set")
+        check(!ReopenPrompt.shows(returnedAt: t, now: t + 10, access: .partial(unreadable: [.notes]),
+                                  dismissed: false, unreadableBeforeReturn: [.mail, .notes]),
+              "partial does not prompt when the user successfully added at least one folder")
         check(!shows(t, at: t + 10, .unknown), "never when nothing could be probed")
         check(!shows(nil, at: t + 100, .off), "never without a trip to System Settings")
         check(!shows(t, at: t + 100, .off, dismissed: true), "Not now keeps it away")
@@ -261,5 +267,16 @@ struct AccessProbeChecks {
         let ordered = ProtectedFolderTarget.targets(forReading: partialReading)
         check(ordered == [.store(.mail), .store(.messages)],
               "refused stores come first, readable stay visible for progress, missing stores omitted")
+
+        // Audit P1-1: partialNote matches exact "Folder Helper…" button label (never stale "Find & Add Folders"),
+        // and partialSummary reports "X of Y · <missing> still off" concisely.
+        let note274 = P.partialNote([.mail, .notes], usesFilesAndFolders: true)
+        check(note274.contains("Folder Helper…") && !note274.contains("Find & Add Folders"),
+              "partialNote on macOS 27.4+ references exact Folder Helper… button label: \(note274)")
+        let partialAllPresent = AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .refused, .notes: .refused])
+        check(partialAllPresent.partialSummary == "1 of 3 · Mail, Notes still off",
+              "partialSummary counts present stores and names refused ones: \(partialAllPresent.partialSummary ?? "nil")")
+        check(AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .readable, .notes: .readable]).partialSummary == nil,
+              "partialSummary is nil when all present stores are readable")
     }
 }

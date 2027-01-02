@@ -246,6 +246,7 @@ _context: ContextVar[tuple[str, dict, int] | None] = ContextVar("gmail_account",
 _pending_flow: dict | None = None
 _flow_generation = 0
 _authorization: dict = {"state": "idle", "generation": 0, "error": ""}
+_flow_lock = threading.RLock()
 _behavior_history_sources: weakref.WeakSet = weakref.WeakSet()
 _background: set = set()   # strong refs so fire-and-forget tasks are not collected
 _history_config_lock = threading.RLock()
@@ -917,6 +918,9 @@ def status() -> dict:
     _, _, source = resolve_client(cfg)
     elsewhere = any("disconnect_note" in row for row in rows)
     shipped_id, shipped_secret = builtin_client()
+    with _flow_lock:
+        authorizing = _pending_flow is not None
+        authorization = dict(_authorization)
     return {"connected": bool(rows), "email": first.get("email", ""), "accounts": rows + locked,
             **({"reset_note": RESET_ELSEWHERE} if elsewhere else {}),
             # client_id is only ever the user's own client; the built-in one is
@@ -931,7 +935,7 @@ def status() -> dict:
             "last_headers_sync": first.get("last_headers_sync"),
             # Linux: why saved sign-ins can't be used now ("" on a Mac).
             "last_error": first.get("last_error", "") or _linux_problem or _signin_note,
-            "authorizing": _pending_flow is not None, "authorization": dict(_authorization),
+            "authorizing": authorizing, "authorization": authorization,
             # Accounts whose next sign-in also asks for the Workspace scopes.
             "workspace_consent": [r["email"] for r in rows if r["workspace"] and not r["workspace_full"]],
             "mail_accounts": E.native_email_accounts(), "workspace": workspace,
@@ -3141,6 +3145,62 @@ def _keep_write_scopes(email: str, asked: tuple[str, ...], login_hint: str) -> N
 
 # --- OAuth (installed-app loopback + PKCE) -----------------------------------
 
+def _close_flow(flow: dict) -> None:
+    """Shut down a pending loopback OAuth listener and wake its expiry task, safely from any thread."""
+    server = flow.get("server")
+    done = flow.get("done")
+    loop = flow.get("loop")
+
+    def _shutdown() -> None:
+        if server is not None:
+            with contextlib.suppress(Exception):
+                server.close()
+        if done is not None:
+            with contextlib.suppress(Exception):
+                done.set()
+
+    if loop is not None and not loop.is_closed():
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            _shutdown()
+            return
+        if loop.is_running():
+            try:
+                loop.call_soon_threadsafe(_shutdown)
+                return
+            except RuntimeError:
+                pass
+    _shutdown()
+
+
+def cancel_pending_authorization() -> bool:
+    """Abort any waiting Google OAuth sign-in immediately, safely from any thread.
+
+    Shuts down the waiting loopback callback server, signals its expiry task to
+    exit immediately, advances `_flow_generation` so any late callback or
+    in-flight exchange cannot complete, and sets authorization state to
+    `"cancelled"` (preserving the cancelled flow's `generation` so polling UI
+    returns cleanly to idle). Returns True if a pending sign-in was cancelled,
+    False when idle.
+    """
+    global _pending_flow, _flow_generation
+    with _flow_lock:
+        flow = _pending_flow
+        active = flow is not None or _authorization.get("state") == "authorizing"
+        if not active:
+            return False
+        _pending_flow = None
+        _flow_generation += 1
+        _authorization.update(state="cancelled", error="", email="",
+                              phase="", phase_email="", analyze="")
+    if flow is not None:
+        _close_flow(flow)
+    return True
+
+
 async def begin_authorization(client_id: str, client_secret: str = "",
                               timeout: float = 300.0, mail_account_id: str = "", *,
                               include_receipt: bool = False, client_source: str = "user",
@@ -3170,13 +3230,15 @@ async def begin_authorization(client_id: str, client_secret: str = "",
             raise GmailError("This sign-in was stopped by a disconnect or by another sign-in. Try again.")
         _signin_note = ""
     _withdraw_history_configuration()
-    _flow_generation += 1
-    generation = _flow_generation
-    _authorization.update(state="authorizing", generation=generation, error="", email="",
-                          phase="", phase_email="", analyze="")
-    if _pending_flow:
-        _pending_flow["server"].close()
+    with _flow_lock:
+        _flow_generation += 1
+        generation = _flow_generation
+        _authorization.update(state="authorizing", generation=generation, error="", email="",
+                              phase="", phase_email="", analyze="")
+        old_flow = _pending_flow
         _pending_flow = None
+    if old_flow:
+        _close_flow(old_flow)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -3215,18 +3277,21 @@ async def begin_authorization(client_id: str, client_secret: str = "",
                 email = await _finish(client_id, client_secret, query["code"][0], verifier, redirect,
                                       generation=generation, mail_account_id=mail_account_id,
                                       client_source=client_source, scope_tier=tier)
-                if generation != _flow_generation:
-                    return writer.close()
-                _authorization.update(state="connected", email=email, error="")
-                _flow_generation += 1
+                with _flow_lock:
+                    if generation != _flow_generation:
+                        return writer.close()
+                    _authorization.update(state="connected", email=email, error="")
+                    _flow_generation += 1
                 message = "Google connected. You can close this tab and return to Harbor."
             elif query:
                 if query.get("error", [""])[0] == "access_denied":
                     message = CANCELLED_OR_NOT_TESTER if client_source == "builtin" else CANCELLED
                 else:
                     message = "Google sign-in was declined or cancelled. Your existing accounts were kept."
-                _authorization.update(state="failed", error=message)
-                _flow_generation += 1
+                with _flow_lock:
+                    if generation == _flow_generation:
+                        _authorization.update(state="failed", error=message)
+                        _flow_generation += 1
             else:
                 return writer.close()
         except Exception as exc:  # noqa: BLE001
@@ -3238,9 +3303,10 @@ async def begin_authorization(client_id: str, client_secret: str = "",
                 message = SIGNIN_NOT_SAVED
             if _linux() and _signin_note:
                 message += f" {_signin_note}"
-            if generation == _flow_generation:
-                _authorization.update(state="failed", error=message)
-                _flow_generation += 1
+            with _flow_lock:
+                if generation == _flow_generation:
+                    _authorization.update(state="failed", error=message)
+                    _flow_generation += 1
         body = f"<html><body style='font-family:system-ui;padding:3em'>{html.escape(message)}</body></html>".encode()
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
                      b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
@@ -3251,41 +3317,53 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     try:
         server = await asyncio.start_server(handle, "127.0.0.1", 0)
     except Exception as exc:
-        if generation == _flow_generation:
-            _authorization.update(state="failed", error="Couldn’t start Google sign-in. Try again.")
-            _flow_generation += 1
+        with _flow_lock:
+            if generation == _flow_generation:
+                _authorization.update(state="failed", error="Couldn’t start Google sign-in. Try again.")
+                _flow_generation += 1
         raise GmailError("Couldn’t start Google sign-in. Try again.") from exc
-    if generation != _flow_generation:
-        server.close()
-        raise GmailError("This sign-in attempt was replaced by another attempt. Try again.")
-    port = server.sockets[0].getsockname()[1]
-    redirect = f"http://127.0.0.1:{port}" if linux else f"http://127.0.0.1:{port}/callback"
-    _pending_flow = flow = {"server": server}
-    if linux:
-        # What complete_from_pasted_url needs; in memory only, and gone with the flow.
-        flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
-                    used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
-                    client_secret=client_secret, client_source=client_source, access=access,
-                    writes=writes, login_hint=login_hint, mail_account_id=mail_account_id,
-                    scope_tier=tier)
+    with _flow_lock:
+        if generation != _flow_generation:
+            server.close()
+            raise GmailError("This sign-in attempt was replaced by another attempt. Try again.")
+        port = server.sockets[0].getsockname()[1]
+        redirect = f"http://127.0.0.1:{port}" if linux else f"http://127.0.0.1:{port}/callback"
+        _pending_flow = flow = {
+            "server": server,
+            "done": done,
+            "generation": generation,
+            "loop": asyncio.get_running_loop(),
+        }
+        if linux:
+            # What complete_from_pasted_url needs; in memory only, and gone with the flow.
+            flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
+                        used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
+                        client_secret=client_secret, client_source=client_source, access=access,
+                        writes=writes, login_hint=login_hint, mail_account_id=mail_account_id,
+                        scope_tier=tier)
 
     async def expire() -> None:
         global _pending_flow, _flow_generation
         try:
             await asyncio.wait_for(done.wait(), timeout)
         except asyncio.TimeoutError:
-            if generation == _flow_generation:
-                # Google may block a non-tester before redirecting back at all.
-                _authorization.update(state="failed", error=(
-                    "Google sign-in timed out. If Google blocked access, this Google account "
-                    "may not be on Harbor's tester list yet." if client_source == "builtin"
-                    else "Google sign-in timed out. Try again."))
-                _flow_generation += 1
-        server.close()
-        if _pending_flow and _pending_flow["server"] is server:
-            _pending_flow = None
+            with _flow_lock:
+                if generation == _flow_generation:
+                    # Google may block a non-tester before redirecting back at all.
+                    _authorization.update(state="failed", error=(
+                        "Google sign-in timed out. If Google blocked access, this Google account "
+                        "may not be on Harbor's tester list yet." if client_source == "builtin"
+                        else "Google sign-in timed out. Try again."))
+                    _flow_generation += 1
+        with contextlib.suppress(Exception):
+            server.close()
+        with _flow_lock:
+            if _pending_flow and _pending_flow.get("server") is server:
+                _pending_flow = None
 
-    asyncio.create_task(expire())
+    expire_task = asyncio.create_task(expire())
+    _background.add(expire_task)
+    expire_task.add_done_callback(_background.discard)
     query = {
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
         "scope": " ".join(scopes_to_ask + writes),
@@ -3797,12 +3875,14 @@ async def disconnect(account: str = "") -> dict:
         invalidate_behavior_history("disconnected")
         _withdraw_history_configuration()
         from service.tools import email_tools as E
-        _flow_generation += 1
-        _authorization.update(state="cancelled", generation=_flow_generation, error="Sign-in cancelled by disconnect",
-                              email="", phase="", phase_email="", analyze="")
-        if _pending_flow:
-            _pending_flow["server"].close()
+        with _flow_lock:
+            _flow_generation += 1
+            _authorization.update(state="cancelled", generation=_flow_generation, error="Sign-in cancelled by disconnect",
+                                  email="", phase="", phase_email="", analyze="")
+            old_flow = _pending_flow
             _pending_flow = None
+        if old_flow:
+            _close_flow(old_flow)
         cfg = load_config()
         accounts = connected_accounts(cfg)
         removed = {email: item for email, item in accounts.items() if not account or email == account.lower()}

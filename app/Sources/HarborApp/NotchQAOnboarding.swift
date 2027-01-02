@@ -24,6 +24,12 @@ enum NotchQAOnboarding {
         let downloading = NotchQASetup.model(NotchQASetup.status(), downloads: [
             NotchQASetup.task("downloading", done: 2.4e9, speed: 18e6)])
         let ready = NotchQASetup.model(NotchQASetup.status(ready: true, installed: true))
+        let ownOmlxUnavailable = NotchQASetup.model(NotchQASetup.status(ready: false, bundled: false, installed: false))
+        let sampleOllama = SetupStatus.Engine(
+            id: "ollama", label: "Ollama", port: 11434, runsTools: true,
+            summary: "Ollama on this Mac", howToStart: "ollama serve", url: "https://ollama.com",
+            running: true, models: 1, modelIds: ["qwen2.5:14b"]
+        )
 
         func knowYou() -> KnowYouModel {
             let model = KnowYouModel(client: HarborClient(deliverySession: refusing()))
@@ -65,7 +71,10 @@ enum NotchQAOnboarding {
             ("you-personas", { choose(nil) }, false, 940),
             ("you-builder-subtypes", { choose(.builderUI) }, false, 1240),
             ("you-change-list", { choose(.builderLearn) }, true, 1240),
-            ("you-change-list-blocked", { choose(.builderLearn) }, true, 1240),
+            ("you-change-list-blocked", {
+                choose(.builderLearn)
+                _ = WildcardTabs.set([.study, .ideate])
+            }, true, 1240),
         ]
         // Every step at the size the window really opens at on a 13-inch MacBook Air
         // with the Dock showing (about 840 pt under the menu bar), so a review sees
@@ -83,7 +92,11 @@ enum NotchQAOnboarding {
         granted[.fullDiskAccess] = .allowed
         let windowScenes: [(String, OnboardingStep, [FirstRunPermissions.Item: FirstRunPermissions.State])] =
             OnboardingStep.allCases.map { ("\($0.rawValue + 1)-\($0)", $0, fresh) }
-            + [("2-permissions-some-allowed", .permissions, granted), ("7-access-allowed", .access, granted)]
+        // Keep the shared probe at all-refused for the fresh scenes so Step 3 shows
+        // "Skip for now" (no Mail yet) and Step 7 shows the macOS 27.4 setup diagram.
+        AccessProbeMonitor.shared.qaShowReading(
+            AccessProbe.Reading(outcomes: [.messages: .refused, .mail: .refused, .notes: .refused]),
+            probed: true)
         for (name, step, states) in windowScenes {
             let setup = step == .brain || step == .permissions ? downloading : ready
             var view = FirstRunSetupView(setup: setup, knowYou: knowYou(), google: google([]), initialStep: step,
@@ -92,6 +105,13 @@ enum NotchQAOnboarding {
             add("onboarding-window-\(name)", AnyView(view.frame(height: windowHeight)),
                 size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
         }
+        // Step 1 with user's own external oMLX missing a Harbor model: 1-click switch to built-in engine.
+        var ownOmlxView = FirstRunSetupView(setup: ownOmlxUnavailable, knowYou: knowYou(), google: google([]),
+                                            initialStep: .brain, openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
+        ownOmlxView.qaPermissionStates = fresh
+        ownOmlxView.qaStillLookingOverride = false
+        add("onboarding-window-1-own-omlx", AnyView(ownOmlxView.frame(height: windowHeight)),
+            size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
         // The first minute (item 5A): step 1 with the pill and Skip, Your apps with the Brief
         // already up while the model downloads, and the Skip sheet's two pages.
         var briefGranted = fresh
@@ -109,7 +129,9 @@ enum NotchQAOnboarding {
                 size: CGSize(width: FirstRunSetup.width, height: height), scheme: .dark, offscreen: offscreen)
         }
         for choice in OnboardingSkipDownload.Choice.allCases {
-            let sheet = OnboardingSkipDownloadSheet(choice: choice, refreshes: false, openDetailedSetup: {}, done: {})
+            let sheet = OnboardingSkipDownloadSheet(choice: choice, refreshes: false,
+                                                    detectedEngines: [sampleOllama],
+                                                    openDetailedSetup: {}, done: {})
             add("onboarding-first-minute-skip-\(choice.rawValue)", AnyView(sheet), size: CGSize(width: 600, height: 640),
                 scheme: .dark, offscreen: offscreen)
         }
@@ -147,9 +169,56 @@ enum NotchQAOnboarding {
                 try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
                 print("\(name): \(Int(view.bounds.width))×\(Int(view.bounds.height)) pt")
             }
+            // Full-access allowed scenes: shared probe is all-readable so 7-access-allowed shows
+            // "You're all set" + 1-line confirmation and 2-permissions-some-allowed shows ✓ Allowed.
+            AccessProbeMonitor.shared.qaShowReading(
+                AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .readable, .notes: .readable]),
+                probed: true)
+            for (scene, step) in [("2-permissions-some-allowed", OnboardingStep.permissions),
+                                  ("7-access-allowed", OnboardingStep.access)] {
+                var allowed = FirstRunSetupView(setup: step == .access ? ready : downloading, knowYou: knowYou(),
+                                                google: google([]), initialStep: step, openDetailedSetup: {},
+                                                finish: { _ in }, qaFixture: true)
+                allowed.qaPermissionStates = granted
+                add("onboarding-window-\(scene)", AnyView(allowed.frame(height: windowHeight)),
+                    size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
+                guard let (name, window) = windows.last else { continue }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.layoutSubtreeIfNeeded()
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
+                    print("\(name): \(Int(view.bounds.width))×\(Int(view.bounds.height)) pt")
+                }
+            }
+            // Partial Files & Folders scenes (Messages readable, Mail & Notes still off):
+            // proves gold "1 of 3 · Mail, Notes still off" + "Add remaining" instead of misleading green ✓ Allowed.
+            AccessProbeMonitor.shared.qaShowReading(
+                AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .refused, .notes: .refused]),
+                probed: true)
+            for (scene, step) in [("2-permissions-partial", OnboardingStep.permissions),
+                                  ("7-access-partial", OnboardingStep.access)] {
+                var partial = FirstRunSetupView(setup: step == .access ? ready : downloading, knowYou: knowYou(),
+                                                google: google([]), initialStep: step, openDetailedSetup: {},
+                                                finish: { _ in }, qaFixture: true)
+                partial.qaPermissionStates = granted
+                add("onboarding-window-\(scene)", AnyView(partial.frame(height: windowHeight)),
+                    size: CGSize(width: FirstRunSetup.width, height: windowHeight), scheme: .dark, offscreen: offscreen)
+                guard let (name, window) = windows.last else { continue }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.layoutSubtreeIfNeeded()
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
+                    print("\(name): \(Int(view.bounds.width))×\(Int(view.bounds.height)) pt")
+                }
+            }
             // The last step after a return from System Settings, with Full Disk Access still
             // not applied: the Reopen Harbor prompt (AccessProbeMonitor), drawn alone since
             // the prompt is shared.
+            AccessProbeMonitor.shared.qaShowReading(
+                AccessProbe.Reading(outcomes: [.messages: .refused, .mail: .refused, .notes: .refused]),
+                probed: true)
             AccessProbeMonitor.shared.qaShowReopenPrompt(true)
             // Your apps offers it as well; "full" is that step at its tallest (Calendar allowed).
             var calendarOnly = fresh
@@ -175,42 +244,14 @@ enum NotchQAOnboarding {
             AccessProbeMonitor.shared.qaShowReopenPrompt(false)
             for (name, prepare, openChange, height) in youScenes {
                 prepare()
-                let view = FirstRunSetupView(setup: downloading, knowYou: knowYou(), google: google([]), initialStep: .customize,
+                var view = FirstRunSetupView(setup: downloading, knowYou: knowYou(), google: google([]), initialStep: .customize,
                                              openDetailedSetup: {}, finish: { _ in }, qaFixture: true)
-                    .frame(height: height)
-                add("onboarding-\(name)", AnyView(view), size: CGSize(width: FirstRunSetup.width, height: height),
+                view.qaCustomizeChanging = openChange
+                view.qaCustomizeBlockedTab = name == "you-change-list-blocked" ? .meet : nil
+                add("onboarding-\(name)", AnyView(view.frame(height: height)), size: CGSize(width: FirstRunSetup.width, height: height),
                     scheme: .dark, offscreen: offscreen)
                 guard let (_, window) = windows.last else { continue }
-                if openChange {
-                    // "Change" is a plain button; press it the way VoiceOver would.
-                    window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
-                    window.orderFrontRegardless()
-                }
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if openChange {
-                    // "Change" sits 825 pt from the top at this width (the builder scene's layout); a real click.
-                    let point = NSPoint(x: 562, y: window.frame.height - 825)
-                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1) {
-                            window.sendEvent(event)
-                        }
-                        try? await Task.sleep(nanoseconds: 80_000_000)
-                    }
-                    try? await Task.sleep(nanoseconds: 800_000_000)
-                }
-                if name == "you-change-list-blocked" {
-                    // Then the blocked Meet row, pressed for real: it says what to do.
-                    let point = NSPoint(x: 120, y: window.frame.height - blockedRowFromTop)
-                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1) {
-                            window.sendEvent(event)
-                        }
-                        try? await Task.sleep(nanoseconds: 80_000_000)
-                    }
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let view = window.contentView else { continue }
                 view.layoutSubtreeIfNeeded()
                 if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
