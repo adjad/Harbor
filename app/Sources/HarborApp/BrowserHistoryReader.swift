@@ -338,49 +338,47 @@ final class BrowserHistoryReader {
         return Array(merged.prefix(limit))
     }
 
-    private static func isMissingFileError(_ error: Error) -> Bool {
-        let ns = error as NSError
-        if ns.domain == NSCocoaErrorDomain &&
-            (ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError) {
-            return true
-        }
-        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) {
-            return true
-        }
-        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
-            return isMissingFileError(underlying)
-        }
-        return false
-    }
-
-    /// Streams raw bytes into a fresh `0o600` file via `FileHandle` rather than
-    /// `FileManager.copyItem`, avoiding propagating `com.apple.macl` xattrs from
-    /// Chrome's container onto the temp copy.
+    /// Streams raw bytes into a fresh `0o600` file via POSIX `open`/`read`/`write`
+    /// rather than `FileManager.copyItem` (which propagates `com.apple.macl` xattrs
+    /// on macOS 27.4+) or `FileManager.createFile` (which stages under `TemporaryItems`).
     private static func streamCopy(from sourcePath: String, to destination: URL,
-                                   fileManager: FileManager, ignoreMissing: Bool) throws {
-        let reader: FileHandle
-        do {
-            reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: sourcePath))
-        } catch {
-            if ignoreMissing && isMissingFileError(error) { return }
-            throw error
+                                   ignoreMissing: Bool) throws {
+        let inFD = Darwin.open(sourcePath, O_RDONLY)
+        if inFD < 0 {
+            let err = errno
+            if ignoreMissing && err == ENOENT { return }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
         }
-        defer { try? reader.close() }
-        guard fileManager.createFile(atPath: destination.path, contents: nil,
-                                     attributes: [.posixPermissions: 0o600]) else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        defer { Darwin.close(inFD) }
+
+        let mode: mode_t = S_IRUSR | S_IWUSR
+        let outFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL, mode)
+        if outFD < 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        let writer = try FileHandle(forWritingTo: destination)
-        defer { try? writer.close() }
+        defer { Darwin.close(outFD) }
+        _ = Darwin.fchmod(outFD, mode)
+
         let chunkSize = 256 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunkSize, alignment: 16)
+        defer { buffer.deallocate() }
         while true {
-            let chunk: Data? = try autoreleasepool {
-                try reader.read(upToCount: chunkSize)
+            let bytesRead = Darwin.read(inFD, buffer, chunkSize)
+            if bytesRead == 0 { break }
+            if bytesRead < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
-            guard let chunk, !chunk.isEmpty else { break }
-            try writer.write(contentsOf: chunk)
+            var offset = 0
+            while offset < bytesRead {
+                let written = Darwin.write(outFD, buffer.advanced(by: offset), bytesRead - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                offset += written
+            }
         }
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
     }
 
     /// A private copy of a Chrome History file and its journal or WAL, if any, in a
@@ -396,11 +394,10 @@ final class BrowserHistoryReader {
         } catch { return nil }
         let copy = dir.appendingPathComponent("History")
         do {
-            try streamCopy(from: path, to: copy, fileManager: fileManager, ignoreMissing: false)
+            try streamCopy(from: path, to: copy, ignoreMissing: false)
             for suffix in ["-journal", "-wal"] {
                 try streamCopy(from: path + suffix,
                                to: URL(fileURLWithPath: copy.path + suffix),
-                               fileManager: fileManager,
                                ignoreMissing: true)
             }
         } catch {

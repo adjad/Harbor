@@ -206,10 +206,25 @@ class TestBackgroundAsset:
             assert img.size == (1320, 800)
 
 
+def _can_exec_dmg_tools() -> bool:
+    """Return False inside Simulation QA's Seatbelt sandbox where hdiutil/codesign exec is denied."""
+    if sys.platform != "darwin" or os.environ.get("HARBOR_BUILD_FIXTURE_PREFIX"):
+        return False
+    try:
+        subprocess.run(["/usr/bin/hdiutil", "help"], capture_output=True, timeout=5)
+        if shutil.which("codesign"):
+            subprocess.run(["/usr/bin/codesign", "--version"], capture_output=True, timeout=5)
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+    return True
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="hdiutil DMG roundtrip requires macOS")
 @pytest.mark.skipif(
-    bool(os.environ.get("HARBOR_BUILD_FIXTURE_PREFIX")),
-    reason="hdiutil disk image mounting is blocked inside the Simulation QA Seatbelt sandbox",
+    not _can_exec_dmg_tools(),
+    reason="hdiutil/codesign execution is blocked inside the Simulation QA Seatbelt sandbox",
 )
 class TestMacOSDMGRoundtrip:
     def test_headless_build_and_mount_roundtrip(self, tmp_path: Path):

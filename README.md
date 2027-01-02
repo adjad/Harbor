@@ -188,14 +188,14 @@ optional. Your first Brief is built as soon as setup finishes.
 
 To connect Google in a packaged build with a bundled Desktop OAuth client, click **Continue with Google**
 (PKCE `S256` over a local `http://127.0.0.1:<port>/callback` loopback — no Google Cloud Console setup
-needed). For source builds or self-hosted setups, add your own Desktop client under **Settings › Privacy ›
-Advanced / Self-Hosted** using [this guide](docs/google-cloud-setup.md).
+needed). For source builds or self-hosted setups, add your own Desktop client under **Settings › Accounts ›
+Google › Advanced / Self-Hosted** using [this guide](docs/google-cloud-setup.md).
 
-To update, download the new ZIP and replace `Harbor.app`; your settings stay. To uninstall, type
-`/resetharbor` in Ask to delete Harbor's data, quit from the menu-bar icon and move the app to the
-Trash.
+To update, open the new `.dmg` (or unzip the `.zip`) and replace `Harbor.app` in Applications; your
+settings stay. To uninstall, type `/resetharbor` in Ask to delete Harbor's data, quit from the menu-bar
+icon and move the app to the Trash.
 
-## Harbor for Linux (`0.2.4`)
+## Harbor for Linux (`0.2.5`)
 
 Harbor also builds for Linux with a GTK 4 desktop shell, terminal CLI (`harbor ask`, `harbor chat`,
 `harbor doctor`), and a bundled local `llama.cpp` engine (Vulkan/CPU, with optional CUDA). See
