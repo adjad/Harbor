@@ -33,6 +33,7 @@ final class ProtectedFolderHelperController: NSObject, NSWindowDelegate {
         model.revealedTargetID = nil
 
         if let existing = panel {
+            resizePanel(existing)
             positionBesideSettings(existing)
             existing.orderFrontRegardless()
             startMonitoringIfNeeded()
@@ -63,7 +64,8 @@ final class ProtectedFolderHelperController: NSObject, NSWindowDelegate {
         panel.level = .floating
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        // Keep false so dragging a folder card triggers SwiftUI .onDrag instead of dragging the window.
+        panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.backgroundColor = .clear
@@ -72,8 +74,7 @@ final class ProtectedFolderHelperController: NSObject, NSWindowDelegate {
         panel.contentViewController = host
         panel.delegate = self
 
-        let fitting = host.sizeThatFits(in: CGSize(width: 380, height: 640))
-        panel.setContentSize(NSSize(width: 380, height: max(300, min(fitting.height, 560))))
+        resizePanel(panel)
         positionBesideSettings(panel)
 
         self.panel = panel
@@ -111,10 +112,18 @@ final class ProtectedFolderHelperController: NSObject, NSWindowDelegate {
     }
 
     func revealAllInFinder(_ targets: [ProtectedFolderTarget]) {
-        let urls = targets.map { $0.revealURL() }
+        // Prefer exact existing folders so Finder doesn't open bare `~` or `~/Library`.
+        let exact = targets.compactMap { $0.draggableURL() }
+        let urls = exact.isEmpty ? targets.prefix(1).map { $0.revealURL() } : exact
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
         model.revealedTargetID = targets.first?.id
+    }
+
+    private func resizePanel(_ window: NSPanel) {
+        guard let host = window.contentViewController as? NSHostingController<ProtectedFolderHelperView> else { return }
+        let fitting = host.sizeThatFits(in: CGSize(width: 380, height: 640))
+        window.setContentSize(NSSize(width: 380, height: max(260, min(fitting.height, 560))))
     }
 
     func copyFullPath(_ target: ProtectedFolderTarget) {
@@ -291,10 +300,11 @@ struct ProtectedFolderHelperView: View {
         let allowed = target.store.map { probe.reading.outcomes[$0] == .readable } ?? false
         let copied = model.copiedTargetID == target.id
         let revealed = model.revealedTargetID == target.id
-        let fileURL = target.revealURL()
+        let dragURL = allowed ? nil : target.draggableURL()
+        let canDrag = dragURL != nil
 
-        return HStack(spacing: 10) {
-            if !allowed {
+        let card = HStack(spacing: 10) {
+            if canDrag {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
@@ -313,7 +323,7 @@ struct ProtectedFolderHelperView: View {
                     Text(target.label)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
-                    if !allowed {
+                    if canDrag {
                         Text("Drag me")
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -322,7 +332,8 @@ struct ProtectedFolderHelperView: View {
                             .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
                 }
-                Text(allowed ? "Allowed — Harbor can read \(target.label)" : target.purpose)
+                Text(allowed ? "Allowed — Harbor can read \(target.label)"
+                     : canDrag ? target.purpose : "Folder not created yet on this Mac")
                     .font(.system(size: 11))
                     .foregroundStyle(allowed ? Color(nsColor: HarborInk.rgb(HarborInk.ok.dark)) : .secondary)
                     .lineLimit(1)
@@ -387,10 +398,17 @@ struct ProtectedFolderHelperView: View {
                 .stroke(allowed ? Color(nsColor: HarborInk.rgb(HarborInk.ok.dark, 0.25)) : Color.primary.opacity(0.09), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onDrag {
-            let provider = NSItemProvider(object: fileURL as NSURL)
-            provider.suggestedName = target.folderDisplayName
-            return provider
+
+        return Group {
+            if let dragURL {
+                card.onDrag {
+                    let provider = NSItemProvider(object: dragURL as NSURL)
+                    provider.suggestedName = target.folderDisplayName
+                    return provider
+                }
+            } else {
+                card
+            }
         }
     }
 
@@ -461,53 +479,30 @@ struct ProtectedFolderHelperView: View {
 struct ProtectedFolderInlineBar: View {
     let stores: [AccessProbe.Store]
     let compact: Bool
+    let primaryHelperButton: Bool
+    let useLiveTargets: Bool
+    let onBeforeOpenSettings: (() -> Void)?
     @State private var revealedStore: AccessProbe.Store?
 
-    init(stores: [AccessProbe.Store], compact: Bool = true) {
+    init(stores: [AccessProbe.Store], compact: Bool = true, primaryHelperButton: Bool = true,
+         useLiveTargets: Bool = false, onBeforeOpenSettings: (() -> Void)? = nil) {
         self.stores = stores
         self.compact = compact
+        self.primaryHelperButton = primaryHelperButton
+        self.useLiveTargets = useLiveTargets
+        self.onBeforeOpenSettings = onBeforeOpenSettings
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                if compact {
-                    NotchSettingsChrome.pill("Find & Add Folders…", primary: true) {
-                        openHelperAndSettings()
-                    }
-                    .help("Opens a floating folder helper beside System Settings so you can drag folders straight into Harbor's + picker or show them in Finder")
-                } else {
-                    Button("Find & Add Folders…") {
-                        openHelperAndSettings()
-                    }
-                    .buttonStyle(FirstRunButtonStyle(primary: true))
-                    .help("Opens a floating folder helper beside System Settings so you can drag folders straight into Harbor's + picker or show them in Finder")
+        VStack(alignment: .leading, spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    helperButton
+                    storeButtons
                 }
-
-                ForEach(stores, id: \.self) { store in
-                    let target = ProtectedFolderTarget.store(store)
-                    let revealed = revealedStore == store
-                    let label = revealed ? "Shown \(store.label) ✓" : "Show \(store.label)"
-                    Group {
-                        if compact {
-                            NotchSettingsChrome.pill(label, primary: false) {
-                                ProtectedFolderHelperController.shared.revealInFinder(target)
-                                revealedStore = store
-                            }
-                        } else {
-                            Button(label) {
-                                ProtectedFolderHelperController.shared.revealInFinder(target)
-                                revealedStore = store
-                            }
-                            .buttonStyle(FirstRunButtonStyle())
-                        }
-                    }
-                    .help("Click to highlight \(store.folderDisplayName) in Finder, or drag straight into System Settings' + picker")
-                    .onDrag {
-                        let provider = NSItemProvider(object: target.revealURL() as NSURL)
-                        provider.suggestedName = store.folderDisplayName
-                        return provider
-                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    helperButton
+                    HStack(spacing: 6) { storeButtons }
                 }
             }
             if let store = revealedStore, stores.contains(store) {
@@ -519,8 +514,57 @@ struct ProtectedFolderInlineBar: View {
         }
     }
 
+    @ViewBuilder private var helperButton: some View {
+        if compact {
+            NotchSettingsChrome.pill("Folder Helper…", primary: primaryHelperButton) {
+                openHelperAndSettings()
+            }
+            .help("Opens a floating folder helper beside System Settings so you can drag folders straight into Harbor's + picker or show them in Finder")
+        } else {
+            Button("Folder Helper…") {
+                openHelperAndSettings()
+            }
+            .buttonStyle(FirstRunButtonStyle(primary: primaryHelperButton))
+            .help("Opens a floating folder helper beside System Settings so you can drag folders straight into Harbor's + picker or show them in Finder")
+        }
+    }
+
+    @ViewBuilder private var storeButtons: some View {
+        ForEach(stores, id: \.self) { store in
+            let target = ProtectedFolderTarget.store(store)
+            let revealed = revealedStore == store
+            let label = revealed ? "Shown \(store.label) ✓" : "Show \(store.label)"
+            let button = Group {
+                if compact {
+                    NotchSettingsChrome.pill(label, primary: false) {
+                        ProtectedFolderHelperController.shared.revealInFinder(target)
+                        revealedStore = store
+                    }
+                } else {
+                    Button(label) {
+                        ProtectedFolderHelperController.shared.revealInFinder(target)
+                        revealedStore = store
+                    }
+                    .buttonStyle(FirstRunButtonStyle())
+                }
+            }
+            .help("Click to highlight \(store.folderDisplayName) in Finder, or drag straight into System Settings' + picker")
+
+            if let dragURL = target.draggableURL() {
+                button.onDrag {
+                    let provider = NSItemProvider(object: dragURL as NSURL)
+                    provider.suggestedName = store.folderDisplayName
+                    return provider
+                }
+            } else {
+                button
+            }
+        }
+    }
+
     private func openHelperAndSettings() {
-        let targets = ProtectedFolderTarget.targets(for: stores)
+        onBeforeOpenSettings?()
+        let targets: [ProtectedFolderTarget]? = useLiveTargets ? nil : ProtectedFolderTarget.targets(for: stores)
         ProtectedFolderHelperController.shared.show(targets: targets)
         Permissions.openSettingsPaneOnly(Permissions.fullDiskAccessPane)
     }

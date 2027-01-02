@@ -472,8 +472,14 @@ def test_messages_without_full_disk_access_say_so(cached_sources, monkeypatch):
     from service.assistant.daily_workspace import collect_evidence
     store, _, _, messages, _ = cached_sources
     monkeypatch.setattr(messages, "messages_unavailable_kind", lambda: "full_disk_access")
+    from service import hostplatform
     evidence = collect_evidence(store, state(), DAY, ZONE, now=NOW)["messages"]
-    assert evidence["blocked"] == "full_disk_access" and evidence["detail"] == "Messages need Full Disk Access."
+    expected = (
+        "Messages need Files & Folders access."
+        if hostplatform.uses_files_and_folders()
+        else "Messages need Full Disk Access."
+    )
+    assert evidence["blocked"] == "full_disk_access" and evidence["detail"] == expected
     coverage = {c["source"]: c for c in run(e={"messages": evidence})["source_coverage"]}
     assert coverage["messages"]["blocked"] == "full_disk_access" and not coverage["messages"]["ready"]
     # Another failure, or a reason that only mentions Full Disk Access, never

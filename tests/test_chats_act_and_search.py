@@ -148,7 +148,7 @@ def test_the_tool_no_longer_requires_an_app_but_still_takes_one():
 def test_without_an_app_and_nothing_picked_it_says_where_to_pick():
     out = view(query="launch")
     assert "No WhatsApp, Slack or Discord chats are connected and picked" in out
-    assert "Settings › Apps" in out
+    assert "Settings › Accounts" in out
 
 
 def test_one_app_that_cant_be_read_is_said_and_the_others_still_answer():

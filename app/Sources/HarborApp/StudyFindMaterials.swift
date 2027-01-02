@@ -184,8 +184,7 @@ enum StudyFindReader {
         #if HARBOR_NOTCH_QA
         return []
         #else
-        guard AXIsProcessTrusted() else { return [] }
-        let pids = await browserPIDs()
+        let pids = await accessibleBrowserPIDs()
         guard !pids.isEmpty else { return [] }
         return await Task.detached(priority: .userInitiated) { () -> [StudyFindTab]? in
             StudyFindReader.frontAreas(pids)
@@ -201,8 +200,7 @@ enum StudyFindReader {
         #if HARBOR_NOTCH_QA
         return Scan(pages: [], complete: true)
         #else
-        guard AXIsProcessTrusted() else { return Scan(pages: [], complete: true) }
-        let pids = await browserPIDs()
+        let pids = await accessibleBrowserPIDs()
         guard !pids.isEmpty else { return Scan(pages: [], complete: true) }
         return await Task.detached(priority: .userInitiated) { () -> Scan in
             StudyFindReader.scanAll(pids, text: text, known: known, stop: stop, want: want)
@@ -248,8 +246,16 @@ enum StudyFindReader {
         }
     }
 
-    private static func browserPIDs() async -> [pid_t] {
-        await MainActor.run { runningBrowserPIDs() }
+    /// Running browser PIDs that Harbor is allowed to read via global Accessibility
+    /// or (on macOS 27.3+) per-app System & App Protection Override grants.
+    private static func accessibleBrowserPIDs() async -> [pid_t] {
+        let pids = await MainActor.run { runningBrowserPIDs() }
+        guard !pids.isEmpty else { return [] }
+        if AXIsProcessTrusted() { return pids }
+        guard PrivacyNames.protectionOverride != nil else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            pids.filter { Permissions.hasAccessibilityAccess(for: $0) }
+        }.value
     }
 
     /// Each browser window and its front tab's web area. True when every

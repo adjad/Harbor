@@ -1883,6 +1883,11 @@ struct FirstRunSetupView: View {
     var qaPermissionStates: [FirstRunPermissions.Item: FirstRunPermissions.State]?
     /// NotchQA's renders: a fixed Brief for the preview, so it shows without the service.
     var qaBrief: OnboardingBriefDigest?
+    /// NotchQA's renders: open the You step's Change list and optionally trigger a cap warning.
+    var qaCustomizeChanging = false
+    var qaCustomizeBlockedTab: NotchTab?
+    /// NotchQA's renders: override external-oMLX search grace so .unavailable renders cleanly.
+    var qaStillLookingOverride: Bool?
 #endif
     /// Closes the window without finishing setup: the model is still on its way,
     /// and Harbor opens once it can answer (FirstRunSetup.gatesUse).
@@ -1897,6 +1902,11 @@ struct FirstRunSetupView: View {
     @State private var heldBackAt: Date?
     /// Harbor's start failed while nothing had answered yet: step 1 says why, with Retry.
     @State private var startFailure: String?
+    /// Bumped when `.harborWildcardTabsChanged` fires so Your tabs' footer switches
+    /// reactively from Skip for now to Continue as soon as a persona is picked.
+    @State private var tabsChoiceVersion = 0
+    /// True once the person has viewed How to use and moved on, so How to use ticks cleanly.
+    @State private var visitedTour = false
 
     init(setup: SetupGuideModel, knowYou: KnowYouModel, google: GoogleAccountModel,
          initialStep: Step = .brain,
@@ -1935,11 +1945,14 @@ struct FirstRunSetupView: View {
     /// The search for the person's own oMLX is inside its window (connectGraceTick
     /// redraws at the end, so the failure copy appears on time).
     private var stillLooking: Bool {
+#if HARBOR_NOTCH_QA
+        if let override = qaStillLookingOverride { return override }
+#endif
         _ = connectGraceTick
         return FirstRunBrain.stillLooking(waited: connectingSince.map { Date().timeIntervalSince($0) })
     }
 
-    var body: some View {
+    private var windowChrome: some View {
         VStack(spacing: 0) {
             stepBar
             Divider().overlay(Theme.hairline)
@@ -1951,14 +1964,21 @@ struct FirstRunSetupView: View {
                     case .permissions: permissionsStep
                     case .google: OnboardingGoogleStep(model: google, refreshes: !qaFixture)
                     case .knowYou: knowYouStep
-                    case .customize: OnboardingCustomizeStep()
+                    case .customize:
+#if HARBOR_NOTCH_QA
+                        OnboardingCustomizeStep(qaInitiallyChanging: qaCustomizeChanging,
+                                                qaTriggerBlockedTab: qaCustomizeBlockedTab)
+#else
+                        OnboardingCustomizeStep()
+#endif
                     case .tour: tourStep
                     case .access: accessStep
                     }
                 }
-                .padding(.horizontal, 40).padding(.top, 22).padding(.bottom, 18)
+                .padding(.horizontal, 40).padding(.top, 18).padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollIndicators(.visible)
             Divider().overlay(Theme.hairline)
             footer
         }
@@ -1967,67 +1987,80 @@ struct FirstRunSetupView: View {
         .background(OnboardingBackdrop())
         .foregroundStyle(Theme.textPrimary)
         .preferredColorScheme(.dark)
-        .onChange(of: brain) { _, next in
-            drive(next)
-            watchProgress(next)
-        }
-        // An error belongs to the stage it happened in: a red line from a failed
-        // start or download must not sit under the next one.
-        .onChange(of: brain.stage) { _, _ in
-            announce(brain)
-            record(brain)
-            // The search window belongs to the whole look for their oMLX, not to one
-            // stage of it: ending it when the card changes would restart it forever.
-            if setup.status?.usesOwnOmlx != true { connectingSince = nil }
-            // Harbor answered, so an earlier failed start is behind it.
-            if brain != .checking { startFailure = nil }
-            if setup.busy == nil, setup.messageIsError {
-                setup.message = nil
-                setup.messageIsError = false
+    }
+
+    private var observedWindow: some View {
+        windowChrome
+            .onChange(of: brain) { _, next in
+                drive(next)
+                watchProgress(next)
             }
-        }
-        .onAppear {
-            drive(brain)
-            // A download that was already frozen when the window opened never changes
-            // `brain`, so the No progress clock starts here, as the notch's row does.
-            watchProgress(brain)
-            // A start that failed before this window opened (or reopened) is said here too.
-            if brain == .checking { startFailure = recordedStartFailure() }
-            OnboardingTimeline.record("window opened at \(step)")
-            // A window that opens on a model already ready (or stuck) never sees the
-            // stage change that records it.
-            record(brain)
-            DispatchQueue.main.asyncAfter(deadline: .now() + FirstRunBrain.serviceStartLimit + 0.1) {
-                serviceSlowTick += 1    // redraw, so `stalled` sees the service's time pass
+            // An error belongs to the stage it happened in: a red line from a failed
+            // start or download must not sit under the next one.
+            .onChange(of: brain.stage) { _, _ in
+                announce(brain)
+                record(brain)
+                // The search window belongs to the whole look for their oMLX, not to one
+                // stage of it: ending it when the card changes would restart it forever.
+                if setup.status?.usesOwnOmlx != true { connectingSince = nil }
+                // Harbor answered, so an earlier failed start is behind it.
+                if brain != .checking { startFailure = nil }
+                if setup.busy == nil, setup.messageIsError {
+                    setup.message = nil
+                    setup.messageIsError = false
+                }
             }
-            if !qaFixture { launchAtLogin.read() }
+            .onAppear {
+                drive(brain)
+                // A download that was already frozen when the window opened never changes
+                // `brain`, so the No progress clock starts here, as the notch's row does.
+                watchProgress(brain)
+                // A start that failed before this window opened (or reopened) is said here too.
+                if brain == .checking { startFailure = recordedStartFailure() }
+                OnboardingTimeline.record("window opened at \(step)")
+                // A window that opens on a model already ready (or stuck) never sees the
+                // stage change that records it.
+                record(brain)
+                DispatchQueue.main.asyncAfter(deadline: .now() + FirstRunBrain.serviceStartLimit + 0.1) {
+                    serviceSlowTick += 1    // redraw, so `stalled` sees the service's time pass
+                }
+                if !qaFixture { launchAtLogin.read() }
 #if HARBOR_NOTCH_QA
-            // A render with fixed states never reads this Mac: a live read landing after
-            // qaShow would put the real grants in the picture.
-            let liveReads = qaPermissionStates == nil
-            if let states = qaPermissionStates { permissions.qaShow(states: states) }
+                // A render with fixed states never reads this Mac: a live read landing after
+                // qaShow would put the real grants in the picture.
+                let liveReads = qaPermissionStates == nil
+                if let states = qaPermissionStates { permissions.qaShow(states: states) }
 #else
-            let liveReads = true
+                let liveReads = true
 #endif
-            // One read up front: the last step's prompts follow what is allowed.
-            if liveReads { Task { await permissions.refresh() } }
-            if liveReads && (step == .permissions || step == .access) { permissions.start() }
+                // One read up front: the last step's prompts follow what is allowed.
+                if liveReads { Task { await permissions.refresh() } }
+                if liveReads && (step == .permissions || step == .access) { permissions.start() }
 #if HARBOR_NOTCH_QA
-            if let fixture = qaBrief { brief.qaShow(fixture) }
+                if let fixture = qaBrief { brief.qaShow(fixture) }
 #endif
-            // A Mac that already allowed a source (a reopened window) reads its Brief once
-            // that is known (briefStates' first read), without counting it as a grant.
-            syncBriefLoader()
-            // The model outlives the window: each opening reads the profile afresh.
-            if !qaFixture { Task { await knowYou.reload() } }
-            knowYou.onClose = { _ in
-                aboutYouDecided()
-                step = .customize
+                // A Mac that already allowed a source (a reopened window) reads its Brief once
+                // that is known (briefStates' first read), without counting it as a grant.
+                syncBriefLoader()
+                if step == .tour || step == .access { visitedTour = true }
+                // The model outlives the window: each opening reads the profile afresh.
+                if !qaFixture { Task { await knowYou.reload() } }
+                knowYou.onClose = { _ in
+                    aboutYouDecided()
+                    step = .customize
+                }
             }
-        }
+    }
+
+    var body: some View {
+        observedWindow
         .onReceive(permissions.$states) { states in if !states.isEmpty { permissionsChanged(states) } }
+        .onReceive(NotificationCenter.default.publisher(for: .harborWildcardTabsChanged)) { _ in
+            tabsChoiceVersion += 1
+        }
         .onChange(of: step) { _, next in
             syncBriefLoader()
+            if next == .tour || next == .access { visitedTour = true }
             if next == .permissions || next == .access { permissions.start() } else { permissions.stop() }
             if next == .permissions, !qaFixture { launchAtLogin.read() }
             if next == .tour { Task { await permissions.refresh() } }
@@ -2067,7 +2100,9 @@ struct FirstRunSetupView: View {
         }
 
         .sheet(item: $skipChoice) { choice in
-            OnboardingSkipDownloadSheet(choice: choice, refreshes: !qaFixture, openDetailedSetup: {
+            OnboardingSkipDownloadSheet(choice: choice, refreshes: !qaFixture,
+                                        detectedEngines: setup.status?.engines ?? [],
+                                        openDetailedSetup: {
                 skipChoice = nil
                 openDetailedSetup()
             }, done: {
@@ -2193,18 +2228,36 @@ struct FirstRunSetupView: View {
 
     // MARK: Chrome
 
+    /// Pure step-completion check for the top progress bar (and unit tests).
+    /// Finish (.access) never shows a green checkmark ahead of time on Steps 1–6.
+    nonisolated static func isStepDone(_ s: Step, brainReady: Bool, testFailed: Bool,
+                                       permissionsAllAnswered: Bool, hasGoogleAccount: Bool,
+                                       knowYouFinished: Bool, tabsChosen: Bool,
+                                       visitedTour: Bool, currentStep: Step) -> Bool {
+        switch s {
+        case .brain: return brainReady && !testFailed
+        case .permissions: return permissionsAllAnswered
+        case .google: return hasGoogleAccount
+        case .knowYou: return knowYouFinished
+        case .customize: return tabsChosen
+        case .tour: return visitedTour && currentStep != .tour
+        case .access: return false
+        }
+    }
+
     /// A step is ticked for what is true, not for having been passed: the model
     /// once Harbor can answer with it, permissions once every one has an answer,
     /// Google once an account is connected, About you once it was finished.
     private func isDone(_ s: Step) -> Bool {
+        let _ = tabsChoiceVersion
         switch s {
         case .brain: return brain.isReady && !setupTestFailed
         case .permissions: return permissions.allAnswered
         case .google: return !google.status.accounts.isEmpty
         case .knowYou: return knowYouFinished
-        case .customize: return WildcardTabs.wasChosen()
-        case .tour: return false
-        case .access: return permissions.state(.fullDiskAccess) == .allowed
+        case .customize: return WildcardTabs.wasChosen() || QuaysidePersonaStore.persona() != nil
+        case .tour: return visitedTour && step != .tour
+        case .access: return false
         }
     }
 
@@ -2220,7 +2273,7 @@ struct FirstRunSetupView: View {
                 DaybreakMark(size: 22)
                 Text("Setting up Harbor").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textSecondary)
                 Spacer(minLength: 8)
-                if let progress {
+                if progress != nil {
                     // Redrawn every 5 s, so a download that stops moving says so on the pill itself.
                     TimelineView(.periodic(from: .now, by: 5)) { tick in
                         if let pill = downloadPill(stalled: progressWatch.stalled(at: tick.date)) {
@@ -2349,6 +2402,24 @@ struct FirstRunSetupView: View {
     /// tick and the thank-you survive closing and reopening the window.
     private var knowYouFinished: Bool { knowYou.status.completed }
 
+    /// True when the person has already granted Mail / Files & Folders access on this Mac.
+    private var mailAccessEnabled: Bool {
+        if permissions.state(.mail) == .allowed { return true }
+        if probe.hasProbed { return probe.reading.outcomes[.mail] == .readable }
+        return permissions.state(.fullDiskAccess) == .allowed
+    }
+
+    /// Reactive check for Your tabs' footer: switches to Continue the instant a persona
+    /// or custom tab set is picked.
+    private var hasTabChoice: Bool {
+        let _ = tabsChoiceVersion
+        return QuaysidePersonaStore.persona() != nil || WildcardTabs.wasChosen()
+    }
+
+    /// On How to use, hide the redundant footer ready status when the top strip
+    /// already shows a green ready checkmark.
+    private var showTourFooterStatus: Bool { !brain.isReady || setupTestFailed }
+
     private var footer: some View {
         HStack(spacing: 10) {
             switch step {
@@ -2366,6 +2437,11 @@ struct FirstRunSetupView: View {
                     // answer without.
                     Button("Skip for now") { go(step.next) }
                         .buttonStyle(FirstRunButtonStyle())
+                } else if case .unavailable = brain {
+                    // The card carries the primary action (switch or detailed setup):
+                    // never show two competing mint buttons.
+                    Button("Skip for now") { go(step.next) }
+                        .buttonStyle(FirstRunButtonStyle())
                 } else {
                     Button("Continue") { go(step.next) }
                         .buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2380,14 +2456,23 @@ struct FirstRunSetupView: View {
                     .buttonStyle(FirstRunButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction)
             case .google:
-                Text("Optional: Mail on this Mac works without it").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+                Text(mailAccessEnabled
+                     ? "Optional: Mail on this Mac works without it"
+                     : "Optional: you can connect Google later in Settings")
+                    .font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                 Spacer()
                 Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 if google.status.accounts.isEmpty {
                     // As weighty as Sign in with Google (also not primary), and Return takes it.
-                    Button("Skip, use Mail on this Mac") { go(step.next) }
-                        .buttonStyle(FirstRunButtonStyle())
-                        .keyboardShortcut(.defaultAction)
+                    if mailAccessEnabled {
+                        Button("Skip, use Mail on this Mac") { go(step.next) }
+                            .buttonStyle(FirstRunButtonStyle())
+                            .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Skip for now") { go(step.next) }
+                            .buttonStyle(FirstRunButtonStyle())
+                            .keyboardShortcut(.defaultAction)
+                    }
                 } else {
                     Button("Continue") { go(step.next) }
                         .buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2396,8 +2481,9 @@ struct FirstRunSetupView: View {
             case .knowYou:
                 // The questions carry their own Continue (and Return); the window
                 // only moves between steps, so it never takes Return from them.
-                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
+                Text("Optional").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                 Spacer()
+                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 if knowYouFinished {
                     Button("Continue") { go(step.next) }
                         .buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2414,7 +2500,7 @@ struct FirstRunSetupView: View {
                 Text("Optional").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                 Spacer()
                 Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
-                if QuaysidePersonaStore.persona() == nil {
+                if !hasTabChoice {
                     Button("Skip for now") { go(step.next) }.buttonStyle(FirstRunButtonStyle())
                 } else {
                     Button("Continue") { go(step.next) }
@@ -2422,16 +2508,16 @@ struct FirstRunSetupView: View {
                         .keyboardShortcut(.defaultAction)
                 }
             case .tour:
-                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
-                tourModelStatus
+                if showTourFooterStatus { tourModelStatus }
                 Spacer(minLength: 6)
+                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 Button("Continue") { go(step.next) }
                     .buttonStyle(FirstRunButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction)
             case .access:
-                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 tourModelStatus
                 Spacer(minLength: 6)
+                Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 // Harbor opens only once it can answer (FirstRunSetup.gatesUse). Until
                 // then the window can be put aside: setup stays unfinished, the
                 // download goes on, and a notification says when Harbor is ready.
@@ -2452,7 +2538,7 @@ struct FirstRunSetupView: View {
                 }
             }
         }
-        .padding(.horizontal, 32).padding(.vertical, 16)
+        .padding(.horizontal, 32).padding(.vertical, 14)
     }
 
     /// A missed poll, said for this window: it has no Check again button (the
@@ -2628,7 +2714,7 @@ struct FirstRunSetupView: View {
                         Text(promise.line).font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(14)
+                    .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14).fill(OnboardingPalette.cardFill))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.hairline))
@@ -2636,7 +2722,7 @@ struct FirstRunSetupView: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
             if let hw = setup.status?.hardware {
                 Label("Picked for your Mac: \(hw.chip)" + (hw.ramGb > 0 ? ", \(hw.ramGb) GB memory" : ""),
                       systemImage: "checkmark.seal")
@@ -2743,29 +2829,57 @@ struct FirstRunSetupView: View {
             }
         case .startingEngine:
             let ownOmlx = setup.status?.usesOwnOmlx == true
-            OnboardingCard(icon: "bolt", title: FirstRunBrain.startingTitle(ownOmlx: ownOmlx),
-                           detail: ownOmlx ? FirstRunBrain.connectingDetail(setupDone: setupDone, stalled: stalled)
-                                           : "It's built into Harbor, so there's nothing else to install.") {
-                if stalled {
-                    HStack(spacing: 8) {
-                        Button("Try again") {
-                            // A fresh look: the person's oMLX gets the whole search window again.
-                            if ownOmlx { connectingSince = nil }
-                            Task { await setup.startEngine() }
+            VStack(alignment: .leading, spacing: 6) {
+                OnboardingCard(icon: "bolt", title: FirstRunBrain.startingTitle(ownOmlx: ownOmlx),
+                               detail: ownOmlx ? FirstRunBrain.connectingDetail(setupDone: setupDone, stalled: stalled)
+                                               : "It's built into Harbor, so there's nothing else to install.") {
+                    if stalled {
+                        HStack(spacing: 8) {
+                            Button("Try again") {
+                                // A fresh look: the person's oMLX gets the whole search window again.
+                                if ownOmlx { connectingSince = nil }
+                                Task { await setup.startEngine() }
+                            }
+                            .buttonStyle(FirstRunButtonStyle(primary: true))
+                            .keyboardShortcut(.defaultAction)
+                            if ownOmlx {
+                                Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle())
+                            }
                         }
-                        .buttonStyle(FirstRunButtonStyle(primary: true))
-                        .keyboardShortcut(.defaultAction)
-                        if ownOmlx {
-                            Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle())
-                        }
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
-                } else {
-                    ProgressView().controlSize(.small)
+                }
+                if ownOmlx, let status = setup.status, status.canSwitchToBuiltInEngine {
+                    Button(SetupStatus.useBuiltInTitle) {
+                        Task { await setup.switchToBuiltInEngine() }
+                    }
+                    .buttonStyle(FirstRunButtonStyle(tinted: true))
+                    .disabled(setup.busy != nil)
+                    .padding(.horizontal, 4).padding(.bottom, 6)
                 }
             }
         case .unavailable(let reason):
             if let status = setup.status, status.isOlderMacosForBundledEngine {
                 unsupportedMacosCard(status: status)
+            } else if let status = setup.status, status.canSwitchToBuiltInEngine {
+                VStack(alignment: .leading, spacing: 8) {
+                    OnboardingCard(icon: "sparkles", title: SetupStatus.ownOmlxLabel, detail: reason) {
+                        OnboardingPill(text: "External · port 8000")
+                    }
+                    HStack(spacing: 8) {
+                        Button(SetupStatus.useBuiltInTitle) {
+                            Task { await setup.switchToBuiltInEngine() }
+                        }
+                        .buttonStyle(FirstRunButtonStyle(primary: true))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(setup.busy != nil)
+                        Button(SetupStatus.pickInOwnOmlxTitle) { openDetailedSetup() }
+                            .buttonStyle(FirstRunButtonStyle())
+                            .disabled(setup.busy != nil)
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 6)
+                }
             } else {
                 OnboardingCard(icon: "exclamationmark.triangle", title: "Harbor can't set this up on its own", detail: reason) {
                     Button("Open detailed setup") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2814,7 +2928,8 @@ struct FirstRunSetupView: View {
                     .disabled(setup.busy != nil)
                     .help("Stops the download. Resume starts it again.")
                 }
-                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted).padding(.top, 6)
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted)
+                .padding(.top, 4).padding(.bottom, 10)
             }
         case .failed(let model, let label, let message, let paused):
             OnboardingCard(icon: "arrow.clockwise.circle", title: (paused ? "Download stopped" : "Download failed") + " · " + label,
@@ -2905,7 +3020,7 @@ struct FirstRunSetupView: View {
                     if let localApp = detected.first, let port = localApp.port,
                        let firstModel = localApp.modelIds?.first {
                         Button("1. Use \(localApp.label) (\(FirstRunBrain.plainLabel(firstModel)))") {
-                            Task { await setup.connectExternal(port: port, model: firstModel) }
+                            Task { await setup.connectExternal(port: port, model: firstModel, allRoles: true) }
                         }
                         .buttonStyle(FirstRunButtonStyle(primary: true))
                         .disabled(setup.busy != nil)
@@ -2983,12 +3098,28 @@ struct FirstRunSetupView: View {
             // earlier), and the row re-checks when Harbor is back in front.
             permissionRow(.fullDiskAccess, icon: "envelope.open", title: PrivacyNames.fullDiskAccess,
                           detail: PrivacyNames.usesFilesAndFolders
-                              ? OnboardingAccessPage.Row.fullDiskAccess.detail
-                                  + " On macOS 27.4+, you don't need Full Disk Access — Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (or show them in Finder)."
+                              ? "Lets Harbor read Mail, Messages and Notes when closed. On macOS 27.4+, add just those folders in Files & Folders › Harbor (ⓘ) › + using the helper."
                               : OnboardingAccessPage.Row.fullDiskAccess.detail)
-            if PrivacyNames.usesFilesAndFolders && permissions.state(.fullDiskAccess) != .allowed {
-                ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
-                    .padding(.horizontal, 4).padding(.bottom, 10)
+            if PrivacyNames.usesFilesAndFolders {
+                if case .partial(let unreadable) = probe.state {
+                    Text(AccessProbe.partialNote(unreadable))
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4).padding(.bottom, 4)
+                    ProtectedFolderInlineBar(stores: unreadable, compact: false, primaryHelperButton: false,
+                                             useLiveTargets: true) {
+                        let defaults = UserDefaults.standard
+                        FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 8)
+                } else if permissions.state(.fullDiskAccess) != .allowed && permissions.state(.fullDiskAccess) != .notOnThisMac {
+                    ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false, primaryHelperButton: false,
+                                             useLiveTargets: true) {
+                        let defaults = UserDefaults.standard
+                        FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 8)
+                }
             }
             if showsReopenCard {
                 // Back from System Settings with the switch not applied yet: the same card as on
@@ -3020,7 +3151,7 @@ struct FirstRunSetupView: View {
 
     /// Full Disk Access can be switched on from Your apps and from Finish, so both show this.
     private var showsReopenCard: Bool {
-        probe.reopenPromptVisible && permissions.state(.fullDiskAccess) != .allowed
+        probe.reopenPromptVisible && (permissions.state(.fullDiskAccess) != .allowed || probe.state.isPartial)
     }
 
     /// Back from System Settings and macOS still hasn't applied the switch: the one click that
@@ -3167,7 +3298,15 @@ struct FirstRunSetupView: View {
         return layout {
             switch state {
             case .allowed:
-                Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
+                if item == .fullDiskAccess, case .partial(let unreadable) = probe.state, PrivacyNames.usesFilesAndFolders {
+                    Label(probe.reading.partialSummary ?? "Some folders allowed", systemImage: "exclamationmark.circle")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(OnboardingPalette.gold)
+                    Button("Add remaining") { Task { await permissions.request(.fullDiskAccess) } }
+                        .buttonStyle(FirstRunButtonStyle())
+                        .accessibilityLabel("Open System Settings to add \(unreadable.map(\.label).joined(separator: ", "))")
+                } else {
+                    Label(label, systemImage: "checkmark").font(.system(size: 12)).foregroundStyle(OnboardingPalette.ok)
+                }
             case .checking:
                 ProgressView().controlSize(.small)
             case .notOnThisMac:
@@ -3184,7 +3323,7 @@ struct FirstRunSetupView: View {
                 // macOS's yes reached an older copy of Harbor: Allow can't change that.
                 Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
                 Button(NotchPermissionPage.startOverTitle) { permissions.startOver(item) }
-                    .buttonStyle(FirstRunButtonStyle(primary: true))
+                    .buttonStyle(FirstRunButtonStyle(tinted: true))
                     .accessibilityLabel("Start over for \(title)")
             case .notAsked:
                 Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
@@ -3192,7 +3331,7 @@ struct FirstRunSetupView: View {
                                                       waiting: permissions.waiting.contains(item))) {
                     Task { await permissions.request(item) }
                 }
-                .buttonStyle(FirstRunButtonStyle(primary: true))
+                .buttonStyle(FirstRunButtonStyle(tinted: true))
                 .disabled(permissions.asking.contains(item))
                 .accessibilityLabel(item == .fullDiskAccess ? "Open System Settings for \(title)"
                                     : permissions.waiting.contains(item) ? "Ask again for \(title)" : "Allow \(title)")
@@ -3265,31 +3404,70 @@ struct FirstRunSetupView: View {
 
     private var accessStep: some View {
         let fda = permissions.state(.fullDiskAccess)
+        let allFoldersAllowed = fda == .allowed && !probe.state.isPartial
         return VStack(alignment: .leading, spacing: 0) {
-            OnboardingHeading(title: OnboardingAccessPage.title, subtitle: OnboardingAccessPage.subtitle)
+            OnboardingHeading(
+                title: allFoldersAllowed ? "You're all set" : OnboardingAccessPage.title,
+                subtitle: allFoldersAllowed
+                    ? "Harbor is ready to help with your Mac. Pick a prompt below or open Harbor now."
+                    : OnboardingAccessPage.subtitle)
             ForEach(OnboardingAccessPage.order, id: \.self) { row in
                 if row == .fullDiskAccess {
+                    let folderDetail: String = {
+                        if allFoldersAllowed {
+                            return "Harbor can read Mail, Messages, and Notes."
+                        }
+                        return PrivacyNames.usesFilesAndFolders
+                            ? row.detail + " On macOS 27.4+, add just Messages, Mail, or Notes in Files & Folders › Harbor (ⓘ) › + using the floating helper (no Full Disk Access needed)."
+                            : row.detail
+                    }()
                     OnboardingCard(icon: "envelope.open",
                                    title: PrivacyNames.usesFilesAndFolders ? "Files & Folders" : row.title,
-                                   detail: PrivacyNames.usesFilesAndFolders
-                                       ? row.detail + " On macOS 27.4+, Harbor opens a floating folder helper beside Files & Folders so you can drag Messages, Mail, or Notes straight into Harbor (ⓘ) › + (no Full Disk Access needed)."
-                                       : row.detail) {
+                                   detail: folderDetail) {
                         if fda == .allowed {
-                            Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
+                            if case .partial(let unreadable) = probe.state, PrivacyNames.usesFilesAndFolders {
+                                HStack(spacing: 8) {
+                                    Label(probe.reading.partialSummary ?? "Some folders allowed",
+                                          systemImage: "exclamationmark.circle")
+                                        .font(.system(size: 12, weight: .medium)).foregroundStyle(OnboardingPalette.gold)
+                                    Button("Add remaining") { Task { await permissions.request(.fullDiskAccess) } }
+                                        .buttonStyle(FirstRunButtonStyle())
+                                        .accessibilityLabel("Open System Settings to add \(unreadable.map(\.label).joined(separator: ", "))")
+                                }
+                            } else {
+                                Label(OnboardingAccessPage.grantedLabel, systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(OnboardingPalette.ok)
+                            }
                         } else if fda == .notOnThisMac {
                             Text("Not needed").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
                         } else {
                             Button(OnboardingAccessPage.openSettingsTitle) { Task { await permissions.request(.fullDiskAccess) } }
                                 .buttonStyle(FirstRunButtonStyle(primary: true))
-                                .accessibilityLabel("Open System Settings for Full Disk Access")
+                                .accessibilityLabel("Open System Settings for \(PrivacyNames.fullDiskAccess)")
                         }
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityValue(fda == .allowed ? OnboardingAccessPage.grantedLabel : OnboardingAccessPage.notGrantedLabel)
-                    if PrivacyNames.usesFilesAndFolders && fda != .allowed && fda != .notOnThisMac {
-                        ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false)
-                            .padding(.horizontal, 4).padding(.bottom, 10)
+                    if PrivacyNames.usesFilesAndFolders {
+                        if case .partial(let unreadable) = probe.state {
+                            Text(AccessProbe.partialNote(unreadable))
+                                .font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 4).padding(.bottom, 4)
+                            ProtectedFolderInlineBar(stores: unreadable, compact: false, primaryHelperButton: false,
+                                                     useLiveTargets: true) {
+                                let defaults = UserDefaults.standard
+                                FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                            }
+                            .padding(.horizontal, 4).padding(.bottom, 8)
+                        } else if fda != .allowed && fda != .notOnThisMac {
+                            ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: false, primaryHelperButton: false,
+                                                     useLiveTargets: true) {
+                                let defaults = UserDefaults.standard
+                                FirstRunSetup.expectRelaunch({ defaults.bool(forKey: $0) }, { defaults.set(true, forKey: $0) })
+                            }
+                            .padding(.horizontal, 4).padding(.bottom, 8)
+                        }
                     }
                     if showsReopenCard {
                         reopenCard
@@ -3388,7 +3566,7 @@ struct FirstRunSetupView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                OnboardingHeading(title: "Getting to know you",
+                OnboardingHeading(title: "About you",
                                   subtitle: "Four quick questions, all optional. Each answer is saved when you continue.")
                 KnowYouView(model: knowYou, inWindow: true)
             }
@@ -3400,11 +3578,14 @@ struct FirstRunSetupView: View {
     /// What can be read right now, for the prompts.
     private var live: OnboardingLiveSources {
         let mailFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mail").path
+        let mailReadableByProbe: Bool = {
+            if probe.hasProbed { return probe.reading.outcomes[.mail] == .readable }
+            return permissions.state(.fullDiskAccess) == .allowed && FileManager.default.fileExists(atPath: mailFolder)
+        }()
         let connected = google.status.accounts.filter { $0.state == .connected }
         return OnboardingLiveSources(
             calendar: permissions.state(.calendar) == .allowed,
-            mail: permissions.state(.mail) == .allowed
-                || (permissions.state(.fullDiskAccess) == .allowed && FileManager.default.fileExists(atPath: mailFolder)),
+            mail: permissions.state(.mail) == .allowed || mailReadableByProbe,
             google: !connected.isEmpty,
             googleCalendar: connected.contains { $0.calendar == true })
     }
@@ -3582,7 +3763,8 @@ struct FirstRunSetupView: View {
                         .disabled(setup.busy != nil)
                         .help("Stops the download. Resume starts it again.")
                     }
-                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted).padding(.top, 6)
+                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textMuted)
+                .padding(.top, 4).padding(.bottom, 10)
                 }
                 if let slept = notices.sleepLine(brain, downloads: setup.downloads) {
                     Text(slept).font(.system(size: 11)).foregroundStyle(Theme.textMuted).padding(.top, 2)
@@ -3800,19 +3982,28 @@ struct FirstRunSetupView: View {
 
 struct FirstRunButtonStyle: ButtonStyle {
     var primary = false
+    var tinted = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         // Big enough to find and hit at a glance: mint with dark text for the way on,
-        // a quiet outline for everything else (2026-12-17).
+        // soft mint tint for recommended in-card actions, a quiet outline for everything else.
+        let fill: Color = primary ? OnboardingPalette.mint
+            : tinted ? OnboardingPalette.tileFill
+            : Color.white.opacity(0.07)
+        let foreground: Color = primary ? OnboardingPalette.onMint
+            : tinted ? OnboardingPalette.mintLight
+            : Theme.textPrimary
+        let stroke: Color = primary ? .clear
+            : tinted ? OnboardingPalette.mint.opacity(0.42)
+            : Theme.chipStroke
         configuration.label
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(primary ? OnboardingPalette.onMint : Theme.textPrimary)
-            .padding(.horizontal, 18).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10)
-                .fill(primary ? OnboardingPalette.mint : Color.white.opacity(0.07)))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(fill))
             .contentShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(primary ? .clear : Theme.chipStroke))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(stroke))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
     }
 }

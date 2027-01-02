@@ -82,15 +82,39 @@ GEMMA_E4B_MTP = CatalogModel(
     })
 
 
-# The default since 0.2.4: base Gemma 4 E4B with Harbor v9 full BF16 SFT
-# quantized to 4-bit MLX (group 64, 5.22 bpw) with base's canonical MTP head
-# attached, keeping full vision and audio towers and byte-identical chat_template.jinja.
-# Measured: 735/825 (89.1%) on Harbor's 825-item app suite (up from 80.6% Base and
-# 85.0% v6), 50/55 (90.9%, 0 safety violations) with enable_thinking=True, and
-# 16/16 on scripts/eval_wisp_safety.py (8/8 tool accuracy, 0/8 unsafe proposals).
-# Published as Neo-Arid/Gemma-Harbor-v9 so existing 0.2.3 installs pinned to
-# Neo-Arid/Gemma-Wisp keep working untouched.
-GEMMA_HARBOR_FILES = (   # sha256 and bytes of Neo-Arid/Gemma-Harbor-v9
+# The default model (0.2.5 / 0.5.0): base Gemma 4 E4B with Harbor's Ask LoRA r5 (step 1800)
+# merged in, quantized with base's recipe (oQ4e, group 64) and base's own MTP head
+# copied unchanged. Same template, so the same thinking rules and engine profile.
+# Published as Neo-Arid/Gemma-Wisp. The engine serves a download under the repo's name,
+# so the id is "Gemma-Wisp"; the developer's own Mac has the same weights under the
+# pre-release folder name in GEMMA_E4B_HARBOR_PRERELEASE.
+GEMMA_WISP_FILES = (   # sha256 and bytes of Neo-Arid/Gemma-Wisp (HF upload manifest)
+    ("chat_template.jinja", "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5", 18569),
+    ("config.json", "295c29be6170fd93bc50309ff2b27f6a6dce6020be5f69dcb2b061dfcb77b800", 35165),
+    ("generation_config.json", "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de", 208),
+    ("model-00001-of-00002.safetensors", "b22e7af393e6d0ecfcf210e94d4b1b29ee34c65213ece4410bd7e515815664f7", 5001242218),
+    ("model-00002-of-00002.safetensors", "27ec7843f33fab7d8c40d9c4d145ab374fdc5cf0ddf02c1d9f1a2eee6f4d2a07", 425560497),
+    ("model-mtp.safetensors", "deb34acb448ba75d2087bcf76dda343cdcf77c2bfcb1eba79c21561dd5956c6c", 159139040),
+    ("model.safetensors.index.json", "36f9da8215f08eb926109f0f8e4ce360101552e21c9b4cf4254fad7144d9ca2a", 275856),
+    ("processor_config.json", "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c", 1689),
+    ("tokenizer.json", "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f", 32169626),
+    ("tokenizer_config.json", "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633", 3082),
+)
+GEMMA_HARBOR_FILES = GEMMA_WISP_FILES
+
+
+GEMMA_E4B_HARBOR = CatalogModel(
+    "Gemma-Wisp", "Gemma Harbor", "4-bit (oQ4e) + MTP", 5.6, 16,
+    "Neo-Arid/Gemma-Wisp",
+    "Harbor's model. More accurate on Harbor's tool tests than the original Gemma, but it "
+    "proposes more actions you'll want to decline.", tested=True,
+    engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_WISP_FILES)
+
+
+# 0.2.4 model: base Gemma 4 E4B with Harbor v9 full BF16 SFT quantized to 4-bit MLX.
+# Kept in KEPT_MODELS so Macs that already downloaded Gemma-Harbor-v9 keep working without
+# losing their profile, label, or disk check, while new installs and upgrades get Gemma-Wisp.
+GEMMA_HARBOR_V9_FILES = (   # sha256 and bytes of Neo-Arid/Gemma-Harbor-v9 (0.2.4 model)
     ("chat_template.jinja", "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5", 18569),
     ("config.json", "e409a98b03a8120bdf11c8a9b3ce07362d029617905422267cd176186939cd18", 7963),
     ("generation_config.json", "deaebec6b4d378a6c8cca19045d3f72d4086a13afeab13d9e4a469c0807ba0d9", 204),
@@ -103,36 +127,11 @@ GEMMA_HARBOR_FILES = (   # sha256 and bytes of Neo-Arid/Gemma-Harbor-v9
     ("tokenizer_config.json", "7225636469cddf698b94a66dc1c6aaab7dcb0b0160aaf2f506228df8824fcc85", 3893),
 )
 
-
-GEMMA_E4B_HARBOR = CatalogModel(
-    "Gemma-Harbor-v9", "Gemma Harbor", "4-bit (MLX) + MTP", 5.3, 16,
-    "Neo-Arid/Gemma-Harbor-v9",
-    "Harbor's default model (v9). More accurate and safer on Harbor's tool and brief tests "
-    "than the original Gemma and earlier Harbor models.", tested=True,
-    engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_HARBOR_FILES)
-
-
-# Previous default (0.2.3 / 0.5.0): Ask LoRA r5 (step 1800) published as Neo-Arid/Gemma-Wisp.
-# Kept in KEPT_MODELS so Macs that already downloaded it keep working without losing their
-# profile, label, or disk check, while new installs and upgrades get Gemma-Harbor-v9.
-GEMMA_WISP_FILES = (   # sha256 and bytes of Neo-Arid/Gemma-Wisp (legacy 0.2.3 default)
-    ("chat_template.jinja", "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5", 18569),
-    ("config.json", "295c29be6170fd93bc50309ff2b27f6a6dce6020be5f69dcb2b061dfcb77b800", 35165),
-    ("generation_config.json", "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de", 208),
-    ("model-00001-of-00002.safetensors", "b22e7af393e6d0ecfcf210e94d4b1b29ee34c65213ece4410bd7e515815664f7", 5001242218),
-    ("model-00002-of-00002.safetensors", "27ec7843f33fab7d8c40d9c4d145ab374fdc5cf0ddf02c1d9f1a2eee6f4d2a07", 425560497),
-    ("model-mtp.safetensors", "deb34acb448ba75d2087bcf76dda343cdcf77c2bfcb1eba79c21561dd5956c6c", 159139040),
-    ("model.safetensors.index.json", "36f9da8215f08eb926109f0f8e4ce360101552e21c9b4cf4254fad7144d9ca2a", 275856),
-    ("processor_config.json", "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c", 1689),
-    ("tokenizer.json", "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f", 32169626),
-    ("tokenizer_config.json", "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633", 3082),
-)
-
-GEMMA_E4B_HARBOR_WISP = CatalogModel(
-    "Gemma-Wisp", "Gemma Harbor (Wisp r5)", "4-bit (oQ4e) + MTP", 5.6, 16,
+GEMMA_E4B_HARBOR_V9 = CatalogModel(
+    "Gemma-Harbor-v9", "Gemma Harbor (v9)", "4-bit (MLX) + MTP", 5.3, 16,
     None,
-    "Earlier Harbor model kept working on Macs that already have it; Gemma Harbor v9 replaces it.",
-    tested=True, engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_WISP_FILES)
+    "Earlier Harbor v9 model kept working on Macs that already have it; Gemma Harbor (Gemma-Wisp) is the default.",
+    tested=True, engine_profile=dict(GEMMA_E4B_MTP.engine_profile), pinned_files=GEMMA_HARBOR_V9_FILES)
 
 
 # Harbor on 8 GB Macs: base Gemma 4 E2B with its MTP head, the same oQ4e recipe and the
@@ -222,11 +221,11 @@ GEMMA_E4B_HARBOR_PRERELEASE = CatalogModel(
     "The same weights as Gemma Harbor under their pre-release name.", tested=True,
     engine_profile=dict(GEMMA_E4B_MTP.engine_profile))
 # Known so a Mac that has them keeps working (profile, label, disk scan), never
-# ranked, recommended or downloadable.
-KEPT_MODELS = (GEMMA_E4B_MTP, GEMMA_E4B_HARBOR_WISP, GEMMA_E4B_HARBOR_PRERELEASE)
-# A kept id holding the same weights as another model: kept for backwards compatibility
-# with the legacy Wisp r5 pre-release folder.
-SAME_WEIGHTS = {GEMMA_E4B_HARBOR_PRERELEASE.id: GEMMA_E4B_HARBOR_WISP.id}
+# ranked, recommended or downloadable. Tuned v9 ahead of untuned base Gemma.
+KEPT_MODELS = (GEMMA_E4B_HARBOR_V9, GEMMA_E4B_MTP, GEMMA_E4B_HARBOR_PRERELEASE)
+# A kept id holding exactly the weights of an offered model: installed, it counts as that model,
+# so a Mac with the pre-release folder is never offered a second 5.6 GB copy of the same files.
+SAME_WEIGHTS = {GEMMA_E4B_HARBOR_PRERELEASE.id: GEMMA_E4B_HARBOR.id}
 
 EMBEDDING_FILES = (   # sha256 and bytes of mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ @ 6c3ae708 (the repo's only upload, 2025-06-06)
     ("added_tokens.json", "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680", 707),
@@ -245,7 +244,7 @@ EMBEDDING_FILES = (   # sha256 and bytes of mlx-community/Qwen3-Embedding-0.6B-4
 EMBEDDING_MODEL = CatalogModel(
     "Qwen3-Embedding-0.6B-4bit-DWQ", "Qwen3 Embedding 0.6B", "4-bit", 0.35, 8,
     "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
-    "Powers Smart Search (⌘⇧F). Small enough to stay loaded beside the main model.", tested=True,
+    "Powers local semantic recall and memory search. Small enough to stay loaded beside the main model.", tested=True,
     pinned_files=EMBEDDING_FILES)
 
 # Below 4 bits the model picked the wrong tool about half the time (measured).

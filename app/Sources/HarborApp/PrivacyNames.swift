@@ -1,19 +1,20 @@
 import Foundation
 
 /// What macOS calls a privacy permission, for every screen that names one, so
-/// they all agree. What is known about the Accessibility switch (the
-/// TCCServiceAccessibility records, one System Settings link, Privacy_Accessibility):
+/// they all agree. What is known about the Accessibility / System & App
+/// Protection Override switch (the TCCServiceAccessibility records, one System
+/// Settings link, Privacy_Accessibility):
 ///
 ///   - macOS 26 and before: the pane is "Accessibility".
 ///   - macOS 27.0 to 27.2: renamed "Device Control and Data Access".
-///   - macOS 27.3 and later: "Accessibility" again, with a separate pane next to
-///     it, "System & App Protection Override".
+///   - macOS 27.3 and later: `Privacy_Accessibility` opens "System & App
+///     Protection Override" (where users can grant per-app access via Choose Apps
+///     or global control). "Accessibility" moved to `Privacy_AccessibilityApps`
+///     and is reserved strictly for assistive technologies (screen readers, voice
+///     control).
 ///
 /// Only the names are version-aware here; the link is the same for all of them.
-/// We can't open System Settings on a Mac of each version from this tree, so the
-/// names and the one link are what Apple's release notes and the 27.3 beta report,
-/// and each is a pure function of an OperatingSystemVersion so a wrong guess is a
-/// one-line change. Screen Recording and Full Disk Access keep their own panes.
+/// Each is a pure function of an OperatingSystemVersion so a change is one line.
 /// Never used for System Settings › Accessibility itself (Spoken Content and the
 /// like), which kept its name throughout.
 enum PrivacyNames {
@@ -54,12 +55,19 @@ enum PrivacyNames {
     static var accessibilityPane: String { accessibilityPane(for: currentVersion) }
 
     static func accessibility(for version: OperatingSystemVersion) -> String {
-        era(for: version) == .deviceControl ? "Device Control and Data Access" : "Accessibility"
+        switch era(for: version) {
+        case .accessibility: return "Accessibility"
+        case .deviceControl: return "Device Control and Data Access"
+        case .accessibilityWithOverride: return "System & App Protection Override"
+        }
     }
 
     static func accessibilityWithFormerName(for version: OperatingSystemVersion) -> String {
-        era(for: version) == .deviceControl
-            ? "Device Control and Data Access (called Accessibility before macOS 27)" : "Accessibility"
+        switch era(for: version) {
+        case .accessibility: return "Accessibility"
+        case .deviceControl: return "Device Control and Data Access (called Accessibility before macOS 27)"
+        case .accessibilityWithOverride: return "System & App Protection Override (formerly Accessibility)"
+        }
     }
 
     static func accessibilityPath(for version: OperatingSystemVersion) -> String {
@@ -113,4 +121,11 @@ enum PrivacyNames {
             ? "com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"
             : "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
     }
+
+    // MARK: Paste from Other Apps (macOS 27.4+)
+
+    /// Programmatic clipboard reads from other apps are governed by "Paste from Other Apps".
+    static let pasteboard = "Paste from Other Apps"
+    static let pasteboardPath = "System Settings › Privacy & Security › Paste from Other Apps"
+    static let pasteboardPane = "com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"
 }

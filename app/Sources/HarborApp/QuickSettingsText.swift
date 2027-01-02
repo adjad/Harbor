@@ -103,7 +103,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// What's inside, for the button's tooltip and VoiceOver.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Text size, Ask shortcut, Read answers aloud, Voice, Speaking rate, Extra tabs, Reply & drafting options, and About Harbor"
+        case .general: return "Open at login, Text size, Ask shortcut, Ambient shortcuts, Read answers aloud, Voice, Speaking rate, Extra tabs, Reply & drafting options, and About Harbor"
         case .schedule: return "Daily summary, Brief refresh schedule, your working and quiet hours, calendar sync, and Text me alerts"
         case .models: return "Local only, Smart Hybrid, and Full Cloud modes, General use and Coding models, Save power, Save memory, local apps, cloud routing, Setup guide, and Engine & tuning (model folders, GPU power limits, sampling, idle unloading)"
         case .accounts: return "Google accounts, " + (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
@@ -188,6 +188,18 @@ struct QuickSettingsSearchEntry: Identifiable, Equatable {
 }
 
 enum QuickSettingsSearchIndex {
+    private static var accessibilityPermissionLabel: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3))
+            ? "System & App Protection Override" : "Accessibility"
+    }
+
+    private static var diskPermissionLabel: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
     static var all: [QuickSettingsSearchEntry] { [
         // General
         .init(id: "login", title: "Open Harbor when you log in", detail: "Launch at login",
@@ -198,6 +210,9 @@ enum QuickSettingsSearchIndex {
               route: .init(section: .general)),
         .init(id: "ask-shortcut", title: "Ask shortcut", detail: "Global hotkey to open Ask",
               breadcrumb: "General", keywords: "hotkey shortcut keybind keyboard",
+              route: .init(section: .general)),
+        .init(id: "ambient-shortcuts", title: "Ambient shortcuts", detail: "Instant Reply (Right ⌘ × 2), Local Summarize, Local Proofread",
+              breadcrumb: "General", keywords: "ambient shortcuts instant reply summarize proofread right command hotkey local",
               route: .init(section: .general)),
         .init(id: "voice", title: "Read answers aloud & Voice", detail: "Speech mode, macOS voice picker, speaking rate",
               breadcrumb: "General", keywords: "voice speech tts audio speak rate novelty",
@@ -273,9 +288,12 @@ enum QuickSettingsSearchIndex {
         .init(id: "delegate", title: "People can ask Harbor", detail: "Slack/Discord free-time assistant bot",
               breadcrumb: "Accounts › Assistant bot", keywords: "delegate bot free time people ask meeting away channel",
               route: .init(section: .accounts, accountsPage: .delegate)),
-        .init(id: "phone", title: "iPhone companion", detail: "Tailscale status, QR pairing & paired devices",
-              breadcrumb: "Accounts › iPhone", keywords: "phone iphone qr tailscale gateway pair revoke mobile",
+        .init(id: "phone", title: "iPhone companion", detail: "Wi-Fi, iCloud & Tailscale status, QR pairing & paired devices",
+              breadcrumb: "Accounts › iPhone", keywords: "phone iphone qr wifi wi-fi icloud tailscale gateway pair revoke mobile",
               route: .init(section: .accounts, accountsPage: .phone)),
+        .init(id: "browser-extension", title: "Browser extension", detail: "Chrome & Safari pairing code and connected browsers",
+              breadcrumb: "Accounts › Browser extension", keywords: "browser extension chrome safari pair code loopback web",
+              route: .init(section: .accounts, accountsPage: .browser)),
 
         // Privacy
         .init(id: "full-access", title: "Full access", detail: "Run routine commands and file changes without asking",
@@ -287,8 +305,9 @@ enum QuickSettingsSearchIndex {
         .init(id: "standing-rules", title: "Standing rules", detail: "Always allow / Always block rules",
               breadcrumb: "Privacy › Standing rules", keywords: "standing rules always allow block grants",
               route: .init(section: .privacy, privacyPage: .standingRules)),
-        .init(id: "mac-permissions", title: "Mac permissions", detail: "Screen Recording, Accessibility, Full Disk Access",
-              breadcrumb: "Privacy", keywords: "mac permissions screen recording accessibility fda",
+        .init(id: "mac-permissions", title: "Mac permissions",
+              detail: "Screen Recording, \(accessibilityPermissionLabel), \(diskPermissionLabel)",
+              breadcrumb: "Privacy", keywords: "mac permissions screen recording accessibility system app protection override files folders fda",
               route: .init(section: .privacy)),
         .init(id: "privacy-sources", title: "What Harbor reads", detail: "Browser history, Contacts, Mail, attachments, writing style",
               breadcrumb: "Privacy", keywords: "browser history contacts mail facts shadow attachments writing style",
@@ -705,9 +724,12 @@ enum ModelUseGroups {
         connected ? saved : []
     }
 
-    /// The menu's role runs on the local app (Agent follows General use), active or paused.
+    /// The menu's role runs on the local app (General/Agent follow General use), active or paused.
     static func onLocalApp(_ group: Group, localAppRoles: Set<String>) -> Bool {
-        localAppRoles.contains(group.primary == "general" ? "agent" : group.primary)
+        if group.primary == "general" {
+            return localAppRoles.contains("agent") || localAppRoles.contains("general")
+        }
+        return localAppRoles.contains(group.primary)
     }
 }
 

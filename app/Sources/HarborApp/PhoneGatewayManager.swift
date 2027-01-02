@@ -22,6 +22,8 @@ final class PhoneGatewayManager: ObservableObject {
     private weak var backend: BackendManager?
     private var process: Process?
     private var starting = false
+    private var boundLanIP: String?
+    private var wakeReconcileTask: Task<Void, Never>?
     private let bonjour = PhoneBonjourAdvertiser()
 
     func configure(backend: BackendManager) {
@@ -48,6 +50,69 @@ final class PhoneGatewayManager: ObservableObject {
         } else {
             applyBonjourState(from: obj)
         }
+    }
+
+    /// Re-check gateway binding after the Mac wakes from sleep. Wi-Fi DHCP often
+    /// assigns a new private LAN IP a few seconds after `didWakeNotification`, leaving
+    /// an active LAN gateway bound to a stale IP/TLS SAN. If paired and the live
+    /// `lan_ip` changed, restart cleanly so the gateway rebinds on the new interface.
+    func reconcileAfterWake() {
+        wakeReconcileTask?.cancel()
+        wakeReconcileTask = Task { @MainActor [weak self] in
+            for delayNs in [2_000_000_000 as UInt64, 4_000_000_000 as UInt64] {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, let self else { return }
+                let restarted = await self.reconcileLanBindingOnce()
+                if restarted { return }
+            }
+        }
+    }
+
+    @discardableResult
+    private func reconcileLanBindingOnce() async -> Bool {
+        guard let obj = await fetchStatusJSON() else { return false }
+        let hasPaired = obj["has_paired_devices"] as? Bool == true
+        guard hasPaired else {
+            if !isRunning { bonjour.stop() }
+            boundLanIP = nil
+            return false
+        }
+        let gw = obj["gateway"] as? [String: Any]
+        let gatewayRunning = gw?["running"] as? Bool == true
+        let transport = gw?["transport"] as? String
+        let gwHost = (gw?["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lan = obj["lan"] as? [String: Any]
+        let lanAvailable = lan?["available"] as? Bool == true
+        let currentLanIP = (lan?["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tsReady = (obj["tailscale"] as? [String: Any])?["state"] as? String == "ready"
+        let canPair = (obj["can_pair"] as? Bool) ?? (lanAvailable || tsReady)
+
+        let usesLan = (transport == "lan" || transport == "lan+tailscale")
+        if gatewayRunning && usesLan,
+           let currentLanIP, !currentLanIP.isEmpty {
+            let previousHost = (gwHost?.isEmpty == false ? gwHost : nil) ?? boundLanIP
+            if let previousHost, previousHost != currentLanIP, isRunning {
+                await stopProcessAndWait()
+                guard !Task.isCancelled else { return false }
+                let started = await startIfNeeded()
+                if started { boundLanIP = currentLanIP }
+                return started
+            }
+            boundLanIP = previousHost ?? currentLanIP
+            applyBonjourState(from: obj)
+            return false
+        }
+
+        if !gatewayRunning && canPair {
+            let started = await startIfNeeded()
+            if started, let currentLanIP, !currentLanIP.isEmpty {
+                boundLanIP = currentLanIP
+            }
+            return started
+        }
+
+        applyBonjourState(from: obj)
+        return false
     }
 
     /// Refresh Bonjour `_harbor._tcp.` advertisement based on the active gateway transport.
@@ -77,7 +142,15 @@ final class PhoneGatewayManager: ObservableObject {
         let transport = gw?["transport"] as? String
         let port = (gw?["port"] as? NSNumber)?.intValue ?? Self.defaultPort
         let fp = (gw?["tls_fp"] as? String) ?? ((obj["lan"] as? [String: Any])?["tls_fp"] as? String)
-        if running, transport == "lan", let fp, PhoneBonjourAdvertiser.isValidFullFingerprint(fp) {
+        let usesLan = (transport == "lan" || transport == "lan+tailscale")
+        if running, usesLan {
+            let gwHost = (gw?["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lanIP = ((obj["lan"] as? [String: Any])?["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            boundLanIP = (gwHost?.isEmpty == false ? gwHost : nil) ?? (lanIP?.isEmpty == false ? lanIP : nil)
+        } else if !running {
+            boundLanIP = nil
+        }
+        if running, usesLan, let fp, PhoneBonjourAdvertiser.isValidFullFingerprint(fp) {
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             bonjour.start(port: port, fingerprint: fp, macName: macName)
         } else {
@@ -164,6 +237,9 @@ final class PhoneGatewayManager: ObservableObject {
     }
 
     func stop() {
+        wakeReconcileTask?.cancel()
+        wakeReconcileTask = nil
+        boundLanIP = nil
         bonjour.stop()
         guard let current = process else { return }
         process = nil
@@ -174,6 +250,13 @@ final class PhoneGatewayManager: ObservableObject {
     }
 
     func stopAndWait(timeout: TimeInterval = 3) async {
+        wakeReconcileTask?.cancel()
+        wakeReconcileTask = nil
+        await stopProcessAndWait(timeout: timeout)
+    }
+
+    private func stopProcessAndWait(timeout: TimeInterval = 3) async {
+        boundLanIP = nil
         bonjour.stop()
         guard let current = process else {
             managedRunning = false

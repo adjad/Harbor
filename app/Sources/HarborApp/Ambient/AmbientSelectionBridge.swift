@@ -38,21 +38,40 @@ enum AmbientSelectionBridge {
         return (copied, focus)
     }
 
+    /// macOS 27.4+ gates programmatic reads of foreign pasteboard items behind the
+    /// modal "Paste from Other Apps" (`Privacy_Pasteboard`) dialog.
+    private static var gatesForeignPasteboardReads: Bool {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4)
+    }
+
     /// Pastes `text` into the currently focused app ONLY if the frontmost PID still matches `expectedFocus`.
     @discardableResult
     static func pasteVerified(_ text: String, expectedFocus: FocusSnapshot?) async -> Bool {
         if let expected = expectedFocus,
            let current = NSWorkspace.shared.frontmostApplication,
            current.processIdentifier != expected.pid {
-            return false
+            // If Harbor itself became frontmost (e.g. user clicked the preview panel),
+            // restore the captured target app; never paste into a different third-party app.
+            if current.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+               let target = NSRunningApplication(processIdentifier: expected.pid),
+               !target.isTerminated {
+                target.activate(options: [])
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == expected.pid else {
+                return false
+            }
         }
         let pb = NSPasteboard.general
-        let saved = snapshotPasteboard(pb)
+        // On macOS 27.4+, avoid reading foreign pasteboard items before writing our
+        // string so pure paste never triggers the "Paste from Other Apps" modal dialog.
+        let saved: [PasteboardItemSnapshot] = gatesForeignPasteboardReads ? [] : snapshotPasteboard(pb)
         pb.clearContents()
         pb.setString(text, forType: .string)
         let posted = sendCommandKey(virtualKey: CGKeyCode(kVK_ANSI_V))
         try? await Task.sleep(nanoseconds: 120_000_000)
-        restorePasteboard(pb, from: saved)
+        if !saved.isEmpty { restorePasteboard(pb, from: saved) }
         return posted
     }
 
@@ -89,12 +108,12 @@ enum AmbientSelectionBridge {
 
     private static func copyViaClipboardPreservingContents() async -> String {
         let pb = NSPasteboard.general
-        let saved = snapshotPasteboard(pb)
+        let saved: [PasteboardItemSnapshot] = gatesForeignPasteboardReads ? [] : snapshotPasteboard(pb)
         let beforeCount = pb.changeCount
         guard sendCommandKey(virtualKey: CGKeyCode(kVK_ANSI_C)) else { return "" }
         try? await Task.sleep(nanoseconds: 90_000_000)
         let result = (pb.changeCount != beforeCount) ? (pb.string(forType: .string) ?? "") : ""
-        restorePasteboard(pb, from: saved)
+        if !saved.isEmpty { restorePasteboard(pb, from: saved) }
         return result
     }
 

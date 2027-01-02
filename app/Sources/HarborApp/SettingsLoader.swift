@@ -347,7 +347,13 @@ final class SettingsLoader: ObservableObject {
     @PublishedIfChanged var cloudConnected = false
     @PublishedIfChanged var cloudSaving = false
     @PublishedIfChanged var cloudStatus = "Checking cloud settings…"
-    @PublishedIfChanged var localProviderBaseURL = "http://127.0.0.1:8767"
+    @PublishedIfChanged var localProviderBaseURL = "http://127.0.0.1:11434"
+    /// Preferred loopback address discovered from `/setup/status.engines` (e.g. Ollama :11434
+    /// or LM Studio :1234) so unconnected local-app setup never stalls on hardcoded :8767.
+    private var preferredDetectedLocalURL: String?
+    private var preferredDetectedLocalModels: [String] = []
+    /// All text roles a qualified external local app can serve to replace Harbor's download.
+    static let localProviderAllTextRoles: Set<String> = ["fast", "general", "coding", "reasoning", "agent"]
     @PublishedIfChanged var localProviderAPIPrefix = "/v1"
     @PublishedIfChanged var localProviderModelID = ""
     @PublishedIfChanged var localProviderContextWindow = 8_192
@@ -530,12 +536,68 @@ final class SettingsLoader: ObservableObject {
         return true
     }
 
+    /// Prefills the local app form with the best detected external local engine from
+    /// `/setup/status.engines` (e.g. Ollama on 11434 or LM Studio on 1234) when nothing
+    /// is connected yet, instead of leaving hardcoded `http://127.0.0.1:8767`.
+    func prefillDetectedLocalProvider(from engines: [SetupStatus.Engine], selectAllTextRoles: Bool = false) {
+        let external = engines.filter { $0.id != "omlx" && $0.port != nil }
+        let picked = external.first(where: { $0.running })
+            ?? external.first(where: { $0.id == "ollama" })
+            ?? external.first(where: { $0.id == "lmstudio" })
+            ?? external.first
+        let candidateURL = picked?.port.map { "http://127.0.0.1:\($0)" } ?? "http://127.0.0.1:11434"
+        preferredDetectedLocalURL = candidateURL
+        preferredDetectedLocalModels = picked?.modelIds ?? []
+        if !localProviderConnected {
+            if localProviderBaseURL.isEmpty
+                || localProviderBaseURL == "http://127.0.0.1:8767"
+                || localProviderBaseURL == "http://127.0.0.1:11434" {
+                localProviderBaseURL = candidateURL
+            }
+            if localProviderModels.isEmpty && !preferredDetectedLocalModels.isEmpty {
+                localProviderModels = preferredDetectedLocalModels
+            }
+            if localProviderModelID.isEmpty, let first = preferredDetectedLocalModels.first {
+                localProviderModelID = first
+            }
+            if selectAllTextRoles {
+                localProviderRoles = Self.localProviderAllTextRoles
+            }
+        }
+    }
+
+    /// Queries `/setup/status` for detected external local engines (Ollama, LM Studio, etc.)
+    /// and prefills the Local app fields when unconnected and still at a default address.
+    func prefillDetectedLocalProvider(selectAllTextRoles: Bool = false) async {
+        guard !localProviderConnected else { return }
+        var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("setup/status"))
+        req.timeoutInterval = 8
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let status = try? decoder.decode(SetupStatus.self, from: data) else { return }
+        prefillDetectedLocalProvider(from: status.engines, selectAllTextRoles: selectAllTextRoles)
+    }
+
     private func applyLocalProviderState(_ object: [String: Any]) {
-        setIfChanged(\.localProviderConnected, object["enabled"] as? Bool ?? false)
+        let connected = object["enabled"] as? Bool ?? false
+        setIfChanged(\.localProviderConnected, connected)
         setIfChanged(\.localProviderActive, object["active"] as? Bool ?? false)
-        setIfChanged(\.localProviderBaseURL, object["base_url"] as? String ?? localProviderBaseURL)
+        let serverURL = object["base_url"] as? String ?? localProviderBaseURL
+        if connected || serverURL != "http://127.0.0.1:8767" {
+            setIfChanged(\.localProviderBaseURL, serverURL)
+        } else {
+            setIfChanged(\.localProviderBaseURL, preferredDetectedLocalURL ?? "http://127.0.0.1:11434")
+        }
         setIfChanged(\.localProviderAPIPrefix, object["api_prefix"] as? String ?? localProviderAPIPrefix)
-        setIfChanged(\.localProviderModelID, object["model_id"] as? String ?? localProviderModelID)
+        let serverModel = object["model_id"] as? String ?? localProviderModelID
+        if connected || !serverModel.isEmpty {
+            setIfChanged(\.localProviderModelID, serverModel)
+        } else if localProviderModelID.isEmpty, let first = preferredDetectedLocalModels.first {
+            setIfChanged(\.localProviderModelID, first)
+        }
         setIfChanged(\.localProviderContextWindow,
             SettingsResponseValidator.contextValue(object["context_window"], minimum: 512) ?? localProviderContextWindow)
         let savedRoles = Set(object["roles"] as? [String] ?? [])
@@ -547,7 +609,11 @@ final class SettingsLoader: ObservableObject {
             && SettingsResponseValidator.toolQualificationContext(object) != nil)
         setIfChanged(\.localProviderQualifiedContext, SettingsResponseValidator.contextValue(object["qualified_context"]) ?? 0)
         setIfChanged(\.localProviderStateUnknown, false)
-        setIfChanged(\.localProviderRoles, localProviderConnected ? savedRoles : ["reasoning"])
+        if connected {
+            setIfChanged(\.localProviderRoles, savedRoles)
+        } else if localProviderRoles.isEmpty {
+            setIfChanged(\.localProviderRoles, ["reasoning"])
+        }
         setIfChanged(\.localProviderStatus, !localProviderConnected ? "Not connected"
             : localProviderSavedAssigned
             ? (localProviderToolsQualified
@@ -759,11 +825,14 @@ final class SettingsLoader: ObservableObject {
         cloudPresets.first(where: { $0.id == cloudPreset }) ?? cloudPresets[0]
     }
 
-    func selectCloudPreset(_ id: String) {
+    func selectCloudPreset(_ id: String, fillDefaultModel: Bool = false) {
         cloudPreset = id
         guard let preset = cloudPresets.first(where: { $0.id == id }) else { return }
         cloudBaseURL = preset.baseURL
         cloudAPIPrefix = preset.apiPrefix
+        if fillDefaultModel && (cloudModelID.isEmpty || cloudPresets.contains(where: { $0.defaultModelID == cloudModelID })) {
+            cloudModelID = preset.defaultModelID
+        }
     }
 
     func setCloudRole(_ role: String, enabled: Bool) {
@@ -1108,6 +1177,7 @@ final class SettingsLoader: ObservableObject {
                 }
                 self.roles = (await client.models()).roles
                 await refreshLocalProvider()
+                await refreshGeminiEverything()
             } catch {
                 cloudStatus = error.localizedDescription
                 if PendingCloudCredential.load() != nil { cloudStateUnknown = true }
@@ -1147,7 +1217,12 @@ final class SettingsLoader: ObservableObject {
     }
 
     /// Return from Smart Hybrid to 100% Local (Default) without losing the saved key
-    /// if the user only wants to turn off Smart Hybrid, or disconnect cleanly when requested.
+    /// if the user only wants to turn off Smart Hybrid. Returns `true` once confirmed off.
+    func disableSmartHybridKeepLocal() async -> Bool {
+        await switchOffCloudKinds([CloudConsent.superModel])
+    }
+
+    /// Fire-and-forget wrapper kept for synchronous UI button actions.
     func disableSmartHybridKeepLocal() {
         Task { @MainActor in
             _ = await switchOffCloudKinds([CloudConsent.superModel])
@@ -1254,6 +1329,7 @@ final class SettingsLoader: ObservableObject {
                 }
                 self.roles = (await client.models()).roles
                 await refreshLocalProvider()
+                await refreshGeminiEverything()
             } catch {
                 cloudStatus = error.localizedDescription
                 if PendingCloudCredential.load() != nil { cloudStateUnknown = true }
@@ -1790,5 +1866,85 @@ final class SettingsLoader: ObservableObject {
             // A role now points at another model: setup's test no longer applies.
             NotificationCenter.default.post(name: .harborInferenceConfigurationChanged, object: nil)
         }
+    }
+
+    // MARK: Confirmed async updates (used by SettingsDefaultsResetter)
+
+    @discardableResult
+    func refreshIdleMinutes() async -> Bool {
+        guard let idle = await SettingsLoader.idleTimeoutReply() else { return false }
+        setIfChanged(\.idleMinutes, idle)
+        confirmedIdleMinutes = idle
+        return true
+    }
+
+    func setIdleMinutesAndConfirm(_ minutes: Double) async -> Bool {
+        idleMinutes = minutes
+        idleSaveProblem = nil
+        idleSaveGeneration += 1
+        let generation = idleSaveGeneration
+        let confirmed = await SettingsLoader.idleTimeoutReply(setting: minutes)
+        if let confirmed { self.confirmedIdleMinutes = confirmed }
+        guard generation == self.idleSaveGeneration else { return false }
+        if let confirmed {
+            self.idleMinutes = confirmed
+            return abs(confirmed - minutes) < 0.001
+        } else {
+            self.idleMinutes = self.confirmedIdleMinutes
+            self.idleSaveProblem = QuickSettingsText.idleUnloadSaveProblem
+            return false
+        }
+    }
+
+    func setSaveWhenAwayAndConfirm(_ on: Bool) async -> Bool {
+        guard !saveWhenAwayPending else { return false }
+        saveWhenAwayPending = true
+        defer { saveWhenAwayPending = false }
+        var confirmed = await client.setSaveWhenAway(on)
+        if confirmed == nil { confirmed = await client.saveWhenAwayState() }
+        saveWhenAwayApplies = await client.saveWhenAwayApplies()
+        saveWhenAway = confirmed
+        return confirmed == on
+    }
+
+    func setSaveMemoryAndConfirm(_ on: Bool) async -> Bool {
+        guard !saveMemoryPending else { return false }
+        saveMemoryPending = true
+        defer { saveMemoryPending = false }
+        var confirmed = await client.setSaveMemory(on)
+        if confirmed == nil { confirmed = await client.saveMemoryState() }
+        saveMemoryDetail = await client.saveMemoryReply().flatMap { SaveMemoryDetail(json: $0) }
+        saveMemory = confirmed
+        return confirmed == on
+    }
+
+    func setHumanizerEnabledAndConfirm(_ on: Bool) async -> Bool {
+        guard !humanizerPending else { return false }
+        humanizerPending = true
+        defer { humanizerPending = false }
+        var confirmed = await client.setHumanizerEnabled(on)
+        if confirmed == nil { confirmed = await client.humanizerEnabled() }
+        humanizerEnabled = confirmed
+        return confirmed == on
+    }
+
+    func setMailDraftedLineAndConfirm(_ on: Bool) async -> Bool {
+        guard !mailDraftedLinePending else { return false }
+        mailDraftedLinePending = true
+        defer { mailDraftedLinePending = false }
+        var confirmed = await client.setMailDraftedLine(on)
+        if confirmed == nil { confirmed = await client.mailDraftedLineState() }
+        mailDraftedLine = confirmed
+        return confirmed == on
+    }
+
+    func setAttachmentBackgroundAndConfirm(_ on: Bool) async -> Bool {
+        guard !attachmentBackgroundPending else { return false }
+        attachmentBackgroundPending = true
+        defer { attachmentBackgroundPending = false }
+        var confirmed = await client.setAttachmentBackground(on)
+        if confirmed == nil { confirmed = await client.attachmentBackgroundState() }
+        attachmentBackground = confirmed
+        return confirmed?.enabled == on
     }
 }

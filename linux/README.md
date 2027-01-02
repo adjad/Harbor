@@ -1,8 +1,8 @@
-# Harbor for Linux (0.2.4)
+# Harbor for Linux (0.2.5)
 
-Harbor `0.2.4` for Linux runs Harbor's Python service with a local `llama.cpp` engine and a GTK 4
-desktop shell (plus terminal commands). Linux packages are built in CI and not yet published
-as a public release; see [docs/releases/0.2.4.md](../docs/releases/0.2.4.md),
+Harbor `0.2.5` for Linux runs Harbor's Python service with a local `llama.cpp` engine and a GTK 4
+desktop shell (plus terminal commands). Linux packages are built in CI and published alongside
+macOS releases; see [docs/releases/0.2.5.md](../docs/releases/0.2.5.md),
 [docs/linux/BUILD_PLAN.md](../docs/linux/BUILD_PLAN.md) and
 [docs/linux/RELEASE.md](../docs/linux/RELEASE.md).
 
@@ -12,7 +12,7 @@ x86-64 (container and headless GNOME/KWin compositor checks). System packages (`
 experimental arm64 (`aarch64`) relocatable `.tar.xz` archive is also built in CI, but has not yet
 been verified on a real desktop.
 
-## Highlights in 0.2.4
+## Highlights in 0.2.5
 
 - **Research and Study:** Dedicated **Research** workflow and **Study** tab (study guides, quizzes,
   lessons and flashcards from Canvas or Drive with your own OpenRouter or Gemini API key).

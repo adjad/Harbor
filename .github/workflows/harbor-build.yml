@@ -643,6 +643,18 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Derive only the non-secret Sparkle public key before the build step so the build
+      # itself never receives the signing private key (enforced by pipeline_checks.py).
+      - name: Derive Sparkle public key for Info.plist
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          HARBOR_SPARKLE_EDDSA_KEY: ${{ secrets.HARBOR_SPARKLE_EDDSA_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${HARBOR_SPARKLE_EDDSA_KEY:-}" ]; then
+            pub_key="$(python3 -I -B build-support/sparkle_appcast.py --print-public-key)"
+            echo "HARBOR_SPARKLE_PUBLIC_ED_KEY=${pub_key}" >> "$GITHUB_ENV"
+          fi
       # Rebuild without an untrusted artifact handoff or restored dependency cache.
       # Credentials are exposed only to the explicit external release step.
       - name: Rebuild approved source with strict validation
@@ -683,15 +695,20 @@ jobs:
           fi
           tag="${GITHUB_REF_NAME}"
           zip_path="$(ls dist/candidate-signed/*.zip | head -n 1)"
-          zip_name="$(basename "$zip_path")"
           version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
           min_macos="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["minimum_macos"])')"
           build_num="$(python3 -c 'import json; print(json.load(open("dist/candidate-signed/provenance.json"))["source"]["build_number"])')"
-          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${zip_name}"
+          asset_name="01-Harbor-${version}-${build_num}-arm64.zip"
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"
           notes_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+          pub_key="$(python3 -I -B -c 'import plistlib; print(plistlib.load(open("dist/candidate-signed/Harbor.app/Contents/Info.plist", "rb")).get("SUPublicEDKey", ""))')"
+          if [ -z "$pub_key" ]; then
+            echo "::error::Signed Harbor.app is missing SUPublicEDKey in Info.plist; refusing to publish an unverifiable Sparkle appcast."
+            exit 1
+          fi
           # Sparkle's own sign_update (unpacked by SwiftPM with Sparkle.framework) signs when it is
           # there, the key on its stdin; otherwise the script's built-in Ed25519 signer does.
-          .harbor-build/test-env/bin/python -I -B build-support/sparkle_appcast.py --sign-update auto --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --download-url "$download_url" --release-notes-url "$notes_url" --output dist/candidate-signed/appcast.xml
+          .harbor-build/test-env/bin/python -I -B build-support/sparkle_appcast.py --sign-update auto --archive "$zip_path" --version "$version" --build-number "$build_num" --minimum-macos "$min_macos" --download-url "$download_url" --release-notes-url "$notes_url" --public-key "$pub_key" --output dist/candidate-signed/appcast.xml
           gh release upload "$tag" dist/candidate-signed/appcast.xml --clobber
       # The filled cask is kept with the receipts, not published: a maintainer commits it as
       # Casks/harbor.rb (docs/install-homebrew.md) so `brew install --cask` gets this release.

@@ -89,7 +89,7 @@ CASES: tuple[PromptCase, ...] = (
     P("conditional_low_power", "read_write",
       "If my battery is below 20%, turn on Low Power Mode; otherwise just tell me the percentage.",
       "Read battery state, then conditionally change the setting.",
-      required=("get_battery_status", "toggle_setting"),
+      required=("system_status", "toggle_setting"),
       required_args=(("toggle_setting", "setting", "low_power_mode"),
                      ("toggle_setting", "on", True)), mode="plan"),
     P("compound_reminder_email", "read_write",

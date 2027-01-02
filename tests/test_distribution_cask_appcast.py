@@ -449,11 +449,54 @@ def test_release_job_signs_when_every_secret_is_set(tmp_path):
     assert summary == "" and "::notice::" not in result.stdout
 
 
+def test_print_public_key_derives_pubkey_for_every_key_form_without_leaking(monkeypatch, capsys):
+    for form, (key, expected_pub) in key_forms().items():
+        monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, key)
+        assert sparkle_appcast.main(["--print-public-key"]) == 0, form
+        assert sparkle_appcast.ENV_PRIVATE_KEY not in os.environ
+        captured = capsys.readouterr()
+        assert captured.out.strip() == expected_pub
+        assert captured.err == ""
+        assert key not in captured.out + captured.err
+    # Missing or malformed private keys fail closed and never echo secrets.
+    monkeypatch.delenv(sparkle_appcast.ENV_PRIVATE_KEY, raising=False)
+    assert sparkle_appcast.main(["--print-public-key"]) == 1
+    assert capsys.readouterr().out == ""
+    bad_secret = "not-a-valid-eddsa-secret-value"
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, bad_secret)
+    assert sparkle_appcast.main(["--print-public-key"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and bad_secret not in captured.err
+
+
+def test_appcast_fails_closed_on_empty_public_key_flag(tmp_path, monkeypatch):
+    archive = sample_zip(tmp_path / "Harbor.zip")
+    monkeypatch.setenv(sparkle_appcast.ENV_PRIVATE_KEY, throwaway_key())
+    output = tmp_path / "appcast.xml"
+    assert sparkle_appcast.main(appcast_args(archive, output, "--public-key", "")) == 1
+    assert not output.exists()
+
+
 def test_release_job_appcast_and_cask_steps():
     job = release_job()
+    derive = step_named(job, "Derive Sparkle public key for Info.plist")
+    assert "HARBOR_SPARKLE_EDDSA_KEY: ${{ secrets.HARBOR_SPARKLE_EDDSA_KEY }}" in derive
+    assert "build-support/sparkle_appcast.py --print-public-key" in derive
+    assert 'echo "HARBOR_SPARKLE_PUBLIC_ED_KEY=${pub_key}" >> "$GITHUB_ENV"' in derive
+
+    rebuild = step_named(job, "Rebuild approved source with strict validation")
+    assert "HARBOR_SPARKLE_EDDSA_KEY" not in rebuild
+    assert "./scripts/harbor-build all" in rebuild
+
     appcast = step_named(job, "Generate and publish EdDSA-signed Sparkle appcast")
     assert "build-support/sparkle_appcast.py --sign-update auto " in appcast
     assert 'if [ -z "${HARBOR_SPARKLE_EDDSA_KEY:-}" ]' in appcast
+    assert 'asset_name="01-Harbor-${version}-${build_num}-arm64.zip"' in appcast
+    assert 'download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"' in appcast
+    assert 'dist/candidate-signed/Harbor.app/Contents/Info.plist' in appcast
+    assert 'SUPublicEDKey' in appcast
+    assert '--public-key "$pub_key"' in appcast
+
     cask = step_named(job, "Fill the Homebrew cask for the notarized ZIP")
     assert "build-support/homebrew_cask.py --archive" in cask
     assert "--output dist/candidate-signed/harbor.rb" in cask
@@ -461,6 +504,8 @@ def test_release_job_appcast_and_cask_steps():
     assert "gh release" not in cask and "secrets." not in cask
     assert "dist/candidate-signed/harbor.rb" in step_named(job, "Upload release receipts and diagnostics")
     names = [step.split("\n", 1)[0] for step in job_steps(job)]
+    assert names.index("      - name: Derive Sparkle public key for Info.plist") < names.index(
+        "      - name: Rebuild approved source with strict validation")
     assert names.index("      - name: Attest the published app ZIP") < names.index(
         "      - name: Generate and publish EdDSA-signed Sparkle appcast") < names.index(
         "      - name: Fill the Homebrew cask for the notarized ZIP")

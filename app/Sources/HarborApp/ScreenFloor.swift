@@ -133,7 +133,7 @@ enum ScreenFloor {
         ],
         // JetBrains (IntelliJ, PyCharm, Fleet, Toolbox and the rest).
         bundlePrefixes: [
-            "com.jetbrains.", "com.microsoft.vscode", "com.vscodium", "dev.zed.zed", "com.sublimetext.",
+            "com.jetbrains.", "com.microsoft.vscode", "com.vscodium", "com.vscodium.", "dev.zed.zed", "com.sublimetext.",
             "com.apple.dt.", "dev.zed.", "com.google.android.studio", "com.exafunction.", "dev.kiro.", "com.trae.",
             "com.voideditor.", "com.rstudio.positron", "com.visualstudio.code", "com.barebones.bbedit",
             "com.macromates.textmate", "org.gnu.emacs", "org.vim.macvim",

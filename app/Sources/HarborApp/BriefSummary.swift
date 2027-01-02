@@ -219,9 +219,19 @@ struct BriefDetail: Equatable {
         }
     }
 
-    /// System Settings > Privacy & Security > Full Disk Access.
-    static let fullDiskAccess = Action(label: "Open Full Disk Access settings ↗",
-                                       url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
+    /// The disk/folder permission's name on this Mac (matches `PrivacyNames.fullDiskAccess`,
+    /// inlined so standalone contract gates compile without `PrivacyNames.swift`).
+    static var diskAccessName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
+    /// System Settings > Privacy & Security > Full Disk Access (Files & Folders on macOS 27.4+).
+    static var fullDiskAccess: Action {
+        Action(label: "Open \(diskAccessName) settings ↗",
+               url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
+    }
     /// System Settings > Privacy & Security > Calendars.
     static let calendarsAccess = Action(label: "Open Calendar settings ↗",
                                         url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Calendars")
@@ -237,9 +247,9 @@ struct BriefDetail: Equatable {
     /// System Settings > Privacy & Security > Contacts.
     static let contactsAccess = Action(label: "Open Contacts settings ↗",
                                        url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Contacts")
-    /// Harbor's own Settings > Privacy, where a Google account is reconnected. Not a
+    /// Harbor's own Settings > Accounts, where a Google account is reconnected. Not a
     /// System Settings page, so the Brief opens it itself (BriefFix.open).
-    static let googleSettings = Action(label: "Reconnect in Settings ▸ Privacy", url: "harbor-settings:google")
+    static let googleSettings = Action(label: "Reconnect in Settings ▸ Accounts", url: "harbor-settings:google")
 
     /// What a list shows for a source Harbor couldn't read: why, and the setting
     /// that fixes it in place of "Open <app>".
@@ -334,7 +344,7 @@ struct BriefDetail: Equatable {
                       age: (Double) -> String) -> BriefDetail {
         if needsAccess {
             return BriefDetail(lines: [Line(id: "access", leading: "",
-                                            text: "Harbor can't read your texts until it has Full Disk Access.", muted: true)],
+                                            text: "Harbor can't read your texts until it has \(diskAccessName).", muted: true)],
                                source: .messages, action: fullDiskAccess)
         }
         guard ready else {

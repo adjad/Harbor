@@ -93,25 +93,46 @@ struct OnboardingAskedLater: View {
     }
 }
 
-/// Where Full Disk Access is switched on, drawn as a small System Settings window:
-/// Privacy & Security picked in the sidebar, Full Disk Access open, Harbor's switch
-/// on, with numbered marks matching the steps beside it. Not a screenshot: plain
-/// shapes and words, so it stays true as macOS's look shifts a little.
+/// Where Full Disk Access / Files & Folders is configured, drawn as a small System
+/// Settings window: on macOS 27.4+, Files & Folders with Harbor (ⓘ) and `+` protected
+/// folders; earlier versions show Full Disk Access with Harbor's switch on. Not a
+/// screenshot: plain shapes and words, so it stays true as macOS's look shifts.
 struct SystemSettingsHint: View {
     /// Shown beside the picture, in order; the picture carries the same numbers.
-    static let steps = [
-        "Click Open System Settings.",
-        "Find Harbor in the list.",
-        "Turn its switch on. Your Mac may ask for your password.",
-        "Come back here. Harbor checks by itself.",
-    ]
+    static var steps: [String] {
+        if PrivacyNames.usesFilesAndFolders {
+            return [
+                "Click Open System Settings.",
+                "In Files & Folders, click Harbor (ⓘ), then click +.",
+                "Drag Messages, Mail, or Notes from Harbor's folder helper into the picker.",
+                "Come back here. Harbor checks by itself.",
+            ]
+        }
+        return [
+            "Click Open System Settings.",
+            "Find Harbor in the list.",
+            "Turn its switch on. Your Mac may ask for your password.",
+            "Come back here. Harbor checks by itself.",
+        ]
+    }
 
     /// The two moves made in System Settings itself, under the picture, numbered as on it.
-    static let captions = ["Find Harbor", "Turn its switch on"]
+    static var captions: [String] {
+        PrivacyNames.usesFilesAndFolders
+            ? ["Click Harbor (ⓘ) › +", "Drag folders from helper"]
+            : ["Find Harbor", "Turn its switch on"]
+    }
 
     var body: some View {
+        let usesFolders = PrivacyNames.usesFilesAndFolders
         VStack(alignment: .leading, spacing: 8) {
-            picture.frame(width: 320, height: 122)
+            Group {
+                if usesFolders {
+                    foldersPicture.frame(width: 356, height: 124)
+                } else {
+                    fdaPicture.frame(width: 320, height: 122)
+                }
+            }
             HStack(spacing: 14) {
                 ForEach(Array(Self.captions.enumerated()), id: \.offset) { index, line in
                     HStack(spacing: 6) {
@@ -122,7 +143,7 @@ struct SystemSettingsHint: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("How to switch on Full Disk Access: " + Self.steps.joined(separator: " "))
+        .accessibilityLabel("How to allow \(PrivacyNames.fullDiskAccess): " + Self.steps.joined(separator: " "))
     }
 
     private func badge(_ number: Int) -> some View {
@@ -133,7 +154,144 @@ struct SystemSettingsHint: View {
             .accessibilityHidden(true)
     }
 
-    private var picture: some View {
+    /// macOS 27.4+: System Settings › Files & Folders (with Harbor (ⓘ) › +) on the left,
+    /// beside Harbor's floating Folder Helper dragging Messages/Mail/Notes into the picker.
+    private var foldersPicture: some View {
+        let window = Color(white: 0.16)
+        let sidebar = Color(white: 0.12)
+        let line = Color.white.opacity(0.10)
+        return HStack(spacing: 8) {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach([Color(red: 1, green: 0.37, blue: 0.34), Color(red: 1, green: 0.74, blue: 0.18),
+                             Color(red: 0.16, green: 0.79, blue: 0.25)], id: \.self) { Circle().fill($0).frame(width: 6, height: 6) }
+                    Spacer()
+                }
+                .padding(.horizontal, 8).frame(height: 16)
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            HStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.18)).frame(width: 8, height: 8)
+                                Capsule().fill(Color.white.opacity(0.13)).frame(width: 40, height: 4)
+                            }
+                        }
+                        HStack(spacing: 4) {
+                            Image(systemName: "hand.raised.fill").font(.system(size: 6.5)).foregroundStyle(.white)
+                                .frame(width: 10, height: 10).background(RoundedRectangle(cornerRadius: 2.5).fill(Color.blue))
+                            Text("Privacy").font(.system(size: 8, weight: .semibold)).foregroundStyle(.white)
+                                .lineLimit(1).fixedSize()
+                        }
+                        .padding(.horizontal, 4).padding(.vertical, 2.5)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.16)))
+                        ForEach(0..<2, id: \.self) { _ in
+                            HStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.18)).frame(width: 8, height: 8)
+                                Capsule().fill(Color.white.opacity(0.13)).frame(width: 34, height: 4)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6).padding(.top, 6)
+                    .frame(width: 74, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(sidebar)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left").font(.system(size: 6.5, weight: .bold))
+                            Text("Files & Folders").font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(.white).padding(.bottom, 6)
+                        VStack(spacing: 0) {
+                            otherRow(width: 42, usesFolders: true)
+                            Rectangle().fill(line).frame(height: 0.5)
+                            HStack(spacing: 5) {
+                                DaybreakMark(size: 13)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Harbor").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                                    Text("Click (ⓘ), then +").font(.system(size: 6.5)).foregroundStyle(OnboardingPalette.mint)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "info.circle.fill").font(.system(size: 11))
+                                    .foregroundStyle(OnboardingPalette.mint)
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Image(systemName: "cursorarrow").font(.system(size: 11)).foregroundStyle(.white)
+                                            .shadow(color: .black.opacity(0.7), radius: 1)
+                                            .offset(x: 4, y: 8)
+                                    }
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 5)
+                            .background(OnboardingPalette.gold.opacity(0.12))
+                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(OnboardingPalette.gold, lineWidth: 1))
+                            Rectangle().fill(line).frame(height: 0.5)
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus").font(.system(size: 7, weight: .bold))
+                                    .foregroundStyle(OnboardingPalette.onMint)
+                                    .frame(width: 12, height: 12)
+                                    .background(Circle().fill(OnboardingPalette.mint))
+                                Text("Add Messages, Mail, Notes").font(.system(size: 7, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.8))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 5)
+                            .background(OnboardingPalette.mint.opacity(0.10))
+                        }
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.05)))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8).padding(.top, 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            .frame(width: 238, height: 124)
+            .background(window)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.18)))
+            // Badge (1) sits right above Harbor's (ⓘ) button.
+            .overlay(alignment: .topTrailing) { badge(1).offset(x: -8, y: 42) }
+
+            // Mini floating Folder Helper panel showing draggable folder chips.
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder.badge.plus").font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(OnboardingPalette.mint)
+                    Text("Folder Helper").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.white)
+                }
+                .padding(.bottom, 1)
+                ForEach(["Messages", "Mail", "Notes"], id: \.self) { folder in
+                    let dragging = folder == "Messages"
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.fill").font(.system(size: 8))
+                            .foregroundStyle(dragging ? OnboardingPalette.mint : Color.white.opacity(0.65))
+                        Text(folder).font(.system(size: 8, weight: dragging ? .semibold : .regular))
+                            .foregroundStyle(dragging ? .white : Color.white.opacity(0.75))
+                        Spacer(minLength: 0)
+                        if dragging {
+                            Image(systemName: "arrow.left").font(.system(size: 7.5, weight: .bold))
+                                .foregroundStyle(OnboardingPalette.mint)
+                        }
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 3.5)
+                    .background(RoundedRectangle(cornerRadius: 4)
+                        .fill(dragging ? OnboardingPalette.mint.opacity(0.18) : Color.white.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: 4)
+                        .stroke(dragging ? OnboardingPalette.mint.opacity(0.6) : Color.white.opacity(0.10)))
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .frame(width: 110, height: 114, alignment: .topLeading)
+            .background(Color(white: 0.14))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(OnboardingPalette.mint.opacity(0.35)))
+            // Badge (2) sits on the helper's draggable folder chip.
+            .overlay(alignment: .topTrailing) { badge(2).offset(x: 5, y: -6) }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var fdaPicture: some View {
         let window = Color(white: 0.16)
         let sidebar = Color(white: 0.12)
         let line = Color.white.opacity(0.10)
@@ -174,7 +332,7 @@ struct SystemSettingsHint: View {
                 .frame(width: 118, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background(sidebar)
-                // The page: Full Disk Access, its list, Harbor's switch on.
+                // The page: Full Disk Access with Harbor's switch on.
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 3) {
                         Image(systemName: "chevron.left").font(.system(size: 7, weight: .bold))
@@ -182,7 +340,7 @@ struct SystemSettingsHint: View {
                     }
                     .foregroundStyle(.white).padding(.bottom, 7)
                     VStack(spacing: 0) {
-                        otherRow(width: 46)
+                        otherRow(width: 46, usesFolders: false)
                         Rectangle().fill(line).frame(height: 0.5)
                         HStack(spacing: 6) {
                             DaybreakMark(size: 14)
@@ -200,7 +358,7 @@ struct SystemSettingsHint: View {
                         .background(OnboardingPalette.gold.opacity(0.12))
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(OnboardingPalette.gold, lineWidth: 1))
                         Rectangle().fill(line).frame(height: 0.5)
-                        otherRow(width: 58)
+                        otherRow(width: 58, usesFolders: false)
                     }
                     .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.05)))
                     Spacer(minLength: 0)
@@ -218,13 +376,17 @@ struct SystemSettingsHint: View {
         .accessibilityHidden(true)
     }
 
-    private func otherRow(width: CGFloat) -> some View {
+    private func otherRow(width: CGFloat, usesFolders: Bool) -> some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.2)).frame(width: 14, height: 14)
             Capsule().fill(Color.white.opacity(0.18)).frame(width: width, height: 5)
             Spacer()
-            Capsule().fill(Color.white.opacity(0.16)).frame(width: 24, height: 13)
-                .overlay(alignment: .leading) { Circle().fill(Color(white: 0.75)).frame(width: 11, height: 11).padding(1) }
+            if usesFolders {
+                Image(systemName: "info.circle").font(.system(size: 9)).foregroundStyle(Color.white.opacity(0.28))
+            } else {
+                Capsule().fill(Color.white.opacity(0.16)).frame(width: 24, height: 13)
+                    .overlay(alignment: .leading) { Circle().fill(Color(white: 0.75)).frame(width: 11, height: 11).padding(1) }
+            }
         }
         .padding(.horizontal, 7).padding(.vertical, 6)
     }
@@ -238,27 +400,32 @@ struct OnboardingTile<Control: View>: View {
     var tint: Color = OnboardingPalette.mint
     let title: String
     let detail: String
+    /// Tighter chrome for informational tiles with no trailing control.
+    var compact = false
     @ViewBuilder var control: () -> Control
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 21, weight: .medium))
+            HStack(spacing: compact ? 10 : 11) {
+                Image(systemName: icon).font(.system(size: compact ? 16 : 19, weight: .medium))
                     .foregroundStyle(tint)
-                    .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(tint.opacity(0.14)))
+                    .frame(width: compact ? 34 : 38, height: compact ? 34 : 38)
+                    .background(RoundedRectangle(cornerRadius: compact ? 9 : 11).fill(tint.opacity(0.14)))
                     .accessibilityHidden(true)
-                Text(title).font(.system(size: 16, weight: .semibold))
+                Text(title).font(.system(size: compact ? 14.5 : 15.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.bottom, 10)
-            Text(detail).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+            .padding(.bottom, compact ? 7 : 8)
+            Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
+            if !compact {
+                Spacer(minLength: 10)
+            }
             control()
         }
-        .padding(16)
+        .padding(compact ? 12 : 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(OnboardingPalette.cardFill))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline))
+        .background(RoundedRectangle(cornerRadius: compact ? 13 : 15).fill(OnboardingPalette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 13 : 15).stroke(Theme.hairline))
     }
 }

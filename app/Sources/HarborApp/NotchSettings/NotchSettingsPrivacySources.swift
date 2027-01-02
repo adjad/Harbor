@@ -44,7 +44,7 @@ struct NotchSettingsPrivacySources: View {
 
     static let linkedAccountsLine = "Harbor reads permitted Mail and Calendar accounts configured in macOS. "
         + "Mail’s local cache can be out of date while Mail is closed. "
-        + "Connect each Google inbox directly under Google accounts in Settings ▸ Privacy to see its last successful refresh. "
+        + "Connect each Google inbox directly under Google accounts in Settings ▸ Accounts to see its last successful refresh. "
         + "Other native accounts can be added in Internet Accounts settings."
 
     static let writingStyleTitle = "Write reply drafts in my style"
@@ -102,6 +102,16 @@ struct NotchSettingsPrivacySources: View {
             .disabled(browserSync.pending && !browserHistoryEnabled)
         }
         NotchSettingsChrome.note(Self.browserKeptLine)
+        if browserHistoryEnabled && PrivacyNames.usesFilesAndFolders {
+            HStack(spacing: 6) {
+                NotchSettingsChrome.pill("Find Browser Folders…") {
+                    ProtectedFolderHelperController.shared.show(targets: [.safari, .chrome])
+                    Permissions.openSettingsPaneOnly(Permissions.fullDiskAccessPane)
+                }
+                .help("Opens Harbor's folder helper for Safari and Chrome history folders beside \(PrivacyNames.fullDiskAccess)")
+            }
+            .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 8)
+        }
     }
 
     private var contactsRow: some View {
@@ -322,7 +332,7 @@ struct NotchSettingsPrivacySources: View {
             Text(Self.linkedAccountsLine)
         } control: {
             NotchSettingsChrome.pill("Open Internet Accounts Settings…") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preferences.internetaccounts") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension") {
                     Permissions.openFix(url)
                 }
             }

@@ -314,8 +314,12 @@ struct OnboardingSmartHybridCard: View {
                     }
                     HStack(spacing: 8) {
                         SecureField("Paste \(activePreset.label) API key (stored in macOS Keychain)", text: $apiKeyInput)
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
+                            .foregroundStyle(textPrimary)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.chipStroke, lineWidth: 1))
                         if settings.cloudSaving { ProgressView().controlSize(.small) }
                         Button("Enable") {
                             guard refreshes else { return }

@@ -1,6 +1,11 @@
 import AppKit
 import SwiftUI
 
+private final class AmbientPreviewPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Client + floating preview controller for Harbor's local ambient shortcuts.
 @MainActor
 final class AmbientOverlayController: ObservableObject {
@@ -23,103 +28,159 @@ final class AmbientOverlayController: ObservableObject {
     private var lastFocus: AmbientSelectionBridge.FocusSnapshot?
     private var lastInputText = ""
     private var panel: NSPanel?
+    private var activeTask: Task<Void, Never>?
+    private var localKeyMonitor: Any?
+    private var globalKeyMonitor: Any?
+
+    deinit {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+        }
+        if let globalKeyMonitor {
+            NSEvent.removeMonitor(globalKeyMonitor)
+        }
+    }
 
     func triggerReply() {
-        Task {
+        activeTask?.cancel()
+        activeTask = Task {
             let (text, focus) = await AmbientSelectionBridge.readFocusedText()
+            guard !Task.isCancelled else { return }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                lastFocus = focus
+                lastInputText = ""
                 presentError(mode: .reply, header: "Instant Reply", message: "Select a message or focus a chat box first.")
                 return
             }
-            lastFocus = focus
-            lastInputText = text
-            presentLoading(mode: .reply, header: "Drafting local reply…")
-            let channel = Self.channelFor(bundleId: focus?.bundleId ?? "")
-            let payload: [String: Any] = [
-                "visible_text": String(text.prefix(16_000)),
-                "app_bundle_id": focus?.bundleId ?? "",
-                "contact_hint": focus?.windowTitle ?? "",
-                "channel": channel,
-                "stream": false,
-            ]
-            guard let json = await Self.postJSON("/ambient/reply", body: payload) else {
-                presentError(mode: .reply, header: "Instant Reply", message: "Harbor's local model is unavailable right now.")
-                return
-            }
-            if (json["not_a_message"] as? Bool) == true {
-                presentError(mode: .reply, header: "Instant Reply", message: "That selection didn't look like a message to reply to.")
-                return
-            }
-            let reply = (json["reply"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !reply.isEmpty else {
-                presentError(mode: .reply, header: "Instant Reply", message: "No reply generated.")
-                return
-            }
-            loading = false
-            errorMessage = ""
-            elapsedMs = json["elapsed_ms"] as? Int
-            header = (json["used_personal_style"] as? Bool) == true ? "Instant Reply · Your Style" : "Instant Reply · Local"
-            bodyText = reply
+            await runReply(text: text, focus: focus)
         }
+    }
+
+    private func runReply(text: String, focus: AmbientSelectionBridge.FocusSnapshot?) async {
+        lastFocus = focus
+        lastInputText = text
+        presentLoading(mode: .reply, header: "Drafting local reply…")
+        let channel = Self.channelFor(bundleId: focus?.bundleId ?? "")
+        let payload: [String: Any] = [
+            "visible_text": String(text.prefix(16_000)),
+            "app_bundle_id": focus?.bundleId ?? "",
+            "contact_hint": focus?.windowTitle ?? "",
+            "channel": channel,
+            "stream": false,
+        ]
+        guard let json = await Self.postJSON("/ambient/reply", body: payload) else {
+            guard !Task.isCancelled, visible else { return }
+            presentError(mode: .reply, header: "Instant Reply", message: "Harbor's local model is unavailable right now.")
+            return
+        }
+        guard !Task.isCancelled, visible else { return }
+        if (json["not_a_message"] as? Bool) == true {
+            presentError(mode: .reply, header: "Instant Reply", message: "That selection didn't look like a message to reply to.")
+            return
+        }
+        let reply = (json["reply"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reply.isEmpty else {
+            presentError(mode: .reply, header: "Instant Reply", message: "No reply generated.")
+            return
+        }
+        loading = false
+        errorMessage = ""
+        elapsedMs = json["elapsed_ms"] as? Int
+        header = (json["used_personal_style"] as? Bool) == true ? "Instant Reply · Your Style" : "Instant Reply · Local"
+        bodyText = reply
     }
 
     func triggerSummarize() {
-        Task {
+        activeTask?.cancel()
+        activeTask = Task {
             let (text, focus) = await AmbientSelectionBridge.readFocusedText()
+            guard !Task.isCancelled else { return }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                lastFocus = focus
+                lastInputText = ""
                 presentError(mode: .summarize, header: "Local Summary", message: "Select text to summarize first.")
                 return
             }
-            lastFocus = focus
-            lastInputText = text
-            presentLoading(mode: .summarize, header: "Summarizing locally…")
-            let payload: [String: Any] = [
-                "text": String(text.prefix(28_000)),
-                "title": focus?.windowTitle ?? "",
-            ]
-            guard let json = await Self.postJSON("/ambient/summarize", body: payload) else {
-                presentError(mode: .summarize, header: "Local Summary", message: "Harbor's local model is unavailable right now.")
-                return
-            }
-            loading = false
-            errorMessage = ""
-            elapsedMs = json["elapsed_ms"] as? Int
-            header = "Local Summary"
-            bullets = json["bullets"] as? [String] ?? []
-            takeaway = json["takeaway"] as? String ?? ""
-            bodyText = json["summary"] as? String ?? ""
+            await runSummarize(text: text, focus: focus)
         }
+    }
+
+    private func runSummarize(text: String, focus: AmbientSelectionBridge.FocusSnapshot?) async {
+        lastFocus = focus
+        lastInputText = text
+        presentLoading(mode: .summarize, header: "Summarizing locally…")
+        let payload: [String: Any] = [
+            "text": String(text.prefix(28_000)),
+            "title": focus?.windowTitle ?? "",
+        ]
+        guard let json = await Self.postJSON("/ambient/summarize", body: payload) else {
+            guard !Task.isCancelled, visible else { return }
+            presentError(mode: .summarize, header: "Local Summary", message: "Harbor's local model is unavailable right now.")
+            return
+        }
+        guard !Task.isCancelled, visible else { return }
+        loading = false
+        errorMessage = ""
+        elapsedMs = json["elapsed_ms"] as? Int
+        header = "Local Summary"
+        bullets = json["bullets"] as? [String] ?? []
+        takeaway = json["takeaway"] as? String ?? ""
+        bodyText = json["summary"] as? String ?? ""
     }
 
     func triggerProofread() {
-        Task {
+        activeTask?.cancel()
+        activeTask = Task {
             let (text, focus) = await AmbientSelectionBridge.readFocusedText()
+            guard !Task.isCancelled else { return }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                lastFocus = focus
+                lastInputText = ""
                 presentError(mode: .proofread, header: "Local Proofread", message: "Select text to proofread first.")
                 return
             }
-            lastFocus = focus
-            lastInputText = text
-            presentLoading(mode: .proofread, header: "Proofreading locally…")
-            let payload: [String: Any] = ["text": String(text.prefix(12_000))]
-            guard let json = await Self.postJSON("/ambient/proofread", body: payload),
-                  let corrected = json["corrected_text"] as? String else {
-                presentError(mode: .proofread, header: "Local Proofread", message: "Could not safely proofread that selection.")
-                return
-            }
-            loading = false
-            errorMessage = ""
-            elapsedMs = json["elapsed_ms"] as? Int
-            header = (json["changed"] as? Bool) == true ? "Proofread · Ready to Paste" : "Proofread · Looks Good"
-            bodyText = corrected
+            await runProofread(text: text, focus: focus)
         }
     }
 
+    private func runProofread(text: String, focus: AmbientSelectionBridge.FocusSnapshot?) async {
+        lastFocus = focus
+        lastInputText = text
+        presentLoading(mode: .proofread, header: "Proofreading locally…")
+        let payload: [String: Any] = ["text": String(text.prefix(12_000))]
+        guard let json = await Self.postJSON("/ambient/proofread", body: payload),
+              let corrected = json["corrected_text"] as? String else {
+            guard !Task.isCancelled, visible else { return }
+            presentError(mode: .proofread, header: "Local Proofread", message: "Could not safely proofread that selection.")
+            return
+        }
+        guard !Task.isCancelled, visible else { return }
+        loading = false
+        errorMessage = ""
+        elapsedMs = json["elapsed_ms"] as? Int
+        header = (json["changed"] as? Bool) == true ? "Proofread · Ready to Paste" : "Proofread · Looks Good"
+        bodyText = corrected
+    }
+
     func regenerate() {
-        switch mode {
-        case .reply: triggerReply()
-        case .summarize: triggerSummarize()
-        case .proofread: triggerProofread()
+        let text = lastInputText
+        let focus = lastFocus
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            switch mode {
+            case .reply: triggerReply()
+            case .summarize: triggerSummarize()
+            case .proofread: triggerProofread()
+            }
+            return
+        }
+        let currentMode = mode
+        activeTask?.cancel()
+        activeTask = Task {
+            switch currentMode {
+            case .reply: await runReply(text: text, focus: focus)
+            case .summarize: await runSummarize(text: text, focus: focus)
+            case .proofread: await runProofread(text: text, focus: focus)
+            }
         }
     }
 
@@ -129,20 +190,85 @@ final class AmbientOverlayController: ObservableObject {
         dismiss()
         guard !textToPaste.isEmpty else { return }
         Task {
+            // Brief settle after ordering out the non-activating preview panel so
+            // key focus returns to the target app before posting ⌘V.
+            try? await Task.sleep(nanoseconds: 40_000_000)
             _ = await AmbientSelectionBridge.pasteVerified(textToPaste, expectedFocus: focus)
         }
     }
 
     func copyResult() {
+        let text = !bodyText.isEmpty ? bodyText : bullets.joined(separator: "\n")
+        guard !text.isEmpty else { dismiss(); return }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(bodyText, forType: .string)
+        pb.setString(text, forType: .string)
         dismiss()
     }
 
     func dismiss() {
+        activeTask?.cancel()
+        activeTask = nil
+        tearDownKeyMonitors()
         visible = false
         panel?.orderOut(nil)
+    }
+
+    private func installKeyMonitors() {
+        if localKeyMonitor == nil {
+            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return MainActor.assumeIsolated {
+                    self.handleKeyEvent(event) ? nil : event
+                }
+            }
+        }
+        if globalKeyMonitor == nil {
+            globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    _ = self?.handleKeyEvent(event)
+                }
+            }
+        }
+    }
+
+    private func tearDownKeyMonitors() {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+        if let globalKeyMonitor {
+            NSEvent.removeMonitor(globalKeyMonitor)
+            self.globalKeyMonitor = nil
+        }
+    }
+
+    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard visible else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Esc (keyCode 53): dismisses from any state (loading, error, or result).
+        if event.keyCode == 53 && mods.isEmpty {
+            dismiss()
+            return true
+        }
+        // Return / Numpad Enter (keyCodes 36, 76): confirm paste for reply/proofread.
+        if (event.keyCode == 36 || event.keyCode == 76) && mods.isEmpty {
+            if !loading && errorMessage.isEmpty && !bodyText.isEmpty && (mode == .reply || mode == .proofread) {
+                confirmPaste()
+                return true
+            }
+            return false
+        }
+        // ⌘R (keyCode 15): regenerate/retry reusing lastInputText.
+        if mods == .command,
+           event.keyCode == 15 || event.charactersIgnoringModifiers?.lowercased() == "r" {
+            if !loading {
+                regenerate()
+                return true
+            }
+            return false
+        }
+        return false
     }
 
     private func presentLoading(mode: Mode, header: String) {
@@ -172,7 +298,7 @@ final class AmbientOverlayController: ObservableObject {
 
     private func showPanel() {
         if panel == nil {
-            let p = NSPanel(
+            let p = AmbientPreviewPanel(
                 contentRect: NSRect(x: 0, y: 0, width: 420, height: 210),
                 styleMask: [.nonactivatingPanel, .borderless],
                 backing: .buffered,
@@ -182,6 +308,7 @@ final class AmbientOverlayController: ObservableObject {
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
+            p.becomesKeyOnlyIfNeeded = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.contentView = NSHostingView(rootView: AmbientPreviewCard(controller: self))
             panel = p
@@ -193,7 +320,8 @@ final class AmbientOverlayController: ObservableObject {
             let y = f.maxY - panel.frame.height - 48
             panel.setFrameOrigin(NSPoint(x: x, y: y))
         }
-        panel.orderFront(nil)
+        installKeyMonitors()
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private static func channelFor(bundleId: String) -> String {
@@ -276,7 +404,7 @@ private struct AmbientPreviewCard: View {
                 .frame(maxHeight: 110)
             }
 
-            if !controller.loading && controller.errorMessage.isEmpty && !controller.bodyText.isEmpty {
+            if !controller.loading && controller.errorMessage.isEmpty && (!controller.bodyText.isEmpty || !controller.bullets.isEmpty) {
                 HStack(spacing: 8) {
                     if controller.mode == .reply || controller.mode == .proofread {
                         Button("Paste") { controller.confirmPaste() }

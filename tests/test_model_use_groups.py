@@ -58,8 +58,9 @@ def test_the_single_role_save_still_works(overlay, harbor):
 
 def test_gemma_harbor_stays_default_and_no_thinking_capable():
     models = yaml.safe_load((ROOT / "service/config/models.yaml").read_text())
-    assert "Gemma-Harbor-v9" in models["no_thinking_capable"]
-    assert "Gemma-Wisp" in models["no_thinking_capable"]
+    for key in ("tool_capable", "no_thinking_capable", "thinking_required_after_tool"):
+        assert "Gemma-Wisp" in models[key] and "Gemma-Harbor-v9" in models[key]
+        assert models[key].index("Gemma-Wisp") < models[key].index("Gemma-Harbor-v9"), key
     text = (ROOT / "app/Sources/HarborApp/QuickSettingsText.swift").read_text()
     assert 'static let codingFirst = ["Qwen3.5-9B-oQ4e-mtp"]' in text
 

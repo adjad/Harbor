@@ -278,43 +278,144 @@ struct OnboardingSkipDownloadSheet: View {
     @State var choice: OnboardingSkipDownload.Choice
     /// Off only in the render fixtures, which never contact the service.
     var refreshes: Bool
+    /// Detected local engines from `/setup/status.engines`, used to prefill Ollama / LM Studio.
+    var detectedEngines: [SetupStatus.Engine] = []
     var openDetailedSetup: () -> Void
     var done: () -> Void
 
+    @State private var confirmingFullCloud = false
+    @AppStorage("HarborGeminiEverythingConsented.v2") private var geminiEverythingConsented = false
+
+    /// True once a connection is active that genuinely replaces Harbor's local download.
+    private var isReadyWithoutDownload: Bool {
+        if settings.geminiEverythingEnabled || settings.savedCloudRoles.contains("everything") {
+            return true
+        }
+        return settings.localProviderConnected && settings.localProviderActive
+            && Set(["fast", "general", "coding", "reasoning"]).isSubset(of: settings.savedLocalProviderRoles)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            OnboardingHeading(title: OnboardingSkipDownload.title, subtitle: OnboardingSkipDownload.detail)
+        VStack(alignment: .leading, spacing: 10) {
+            OnboardingHeading(title: OnboardingSkipDownload.title, subtitle: OnboardingSkipDownload.detail, compact: true)
             Picker("Use", selection: $choice) {
                 ForEach(OnboardingSkipDownload.Choice.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             ScrollView {
-                Group {
+                VStack(alignment: .leading, spacing: 10) {
                     switch choice {
-                    case .local: NotchSettingsLocalApp(settings: settings, refreshes: refreshes)
-                    case .cloud: NotchSettingsCloud(settings: settings, refreshes: refreshes)
+                    case .local:
+                        NotchSettingsLocalApp(settings: settings, refreshes: refreshes,
+                                              onboardingMode: true, detectedEngines: detectedEngines)
+                    case .cloud:
+                        fullCloudCard
+                        NotchSettingsCloud(settings: settings, refreshes: refreshes, onboardingMode: true)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
+            .scrollIndicators(.visible)
             HStack(spacing: 10) {
                 Button("Open detailed setup…") { openDetailedSetup() }.buttonStyle(FirstRunButtonStyle())
                 Spacer()
-                Button("Done") { done() }
-                    .buttonStyle(FirstRunButtonStyle(primary: true))
-                    .keyboardShortcut(.defaultAction)
+                if isReadyWithoutDownload {
+                    Button("Done") { done() }
+                        .buttonStyle(FirstRunButtonStyle(primary: true))
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Close") { done() }
+                        .buttonStyle(FirstRunButtonStyle())
+                }
             }
         }
-        .padding(24)
+        .padding(18)
         .frame(width: 600, height: 640)
         .background(OnboardingBackdrop())
         .foregroundStyle(Theme.textPrimary)
         .preferredColorScheme(.dark)
+        .onAppear {
+#if HARBOR_NOTCH_QA
+            if !refreshes {
+                settings.localProviderStateUnknown = false
+                settings.localProviderStatus = "Not connected"
+                settings.cloudStateUnknown = false
+                settings.cloudStatus = "Local models only"
+            }
+#endif
+            settings.prefillDetectedLocalProvider(from: detectedEngines, selectAllTextRoles: true)
+            if settings.cloudModelID.isEmpty,
+               let preset = settings.cloudPresets.first(where: { $0.id == settings.cloudPreset }) {
+                settings.cloudModelID = preset.defaultModelID
+            }
+        }
         .task {
             guard refreshes else { return }
             _ = await settings.refreshLocalProvider()
+            settings.prefillDetectedLocalProvider(from: detectedEngines, selectAllTextRoles: true)
             await settings.refreshCloud()
+            await settings.refreshGeminiEverything()
+        }
+    }
+
+    @ViewBuilder private var fullCloudCard: some View {
+        NotchSettingsChrome.card {
+            if confirmingFullCloud {
+                NotchSettingsChrome.confirm(
+                    "Enable Full Cloud?",
+                    message: NotchSettingsModels.geminiEverythingDisclosure,
+                    confirmTitle: "Turn on Full Cloud",
+                    confirm: {
+                        confirmingFullCloud = false
+                        geminiEverythingConsented = true
+                        Task { await settings.setGeminiEverything(true) }
+                    },
+                    cancel: { confirmingFullCloud = false }
+                )
+            } else {
+                NotchSettingsRow("Full Cloud (skip local download)",
+                                 help: NotchSettingsModels.geminiEverythingDisclosure,
+                                 detailLines: nil) {
+                    if settings.geminiEverythingEnabled || settings.savedCloudRoles.contains("everything") {
+                        Text("On. Harbor answers with your cloud key — no local model download needed.")
+                            .foregroundStyle(OnboardingPalette.ok)
+                    } else if settings.geminiEverythingAvailable {
+                        Text("Your key is connected. Turn on Full Cloud to run all of Harbor without a local download.")
+                    } else if settings.cloudConnected {
+                        Text("Connect a Gemini API key below to enable Full Cloud, or keep this key for selected cloud workloads.")
+                    } else {
+                        Text("Step 1: Connect a Gemini API key below. Step 2: Turn on Full Cloud here to skip the local download.")
+                    }
+                } control: {
+                    HStack(spacing: 6) {
+                        if settings.geminiEverythingBusy {
+                            NotchSettingsChrome.spinner
+                        } else if !settings.geminiEverythingAvailable && !settings.geminiEverythingEnabled
+                                    && settings.cloudPreset != "gemini" {
+                            NotchSettingsChrome.pill("Use Gemini API") {
+                                settings.selectCloudPreset("gemini", fillDefaultModel: true)
+                            }
+                        }
+                        Toggle("Full Cloud", isOn: Binding(
+                            get: { settings.geminiEverythingEnabled || settings.savedCloudRoles.contains("everything") },
+                            set: { on in
+                                guard refreshes else { return }
+                                if on && !geminiEverythingConsented {
+                                    confirmingFullCloud = true
+                                } else {
+                                    Task { await settings.setGeminiEverything(on) }
+                                }
+                            }))
+                        .toggleStyle(NotchSwitch(amber: true))
+                        .disabled(!refreshes || settings.geminiEverythingBusy
+                                  || (!settings.geminiEverythingAvailable && !settings.geminiEverythingEnabled))
+                    }
+                }
+                if let problem = settings.geminiEverythingProblem {
+                    NotchSettingsChrome.note(problem, tone: .bad)
+                }
+            }
         }
     }
 }

@@ -853,21 +853,36 @@ async def test_a_change_whose_turn_comes_too_late_is_never_sent(mine, monkeypatc
                                   "invitee_count": 0},
         "delete_calendar_event": {"source_id": source_id, "when_ts": start}}[kind]
     free = asyncio.Event()
+    entered = asyncio.Event()
     if held_up == "queued":
-        lock = executor._one_at_a_time = asyncio.Lock()
+        class HeldLock(asyncio.Lock):
+            async def acquire(self):
+                if self.locked():
+                    entered.set()
+                return await super().acquire()
+        lock = executor._one_at_a_time = HeldLock()
         await lock.acquire()
     else:
         step = "calendars" if kind == "create_calendar_event" else "find"
         read = getattr(mine, step)
 
         async def slow(*args):
+            entered.set()
             await free.wait()
             return await read(*args)
         monkeypatch.setattr(mine, step, slow)
+    real_wait_for = asyncio.wait_for
+
+    async def wait_after_entered(aw, timeout):
+        await real_wait_for(entered.wait(), 5.0)
+        return await real_wait_for(aw, 0.01)
+
+    monkeypatch.setattr(outbox, "asyncio", SimpleNamespace(
+        **{**{name: getattr(asyncio, name) for name in dir(asyncio)}, "wait_for": wait_after_entered}))
     before = json.dumps(mine.rows)
-    said = await outbox.request(kind, payload, 0.05)
+    said = await outbox.request(kind, payload, 30)
     assert (said["status"], said["error"]) == ("failed", executors.TOO_LATE)
-    assert executors._running                               # it is still held up, and then gets its turn
+    assert entered.is_set() and executors._running          # it is still held up, and then gets its turn
     free.set()
     if held_up == "queued":
         lock.release()

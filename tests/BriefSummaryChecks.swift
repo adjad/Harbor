@@ -235,10 +235,15 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
     check(BriefV.detailTexts(needing: [texts[3]], ready: true, age: BriefFns.ageBlank).lines.map(\.text) == ["No texts need you"],
           "everyone answered: no texts need you")
     check(BriefV.detailTexts(needing: [], ready: false, age: BriefFns.ageBlank).lines.first?.muted == true, "unread messages details are dim")
+    let diskAccess: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }()
     let locked = BriefV.detailTexts(needing: texts, ready: false, needsAccess: true, age: BriefFns.ageBlank)
-    check(locked.lines.map(\.text) == ["Harbor can't read your texts until it has Full Disk Access."]
+    check(locked.lines.map(\.text) == ["Harbor can't read your texts until it has \(diskAccess)."]
           && locked.action?.url.hasPrefix("x-apple.systempreferences:") == true && locked.action?.url.contains("Privacy_AllFiles") == true,
-          "without Full Disk Access the details say so and link to its settings")
+          "without \(diskAccess) the details say so and link to its settings")
     check(BriefV.detailTexts(needing: texts, ready: true, age: BriefFns.ageBlank).action == nil, "readable texts open Messages")
     check(BriefV.textsName(BriefNeed(title: "Me: on my way")) == "Me" && BriefV.textsWaiting([BriefNeed(title: "Me: on my way")]).isEmpty,
           "your own text never waits on you")
@@ -343,8 +348,13 @@ func briefTileChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Dou
     check(unread.map(\.text) == ["Mail hasn't been checked yet", "Messages haven't been checked yet"]
             && unread.allSatisfy(\.muted),
           "a source not read yet is one dim line, never an old summary: \(unread.map(\.text))")
+    let diskAccessTile: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }()
     check(BriefV.tilesGlance(rows(mailReady: true, textsReady: true, access: true), mailProse: nil).last?.text
-            == "Texts need Full Disk Access", "TEXTS says when it needs Full Disk Access")
+            == "Texts need \(diskAccessTile)", "TEXTS says when it needs \(diskAccessTile)")
 
     // Keyboard order wraps; each tile has its own digit.
     check(BriefV.tileMoved(BriefTile.today, -1) == .events && BriefV.tileMoved(BriefTile.events, 1) == .today && BriefV.tileMoved(BriefTile.mail, 1) == .messages,

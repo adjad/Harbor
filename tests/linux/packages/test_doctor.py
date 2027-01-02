@@ -288,16 +288,17 @@ def test_doctor_and_the_launcher_agree_on_the_home_folder(tmp_path, state, data)
 
 def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):
     folder = tmp_path / "data"
+    env = {"HOME": str(tmp_path), "HARBOR_HOME": str(folder)}
     folder.write_text("a file")
-    row = checks.data_folder({"HARBOR_HOME": str(folder)})
+    row = checks.data_folder(env)
     assert row.state == MISSING and row.needed and "not a folder" in row.text
     folder.unlink()
     folder.symlink_to(tmp_path / "gone")
-    assert checks.data_folder({"HARBOR_HOME": str(folder)}).state == MISSING
+    assert checks.data_folder(env).state == MISSING
     folder.unlink()
     folder.mkdir()
     monkeypatch.setattr(checks.os, "getuid", lambda: os.stat(folder).st_uid + 1)
-    assert "another account" in checks.data_folder({"HARBOR_HOME": str(folder)}).text
+    assert "another account" in checks.data_folder(env).text
 
 
 def test_every_row_and_the_python_path_leave_the_home_folder_out(tmp_path, monkeypatch):

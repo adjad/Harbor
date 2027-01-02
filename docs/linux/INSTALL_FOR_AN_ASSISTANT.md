@@ -36,9 +36,9 @@ These come before everything else in this file.
    its message word for word. Don't force it (`--force`, `--nodeps`, `--overwrite`, removing a file
    it protects, and so on).
 
-## What's in Harbor 0.2.4 for Linux
+## What's in Harbor 0.2.5 for Linux
 
-Harbor 0.2.4 for Linux ships the GTK 4 desktop window and terminal CLI (`harbor ask`, `harbor chat`,
+Harbor 0.2.5 for Linux ships the GTK 4 desktop window and terminal CLI (`harbor ask`, `harbor chat`,
 `harbor window`, `harbor doctor`, `harbor setup`) backed by a local `llama.cpp` engine:
 
 - **Pages and tabs:** Ask, Brief, Day (with missed-block rescheduling), Research, Search, Settings
@@ -49,7 +49,7 @@ Harbor 0.2.4 for Linux ships the GTK 4 desktop window and terminal CLI (`harbor 
   files and document search, web lookups, MCP servers, desktop controls, local voice and meeting
   notes, SMS through a paired Android phone via KDE Connect, phone pairing over Tailscale, and
   sandboxed commands/skills via `bubblewrap`.
-- **Not included or switched off in packaged Linux 0.2.4 builds:**
+- **Not included or switched off in packaged Linux 0.2.5 builds:**
   - **WhatsApp** is not included in packaged Linux builds.
   - **Browser link** (the browser extension bridge) is switched off in packaged builds by default
     (browser history reading is available in Settings › Privacy).

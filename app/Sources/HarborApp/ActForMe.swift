@@ -179,6 +179,26 @@ final class ActForMeModel: ObservableObject {
         }
     }
 
+    /// Sets Act for me and awaits backend confirmation. Returns `true` only when the
+    /// service confirms `state.enabled == on`.
+    func setAndConfirm(_ on: Bool, onlyNew: Bool = false) async -> Bool {
+        guard !pending else { return false }
+        pending = true
+        problem = nil
+        defer { pending = false }
+        let body: [String: Any] = on && onlyNew ? ["enabled": true, "only_new": true] : ["enabled": on]
+        switch await MeetingClient.send("PUT", Self.path, body: body) {
+        case .ok(let json):
+            let next = ActForMe(json)
+            apply(next)
+            return next?.enabled == on
+        case .refused(let why):
+            problem = why
+            await refresh()
+            return false
+        }
+    }
+
     /// The inline question after a tapped action: yes to ONE kind (`on`), or "Not now" for it
     /// (the service holds the question for a week). Returns the problem, if any. The state is
     /// then read again, so what shows is what is true.

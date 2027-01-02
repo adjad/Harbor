@@ -135,9 +135,9 @@ malformed = local
 malformed["authenticated"] = 0
 check(!SettingsResponseValidator.valid(malformed, path: "inference/local-provider"),
       "Numeric Local authentication state accepted")
-// Coding and Agent are valid Local roles now (they require a passing tool test on the
-// backend); duplicates are still invalid.
-for roles in [["reasoning", "reasoning"], ["coding", "coding"], ["fast"]] {
+// All 5 text roles (fast, general, coding, reasoning, agent) are valid Local roles now;
+// duplicates and non-text roles remain invalid.
+for roles in [["reasoning", "reasoning"], ["coding", "coding"], ["embedding"]] {
     malformed = local
     malformed["roles"] = roles
     check(!SettingsResponseValidator.valid(malformed, path: "inference/local-provider"),
@@ -153,17 +153,17 @@ check(!SettingsResponseValidator.valid(malformed, path: "inference/local-provide
       "Active disabled Local provider accepted")
 
 
-// Multi-role local provider (Reasoning + Agent + Coding) and optional tool fields.
+// Multi-role local provider (Fast + General + Reasoning + Agent + Coding) and optional tool fields.
 var multi = local
-multi["roles"] = ["reasoning", "agent", "coding"]
+multi["roles"] = ["fast", "general", "reasoning", "agent", "coding"]
 multi["tools_qualified"] = true
 multi["qualified_context"] = 16_384
 check(SettingsResponseValidator.valid(multi, path: "inference/local-provider"), "Multi-role Local rejected")
-for roles in [["agent"], ["coding"], ["reasoning", "agent"]] {
+for roles in [["agent"], ["coding"], ["fast"], ["general"], ["reasoning", "agent"], ["fast", "general", "coding", "reasoning", "agent"]] {
     multi["roles"] = roles
     check(SettingsResponseValidator.valid(multi, path: "inference/local-provider"), "Roles \(roles) rejected")
 }
-for roles in [["fast"], ["router"], ["embedding"], ["agent", "agent"], ["nope"]] {
+for roles in [["router"], ["embedding"], ["agent", "agent"], ["fast", "fast"], ["nope"]] {
     multi["roles"] = roles
     check(!SettingsResponseValidator.valid(multi, path: "inference/local-provider"), "Roles \(roles) accepted")
 }

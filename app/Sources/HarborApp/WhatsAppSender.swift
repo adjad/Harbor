@@ -77,7 +77,8 @@ enum WhatsAppSender {
             case .badTarget: return "Harbor can only send to a WhatsApp chat with a phone number; nothing was sent."
             case .badText: return "The message was empty or too long; nothing was sent."
             case .notInstalled: return "WhatsApp isn't installed on this Mac; nothing was sent."
-            case .accessibility: return "Harbor needs Accessibility to press Send in WhatsApp; nothing was sent."
+            case .accessibility:
+                return "Harbor needs \(WhatsAppSender.accessibilityName) to press Send in WhatsApp; nothing was sent."
             case .busy: return "Another WhatsApp send was still running; nothing was sent."
             case .storeUnreadable:
                 return "Harbor can't read WhatsApp's message store, so it couldn't confirm a send; nothing was sent."
@@ -166,6 +167,29 @@ enum WhatsAppSender {
         }
     }
 
+    /// Version-aware Accessibility permission name (matches `PrivacyNames.accessibility`,
+    /// inlined so standalone reader gates compile `WhatsAppSender.swift` without `PrivacyNames.swift`).
+    private static var accessibilityName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        if v.majorVersion < 27 { return "Accessibility" }
+        if v.majorVersion == 27 && v.minorVersion < 3 { return "Device Control and Data Access" }
+        return "System & App Protection Override"
+    }
+
+    /// Checks global Accessibility trust, plus macOS 27.3+ per-app System & App
+    /// Protection Override grants without depending on `Permissions.swift` so
+    /// standalone reader contract gates can compile `WhatsAppSender.swift` directly.
+    private static func hasAccessibilityAccess(for pid: pid_t?) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let hasPerAppOverride = v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)
+        guard hasPerAppOverride, let pid, pid > 0 else { return false }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.35)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute as CFString, &role) == .success
+    }
+
     private static func run(actionId: String, to: String, text: String, name: String) {
         let deadline = Deadline()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -174,7 +198,8 @@ enum WhatsAppSender {
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: WhatsAppStore.bundleID) else {
             return refuse(actionId, .notInstalled)
         }
-        guard AXIsProcessTrusted() else { return refuse(actionId, .accessibility) }
+        let waPID = NSRunningApplication.runningApplications(withBundleIdentifier: WhatsAppStore.bundleID).first?.processIdentifier
+        guard hasAccessibilityAccess(for: waPID) else { return refuse(actionId, .accessibility) }
         guard let url = sendURL(phone: phone, text: text) else { return refuse(actionId, .badText) }
 
         // A compose field that already holds exactly this text (a draft left in

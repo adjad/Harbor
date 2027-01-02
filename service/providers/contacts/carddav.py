@@ -27,6 +27,11 @@ from xml.sax.saxutils import escape as xml_escape
 
 import httpx
 
+try:
+    import certifi
+except ImportError:  # pragma: no cover — bundled in runtime, fallback to system store if absent
+    certifi = None
+
 from service.providers.contacts import vcard
 from service.providers.contacts.base import (ContactSource, ContactsError, Person, clean_address, clean_phone,
                                              normalize_handle, read_body)
@@ -186,9 +191,17 @@ class CardDavSource(ContactSource):
                                 "signin_expired")
         return value
 
+    def _tls_context(self) -> ssl.SSLContext:
+        """Harbor's bundled CA roots plus this computer's system authorities."""
+        cafile = certifi.where() if certifi is not None else None
+        ctx = ssl.create_default_context(cafile=cafile)
+        if cafile:
+            ctx.load_default_certs()
+        return ctx
+
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=self._transport, timeout=httpx.Timeout(20.0, connect=10.0),
-                                 follow_redirects=False, trust_env=False, verify=ssl.create_default_context(),
+                                 follow_redirects=False, trust_env=False, verify=self._tls_context(),
                                  limits=httpx.Limits(max_connections=2))
 
     def _same_origin(self, url: str) -> bool:

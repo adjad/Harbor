@@ -14,8 +14,10 @@ enum ScreenActor {
     private(set) static var lastPostedAt: Double?
 
     static func perform(_ request: ScreenActRequest, state: ScreenTaskState) -> [String: Any] {
-        guard AXIsProcessTrusted() else {
-            return ScreenLogic.failure(ScreenLogic.errNotPermitted, "Harbor needs Accessibility to use other apps.")
+        let targetPID = state.snapshotPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard Permissions.hasAccessibilityAccess(for: targetPID) else {
+            return ScreenLogic.failure(ScreenLogic.errNotPermitted,
+                                       "Harbor needs \(PrivacyNames.accessibility) to use other apps.")
         }
         guard ["press", "set", "key", "menu", "scroll", "open"].contains(request.kind) else {
             return ScreenLogic.failure(ScreenLogic.errFailed, "Harbor can't do \"\(ScreenLogic.clean(request.kind, limit: 20))\" in an app.")

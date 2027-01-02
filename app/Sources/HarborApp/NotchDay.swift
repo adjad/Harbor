@@ -1792,7 +1792,7 @@ struct DayTimeline: Equatable {
         }
         if textsNeedAccess {
             // Not "haven't been checked yet": Harbor can't read them until the user grants access.
-            lines.append(BriefLine(tag: "TEXTS", text: "Texts need Full Disk Access", trailing: "", source: .messages))
+            lines.append(BriefLine(tag: "TEXTS", text: "Texts need \(BriefDetail.diskAccessName)", trailing: "", source: .messages))
         } else if let texts, texts.ready, let textsOverview {
             // What texts are about and how many people are waiting, never what they wrote.
             lines.append(BriefLine(tag: "TEXTS", text: BriefTexts.row(overview: textsOverview, people: BriefTexts.waiting(texts.needing)),
@@ -2225,11 +2225,11 @@ struct SourceAccess: Equatable {
             switch blocked {
             case "calendar_access": return "Turn on Calendars for Harbor in System Settings > Privacy & Security."
             case "reminders_access": return "Turn on Reminders for Harbor in System Settings > Privacy & Security."
-            case "full_disk_access": return "Harbor needs Full Disk Access to read this when the app is closed."
+            case "full_disk_access": return "Harbor needs \(BriefDetail.diskAccessName) to read this when the app is closed."
             case "mail_automation": return "Allow Harbor to control Mail in System Settings > Privacy & Security > Automation."
             case "mail_not_configured", "no_accounts": return "Add an account in System Settings > Internet Accounts."
-            case "mail_closed": return "Open Mail, or give Harbor Full Disk Access to read it when Mail is closed."
-            case "notes_closed": return "Open Notes, or give Harbor Full Disk Access to read it when Notes is closed."
+            case "mail_closed": return "Open Mail, or give Harbor \(BriefDetail.diskAccessName) to read it when Mail is closed."
+            case "notes_closed": return "Open Notes, or give Harbor \(BriefDetail.diskAccessName) to read it when Notes is closed."
             default: return "Harbor will try again in a minute."
             }
         }
@@ -2296,7 +2296,7 @@ struct UncheckedMail: Equatable {
     /// The sentence under it.
     var detail: String {
         guard !reconnect.isEmpty else { return "Harbor will show that mail once it has checked." }
-        let fix = "Reconnect \(reconnect.count == 1 ? "it" : "them") in Harbor's Settings > Privacy so Harbor can read that mail."
+        let fix = "Reconnect \(reconnect.count == 1 ? "it" : "them") in Harbor's Settings > Accounts so Harbor can read that mail."
         return syncing.isEmpty ? fix : fix + " Harbor hasn't finished checking \(Self.list(syncing)) yet."
     }
 

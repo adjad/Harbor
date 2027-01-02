@@ -819,7 +819,9 @@ def test_a_locked_account_is_listed_with_the_reason(world):
 def test_a_mac_asks_for_the_same_consent_and_keeps_its_file_as_it_was(world, monkeypatch, google):
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     asked, good = asyncio.run(begin(google, access="full"))
-    assert asked["scope"].split() == MAC_READ and set(G._pending_flow) == {"server"}
+    assert asked["scope"].split() == MAC_READ
+    assert set(G._pending_flow) == {"server", "loop", "done", "generation"}
+    assert "verifier" not in G._pending_flow and "state" not in G._pending_flow
     with pytest.raises(G.GmailError, match="has ended"):
         asyncio.run(G.complete_from_pasted_url(good))
     monkeypatch.setattr(T, "LAUNCH", T._real_launch)              # refused: Keychain unavailable

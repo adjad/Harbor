@@ -278,7 +278,7 @@ def test_fix_links_point_into_harbors_settings():
     for action in (BriefDetail.full_disk_access, BriefDetail.calendars_access, BriefDetail.reminders_access,
                    BriefDetail.automation_access, BriefDetail.internet_accounts, BriefDetail.contacts_access):
         assert action.url.startswith("harbor-settings:") and action.label == SETTINGS
-    assert BriefDetail.google_settings == BriefDetailAction("Reconnect in Settings ▸ Privacy", "harbor-settings:google")
+    assert BriefDetail.google_settings == BriefDetailAction("Reconnect in Settings ▸ Accounts", "harbor-settings:google")
     assert not BANNED.search(BriefDetail.full_disk_access.label)
     # The same page for every source that was fixed the same way on the Mac.
     assert SourceAccess.make("calendar", False, None, "calendar_access").fix == BriefDetail.calendars_access

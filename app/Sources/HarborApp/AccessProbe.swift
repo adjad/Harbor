@@ -118,6 +118,12 @@ enum AccessProbe {
             case .off, .unknown: return false
             }
         }
+
+        /// True when some protected stores read and others are still refused.
+        var isPartial: Bool {
+            if case .partial = self { return true }
+            return false
+        }
     }
 
     /// The states from what each store said. A store that doesn't exist is left out
@@ -141,6 +147,19 @@ enum AccessProbe {
         var outcomes: [Store: Outcome]
         var state: State { AccessProbe.decide(outcomes) }
         static let empty = Reading(outcomes: [:])
+
+        /// Stores present on this Mac (excluding `.missing`).
+        var presentCount: Int { outcomes.values.filter { $0 != .missing }.count }
+        /// Stores currently readable.
+        var readableCount: Int { outcomes.values.filter { $0 == .readable }.count }
+
+        /// Concise partial-grant summary, e.g. "1 of 3 · Mail, Notes still off".
+        var partialSummary: String? {
+            guard case .partial(let unreadable) = state else { return nil }
+            let total = presentCount > 0 ? presentCount : Store.allCases.count
+            let names = unreadable.sorted().map(\.label).joined(separator: ", ")
+            return "\(readableCount) of \(total) · \(names) still off"
+        }
     }
 
     // MARK: Thin I/O
@@ -233,7 +252,7 @@ enum AccessProbe {
         let list = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + names.last! : names.first ?? ""
         if usesFilesAndFolders {
             return "Harbor can read your allowed folders, but not \(list). You don't need Full Disk Access — "
-                + "use Find & Add Folders to drag them into Files & Folders › Harbor › +, or show them in Finder."
+                + "use Folder Helper… to drag them into Files & Folders › Harbor › +, or show them in Finder."
         }
         return "Harbor can read some of your Mac but not \(list). Choose All Files in the page that opens."
     }
@@ -245,11 +264,15 @@ enum AccessProbe {
 enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
     case store(AccessProbe.Store)
     case whatsapp
+    case safari
+    case chrome
 
     var id: String {
         switch self {
         case .store(let store): return store.rawValue
         case .whatsapp: return "whatsapp"
+        case .safari: return "safari"
+        case .chrome: return "chrome"
         }
     }
 
@@ -262,6 +285,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.label
         case .whatsapp: return "WhatsApp"
+        case .safari: return "Safari"
+        case .chrome: return "Chrome"
         }
     }
 
@@ -269,6 +294,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.folderDisplayName
         case .whatsapp: return "group.net.whatsapp.WhatsApp.shared"
+        case .safari: return "Safari"
+        case .chrome: return "Chrome"
         }
     }
 
@@ -276,6 +303,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.purposeSummary
         case .whatsapp: return "Local WhatsApp chats (read-only)"
+        case .safari: return "Safari browsing history"
+        case .chrome: return "Chrome browsing history"
         }
     }
 
@@ -283,6 +312,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.symbol
         case .whatsapp: return "bubble.left.and.bubble.right.fill"
+        case .safari: return "safari.fill"
+        case .chrome: return "globe"
         }
     }
 
@@ -290,6 +321,8 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
         switch self {
         case .store(let store): return store.relativeFolderPath
         case .whatsapp: return "Library/Group Containers/group.net.whatsapp.WhatsApp.shared"
+        case .safari: return "Library/Safari"
+        case .chrome: return "Library/Application Support/Google/Chrome"
         }
     }
 
@@ -301,6 +334,16 @@ enum ProtectedFolderTarget: Identifiable, Equatable, Hashable {
 
     func expandedPath(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         expandedURL(home: home).path
+    }
+
+    /// Exact folder URL safe to drag into macOS 27.4's Files & Folders `+` picker:
+    /// returns `nil` if the folder itself does not exist, so Harbor NEVER drags a
+    /// broad parent like `~/Library` or `~/Library/Group Containers` (which macOS
+    /// 27.4 rejects with "This protected folder contains too many other folders."). Pure.
+    func draggableURL(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                      exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> URL? {
+        let target = expandedURL(home: home)
+        return exists(target.path) ? target : nil
     }
 
     /// URL to hand to Finder's `activateFileViewerSelecting`: the folder itself if it
@@ -352,11 +395,22 @@ enum ReopenPrompt {
     ///   - returnedAt: when the person came back from System Settings (seconds since
     ///     1970), nil if they haven't since the page was opened.
     ///   - dismissed: the person pressed Not now for this return.
+    ///   - unreadableBeforeReturn: stores that were still unreadable before visiting
+    ///     Files & Folders; when `.partial` returns with the same (or larger) unreadable
+    ///     set after 10 s, macOS may need a relaunch to apply the newly added folder.
     static func shows(returnedAt: TimeInterval?, now: TimeInterval, access: AccessProbe.State,
-                      dismissed: Bool = false) -> Bool {
+                      dismissed: Bool = false,
+                      unreadableBeforeReturn: [AccessProbe.Store]? = nil) -> Bool {
         guard let returnedAt, !dismissed, now >= returnedAt, now - returnedAt >= delay else { return false }
-        // Only a probe that really fails: on and partial work, and unknown can't say.
-        return access == .off
+        switch access {
+        case .off:
+            return true
+        case .partial(let unreadable):
+            guard let before = unreadableBeforeReturn, !before.isEmpty else { return false }
+            return Set(before).isSubset(of: Set(unreadable))
+        case .on, .unknown:
+            return false
+        }
     }
 
     static let title = "macOS needs Harbor to reopen"

@@ -32,8 +32,11 @@ def test_a_full_disk_access_denial_says_how_to_fix_it():
     M.cache_messages("", available=False, reason="anything the app sent", kind="full_disk_access")
     row = messages_row()
     assert row["state"] == "unavailable" and row["reason_kind"] == "full_disk_access"
+    from service import hostplatform
     assert row["reason"] == row["progress_detail"] == M.FULL_DISK_ACCESS_REASON
-    assert "Full Disk Access" in M.FULL_DISK_ACCESS_REASON and "turn on Harbor" in M.FULL_DISK_ACCESS_REASON
+    assert hostplatform.files_access_name() in M.FULL_DISK_ACCESS_REASON
+    assert "Files & Folders" in M.full_disk_access_reason("27.4")
+    assert "Full Disk Access" in M.full_disk_access_reason("26.4") and "turn on Harbor" in M.full_disk_access_reason("26.4")
     assert M._unavailable_message() == f"({M.FULL_DISK_ACCESS_REASON})"
 
 

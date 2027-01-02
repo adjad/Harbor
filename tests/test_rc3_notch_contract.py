@@ -398,7 +398,7 @@ def test_the_setup_window_reads_about_you_afresh_each_time_it_opens():
     # The window's model lives as long as Harbor; a once-only load would leave a
     # reopened window on old answers, and Continue would send them back.
     setup = swift("FirstRunSetupView.swift")
-    appear = region(setup, ".onAppear {\n            drive(brain)", "\n        }\n")
+    appear = region(setup, ".onAppear {\n                drive(brain)", "\n            }\n")
     assert "if !qaFixture { Task { await knowYou.reload() } }" in appear
     assert "knowYou.onClose = {" in appear
     assert "knowYou.load()" not in setup

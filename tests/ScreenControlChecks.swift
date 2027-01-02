@@ -314,6 +314,10 @@ struct ScreenControlChecks {
                        "com.rstudio.positron.helper"] {
             check(L.floorReason(bundleID: bundle, appName: "") != nil, "\(bundle) refused by id or prefix")
         }
+        check(ScreenFloor.codeEditors.bundlePrefixes.contains("com.vscodium."),
+              "VSCodium bundle prefix parity with service/screen/risk.py")
+        check(L.floorReason(bundleID: "com.vscodium.helper", appName: "") != nil,
+              "com.vscodium.helper refused by prefix")
         check(L.floorReason(bundleID: "com.apple.Preview", appName: "Preview") == nil
               && L.floorReason(bundleID: "com.apple.calculator", appName: "Calculator") == nil, "other Apple apps allowed")
         for bundle in ["com.apple.dt.Instruments", "com.exafunction.anything", "com.nordsec.nordvpn",

@@ -144,5 +144,5 @@ def _chat_coverage() -> list[str]:
         return []
     names = ", ".join(registry.get(pid).label for pid in chosen)
     # Cite: service/platforms/store.py MAX_AGE_DAYS / MAX_MESSAGES.
-    return [f"{names}: only the chats you picked in Settings › Apps, about "
+    return [f"{names}: only the chats you picked in Settings › Accounts, about "
             f"{store.MAX_AGE_DAYS} days back, up to {store.MAX_MESSAGES:,} messages per app."]

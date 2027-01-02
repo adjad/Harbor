@@ -1382,8 +1382,16 @@ final class NativeBackendRetry {
 struct MessagesReadFailure: Equatable {
     enum Kind: String { case fullDiskAccess = "full_disk_access", missing, transient, unreadable }
 
-    static let fullDiskAccessReason = "Harbor needs Full Disk Access to read Messages. Open System Settings "
-        + "\u{2192} Privacy & Security \u{2192} Full Disk Access and turn on Harbor."
+    private static var diskAccessName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
+    static var fullDiskAccessReason: String {
+        "Harbor needs \(diskAccessName) to read Messages. Open System Settings "
+            + "\u{2192} Privacy & Security \u{2192} \(diskAccessName) and turn on Harbor."
+    }
 
     let kind: Kind
     let reason: String

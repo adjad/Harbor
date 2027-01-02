@@ -42,8 +42,8 @@ struct NotchSettingsApps: View {
     /// Reading is 100% local SQLite (Full Disk Access, zero automation/scraping); sending is
     /// an optional Accessibility opt-in.
     static let whatsAppNote = "WhatsApp reading is 100% local: Harbor opens WhatsApp's own SQLite database "
-        + "on this Mac read-only via Full Disk Access, with zero automation, scraping, or unofficial "
-        + "network clients. Optional sending opens WhatsApp's link and presses Return via Accessibility "
+        + "on this Mac read-only via \(PrivacyNames.fullDiskAccess), with zero automation, scraping, or unofficial "
+        + "network clients. Optional sending opens WhatsApp's link and presses Return via \(PrivacyNames.accessibility) "
         + "— WhatsApp's terms may not permit automated sending, so sending stays off unless you opt in."
 
     /// Disconnect & erase: what goes (service/platforms/api.py disconnect: the stored
@@ -229,8 +229,8 @@ struct NotchSettingsApps: View {
         let blocked = platform.storeReasonKind == "full_disk_access"
         let accessName = PrivacyNames.fullDiskAccess
         let blockedText = PrivacyNames.usesFilesAndFolders
-            ? "Harbor can't read \(platform.label) yet: click Find Folder to drag WhatsApp's folder into Files & Folders › Harbor (ⓘ) › + (or show it in Finder)."
-            : "Harbor can't read \(platform.label) yet: turn on Full Disk Access for Harbor."
+            ? "Harbor can't read \(platform.label) yet: click Find Folder to drag WhatsApp's folder into \(accessName) › Harbor (ⓘ) › + (or show it in Finder)."
+            : "Harbor can't read \(platform.label) yet: turn on \(accessName) for Harbor."
         return NotchSettingsRow(accessName, help: "Harbor reads \(platform.label)'s own store on this Mac; "
                                 + "macOS asks for \(accessName) first.", detailLines: nil) {
             Text(blocked ? blockedText
@@ -271,10 +271,10 @@ struct NotchSettingsApps: View {
         let sendingOn = platform.mode == "read_and_send"
         let allowed = platform.sendAllowedByBuild
         return NotchSettingsRow("Allow WhatsApp sending",
-                                help: "Reading is 100% local via Full Disk Access. Sending uses Accessibility to press Send in WhatsApp and requires explicit opt-in.",
+                                help: "Reading is 100% local via \(PrivacyNames.fullDiskAccess). Sending uses \(PrivacyNames.accessibility) to press Send in WhatsApp and requires explicit opt-in.",
                                 detailLines: nil) {
             Text(!allowed ? "Read-only build: WhatsApp reading works 100% locally; automated sending is disabled."
-                 : sendingOn ? "Sending enabled (requires Accessibility). Harbor always asks on a card before sending."
+                 : sendingOn ? "Sending enabled (requires \(PrivacyNames.accessibility)). Harbor always asks on a card before sending."
                  : "Off (read-only safe tier). Brief, Ask and Search read picked chats 100% locally.")
         } control: {
             Toggle("Allow WhatsApp sending", isOn: Binding(

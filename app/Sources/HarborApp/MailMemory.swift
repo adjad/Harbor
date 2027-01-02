@@ -54,6 +54,12 @@ struct MailSuggestion: Identifiable, Equatable {
         return !code.isEmpty && code != "body_timeout"
     }
 
+    private static var diskAccessName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
     /// Why the service couldn't read Mail last time, in the person's words, or nil when
     /// the last read went through. The code comes from the service's `health.last_error`
     /// (service/mail_memory/runner.py note_failure): a short token, never mail text.
@@ -63,16 +69,16 @@ struct MailSuggestion: Identifiable, Equatable {
         let retry = "Harbor tries again in 15 minutes."
         switch code {
         case "no_mail_access":
-            // macOS refused Mail's folder: Full Disk Access is off, or was just turned on
-            // and Harbor hasn't been reopened since.
-            return "Harbor isn't allowed to read Mail yet. Turn on Full Disk Access for Harbor in "
+            // macOS refused Mail's folder: Files & Folders / Full Disk Access is off,
+            // or was just turned on and Harbor hasn't been reopened since.
+            return "Harbor isn't allowed to read Mail yet. Turn on \(diskAccessName) for Harbor in "
                 + "System Settings → Privacy & Security. If it's already on, quit Harbor and open it again."
         case "no_mail_index":
             // Mail's folder opens but holds no mail: Apple Mail has no account on this Mac.
             return "Apple Mail isn't set up on this Mac, so there's no mail here to check for deadlines. "
                 + "Add your account in the Mail app and Harbor will start checking."
         case "unreadable", "index_unreadable":
-            return "Couldn't read Mail: its index wouldn't open. Check Full Disk Access for Harbor. \(retry)"
+            return "Couldn't read Mail: its index wouldn't open. Check \(diskAccessName) for Harbor. \(retry)"
         case "unsupported_schema":
             return "Couldn't read Mail: this version of Mail stores mail in a way Harbor can't read yet."
         case "app_not_connected":

@@ -239,9 +239,11 @@ def role_target(role: str) -> Target:
     ep = endpoint(str(binding.get("endpoint", "local")), role)
     if not ep.managed and role in {"embedding", "reranker"}:
         raise EndpointConfigurationError("Unmanaged endpoints support generation roles only")
-    # Fast summaries, deterministic routing and native tool helpers remain local.
-    if role in {"fast", "router"} and not ep.managed:
-        raise EndpointConfigurationError(f"The {role} role must remain local")
+    # Deterministic routing stays managed local; `fast` stays managed local unless
+    # bound to a tool-qualified loopback `local_provider` that also owns `agent`
+    # (full-role external local app mode, skipping Harbor's local model download).
+    if role == "router" and not ep.managed:
+        raise EndpointConfigurationError("The router role must remain local")
     model = str(binding.get("model_id") or role_to_model(role))
     window = int(binding.get("context_window") or (model_context_window(model) if ep.managed else 8000))
     dims = int(binding.get("dimensions", 0))
@@ -249,18 +251,27 @@ def role_target(role: str) -> Target:
     if window < 512 or dims < 0 or not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
         raise EndpointConfigurationError(f"Invalid model metadata for {role}")
     if ep.name == "local_provider":
-        # An unauthenticated loopback app earns tool use only from a recorded,
-        # server-run qualification that still describes THIS app and model. A
-        # changed model, URL or API prefix, or a hand-edited `tools`, loses it, and
-        # the window can never exceed what the app was measured to honor.
+        # An unauthenticated loopback app earns tool use (and full-role `fast`
+        # replacement) only from a recorded, server-run qualification that still
+        # describes THIS app and model. A changed model, URL or API prefix, or a
+        # hand-edited `tools`, loses it, and the window can never exceed what the
+        # app was measured to honor.
         from service.config import local_provider_qualification
         record = local_provider_qualification(
             cfg.get("inference", {}).get("endpoints", {}).get("local_provider", {}),
             model, ep.base_url, ep.api_prefix)
+        if role == "fast":
+            agent_binding = cfg.get("inference", {}).get("bindings", {}).get("agent", {})
+            agent_bound = (isinstance(agent_binding, dict)
+                           and agent_binding.get("endpoint") == "local_provider")
+            if record is None or not agent_bound:
+                raise EndpointConfigurationError("The fast role must remain local")
         if record is None:
             capabilities = [c for c in capabilities if c != "tools"]
         else:
             window = min(window, record["effective_context"])
+    elif role == "fast" and not ep.managed:
+        raise EndpointConfigurationError("The fast role must remain local")
     return Target(role, ep, model, str(binding.get("revision") or ""),
                   str(binding.get("profile") or ""), window, tuple(capabilities), dims)
 

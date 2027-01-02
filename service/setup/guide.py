@@ -9,6 +9,7 @@ import platform
 import re
 import shlex
 from dataclasses import dataclass
+from typing import Any
 
 from service import hostplatform
 
@@ -91,6 +92,19 @@ def remote_only() -> bool:
         return remote_only_profile() is not None
     except Exception:  # noqa: BLE001 — setup status must answer regardless
         return False
+
+
+_UNSET: Any = object()
+
+
+def local_provider_ready() -> dict | None:
+    """Active, tool-qualified external loopback app (Ollama, LM Studio, llama.cpp)
+    that can power Harbor on its own without downloading a managed model, else None."""
+    try:
+        from service.config import local_provider_ready_for_harbor
+        return local_provider_ready_for_harbor()
+    except Exception:  # noqa: BLE001 — setup status must answer regardless
+        return None
 
 
 def host_macos_major() -> int | None:
@@ -210,9 +224,12 @@ def _linux_external_card(profile, *, port, running: bool, models: list[str]) -> 
 
 def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
                         models_source: str, roles: dict[str, dict], externals: list[EngineState],
-                        tool_capable: list[str], linux_engine: dict | None = None) -> dict:
+                        tool_capable: list[str], linux_engine: dict | None = None,
+                        local_provider: dict | None = _UNSET) -> dict:
     """Setup status for Linux: llama.cpp (llama-server) and GGUF models only, no oMLX or MLX."""
     from service.engine import linux as linux_engine_mod
+
+    ext_provider = local_provider_ready() if local_provider is _UNSET else local_provider
 
     managed = linux_engine is not None or linux_engine_mod.managed()
     cat_models, embedder = _linux_catalog()
@@ -313,6 +330,13 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
                 "title": "Harbor's engine (llama.cpp) is ready",
                 "detail": "Harbor starts llama-server automatically when needed.",
             })
+        elif ext_provider:
+            engine_running = False
+            checks.append({
+                "id": "engine", "state": "ok",
+                "title": "External local app is ready",
+                "detail": f"Harbor is answering through your local app ({ext_provider['model_id']}).",
+            })
         else:
             engine_running = False
             checks.append({
@@ -329,6 +353,12 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
                 "title": "Harbor's engine (llama.cpp) is ready",
                 "detail": "The engine is answering on this computer.",
             })
+        elif ext_provider:
+            checks.append({
+                "id": "engine", "state": "ok",
+                "title": "External local app is ready",
+                "detail": f"Harbor is answering through your local app ({ext_provider['model_id']}).",
+            })
         else:
             checks.append({
                 "id": "engine", "state": "warn",
@@ -339,7 +369,13 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
     missing = [r for r in TEXT_ROLES
                if roles.get(r, {}).get("endpoint", "local") == "local"
                and roles.get(r, {}).get("model") not in installed]
-    if linux_engine is None and not omlx.running and not installed:
+    if ext_provider and (not chat_models or missing or (linux_engine is None and not omlx.running and not installed)):
+        checks.append({
+            "id": "model", "state": "ok",
+            "title": "External local model is set",
+            "detail": f"Harbor is using {ext_provider['model_id']} through your connected local app.",
+        })
+    elif linux_engine is None and not omlx.running and not installed:
         checks.append({
             "id": "model", "state": "todo", "title": "Choose a model",
             "detail": "Harbor will list your models once Harbor's engine (llama.cpp) is running.",
@@ -373,9 +409,9 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
     checks.append({
         "id": "search",
         "state": "ok" if search_installed else "warn",
-        "title": "Smart Search model" if search_installed else "Smart Search needs an embedding model",
+        "title": "Semantic search model" if search_installed else "Optional embedding model",
         "detail": ("Installed." if search_installed
-                   else "Optional. Without it, Smart Search falls back to keyword matching."),
+                   else "Optional. Without it, local search falls back to keyword matching."),
     })
 
     rec_meta = by_id.get(recommended_id)
@@ -390,6 +426,7 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
         "ready": ready,
         "remote_only": remote_only(),
         "remote_model": remote_model(),
+        "local_provider": ext_provider,
         "hardware": {"chip": hardware.chip, "ram_gb": hardware.ram_gb, "tier": hardware.tier},
         "linux_engine": {
             "managed": managed,
@@ -434,11 +471,14 @@ def _build_linux_status(*, hardware: Hardware, omlx: OmlxState, installed: list[
 
 def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
                  models_source: str, roles: dict[str, dict], externals: list[EngineState],
-                 tool_capable: list[str], linux_engine: dict | None = None) -> dict:
+                 tool_capable: list[str], linux_engine: dict | None = None,
+                 local_provider: dict | None = _UNSET) -> dict:
+    ext_provider = local_provider_ready() if local_provider is _UNSET else local_provider
     if hostplatform.IS_LINUX:
         return _build_linux_status(
             hardware=hardware, omlx=omlx, installed=installed, models_source=models_source,
             roles=roles, externals=externals, tool_capable=tool_capable, linux_engine=linux_engine,
+            local_provider=ext_provider,
         )
     ranked = [m.id for m in catalog.in_use_order(hardware.ram_gb, installed)]
     rec = catalog.recommend(hardware.ram_gb, installed)
@@ -454,6 +494,9 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
     if built_in and omlx.running:
         checks.append({"id": "engine", "state": "ok", "title": "Harbor's built-in engine is ready",
                        "detail": "The built-in engine is answering on this Mac."})
+    elif ext_provider and not omlx.running:
+        checks.append({"id": "engine", "state": "ok", "title": "External local app is ready",
+                       "detail": f"Harbor is answering through your local app ({ext_provider['model_id']})."})
     elif built_in:
         checks.append({"id": "engine", "state": "warn", "title": "Start Harbor's built-in engine",
                        "detail": "The engine isn't answering yet. Start it here, or retry if startup failed.",
@@ -505,7 +548,10 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
     missing = [r for r in TEXT_ROLES
                if roles.get(r, {}).get("endpoint", "local") == "local"
                and roles.get(r, {}).get("model") not in installed]
-    if not built_in and not omlx.running and not installed:
+    if ext_provider and (not chat_models or missing or (not built_in and not omlx.running and not installed)):
+        checks.append({"id": "model", "state": "ok", "title": "External local model is set",
+                       "detail": f"Harbor is using {ext_provider['model_id']} through your connected local app."})
+    elif not built_in and not omlx.running and not installed:
         checks.append({"id": "model", "state": "todo", "title": "Choose a model",
                        "detail": "Harbor will list your models once oMLX is running."})
     elif not chat_models:
@@ -534,9 +580,9 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
 
     embedder = catalog.EMBEDDING_MODEL
     checks.append({"id": "search", "state": "ok" if embedder.id in installed else "warn",
-                   "title": "Smart Search model" if embedder.id in installed else "Smart Search needs an embedding model",
+                   "title": "Semantic search model" if embedder.id in installed else "Optional embedding model",
                    "detail": "Installed." if embedder.id in installed
-                             else "Optional. Without it, Smart Search falls back to keyword matching."})
+                             else "Optional. Without it, local search falls back to keyword matching."})
 
     ready = all(c["state"] == "ok" for c in checks if c["id"] in ("engine", "model"))
     from service.engine.mode import bundled_compatibility, engine_dashboard, host_macos_version
@@ -548,6 +594,7 @@ def build_status(*, hardware: Hardware, omlx: OmlxState, installed: list[str],
         # "Everything"), so a missing local model is not "not set up".
         "remote_only": remote_only(),
         "remote_model": remote_model(),
+        "local_provider": ext_provider,
         "host_macos": host_ver,
         "engine_minimum_macos": bundled["minimum_macos"],
         "bundled_engine_supported": bool(bundled["available"]),

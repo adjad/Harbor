@@ -18,6 +18,7 @@ final class AdvancedSettingsModel: ObservableObject {
     @Published var folderPath = ""
 
     func refresh() async {
+        guard !loading else { return }
         loading = true
         defer { loading = false }
         let url = HarborClient.baseURL.appendingPathComponent("settings/advanced")
@@ -84,6 +85,10 @@ final class AdvancedSettingsModel: ObservableObject {
 
     func resetSampling() {
         Task { await save(section: .sampling, AdvancedSettingsRules.samplingBody(temperature: nil, topP: nil, topK: nil)) }
+    }
+
+    func resetSamplingAndConfirm() async -> Bool {
+        await save(section: .sampling, AdvancedSettingsRules.samplingBody(temperature: nil, topP: nil, topK: nil))
     }
 
     func saveGPU() {

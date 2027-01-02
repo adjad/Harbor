@@ -646,11 +646,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepBack() }
         }
-        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Privacy, where Google accounts are.
+        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Accounts › Google.
         NotificationCenter.default.addObserver(
             forName: .harborOpenSettings, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .privacy) }
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let route: QuickSettingsRoute
+                if let explicit = note.object as? QuickSettingsRoute {
+                    route = explicit
+                } else if let explicit = note.userInfo?["route"] as? QuickSettingsRoute {
+                    route = explicit
+                } else if let section = note.userInfo?["section"] as? QuickSettingsSection {
+                    route = QuickSettingsRoute(section: section)
+                } else {
+                    route = QuickSettingsRoute(section: .accounts, accountsPage: .google)
+                }
+                self.model.settingsPreset = NotchSettingsPreset(
+                    generalPage: route.generalPage,
+                    schedulePage: route.schedulePage,
+                    modelsPage: route.section == .models ? route.modelsPage : nil,
+                    accountsPage: route.accountsPage,
+                    openGoogleAdvanced: route.openGoogleAdvanced,
+                    privacyPage: route.privacyPage,
+                    troubleshootingOpen: route.openTroubleshooting
+                )
+                self.showSettingsInNotch(
+                    section: route.section,
+                    modelsPage: route.section == .models ? route.modelsPage : nil
+                )
+                // If the destination section view is already mounted, navigate it
+                // on the next run-loop turn after `.harborSettingsSectionChanged` settles.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .harborSettingsNavigate, object: route)
+                }
+            }
         }
         // Settings › Privacy's More Access… and Settings › Advanced's chat debug log.
         NotificationCenter.default.addObserver(
@@ -932,6 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// This is the only way setup becomes done (FirstRunSetup.marksDone).
     private func finishFirstRun(asking prompt: String? = nil) {
         firstRunFinishing = true
+        defer { firstRunFinishing = false }
         let ready = setupModel.status?.canAnswer == true
         // Read before the window closes: its close is what marks setup done.
         let setupUnfinished = FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) })
@@ -940,7 +971,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (Done in Permissions… opened later is not setup, and owes nothing.)
         if setupUnfinished { oweFirstBrief() }
         settleFirstBrief(canAnswer: ready)
+        let hadWindow = firstRunWindow != nil
         firstRunWindow?.close()
+        if !hadWindow { firstRunClosed() }
         // Not ready yet: the quiet cue (a line on Ask) carries the download in the
         // notch, and a notification says when Harbor can answer. Not after setup:
         // `ready` is only unknown there, and nothing is downloading.
@@ -955,6 +988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func firstRunClosed() {
+        ProtectedFolderHelperController.shared.close()
         let defaults = UserDefaults.standard
         let canAnswer = setupModel.status?.canAnswer == true
         // Only Done (or a last-step prompt) ends setup. A close while Harbor is
@@ -1167,6 +1201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    PhoneGatewayManager.shared.reconcileAfterWake()
                     guard let self, let bytes = self.downloadBytesAtSleep else { return }
                     self.downloadBytesAtSleep = nil
                     NotchSetupNotices.shared.wake = SleepPause.Wake(at: Date(), bytesAtSleep: bytes)
@@ -3554,11 +3589,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.messageText = "Give Harbor more access"
             alert.informativeText = missing.map { "• \($0.title), \($0.reason)." }.joined(separator: "\n")
                 + (missing.count > 1 ? "\n\nOne at a time: choose More Access… again for the next." : "")
-            alert.addButton(withTitle: next == .fullDiskAccess ? "Open Full Disk Access…" : "Allow \(next.title)…")
+            alert.addButton(withTitle: next == .fullDiskAccess ? "Open \(PrivacyNames.fullDiskAccess)…" : "Allow \(next.title)…")
             alert.addButton(withTitle: "Not Now")
         } else {
             alert.messageText = "Harbor has all the access it can use"
-            alert.informativeText = "Screen Recording, \(PrivacyNames.accessibility) and Full Disk Access are on."
+            alert.informativeText = "Screen Recording, \(PrivacyNames.accessibility) and \(PrivacyNames.fullDiskAccess) are on."
             alert.addButton(withTitle: "OK")
         }
         NSApp.activate(ignoringOtherApps: true)

@@ -252,10 +252,13 @@ final class OverlayModel: ObservableObject {
             guard showingQuickSettings != oldValue else { return }
             // The gear during Getting to know you: step out of the flow (its
             // answers so far are saved) rather than open settings behind it.
-            if showingQuickSettings { leaveKnowYou() }
+            if showingQuickSettings { leaveKnowYou() } else { settingsPreset = NotchSettingsPreset() }
             onResize()
         }
     }
+    /// Optional sub-page preset used when deep-linking into a Settings sub-page
+    /// (e.g., Brief's Gmail reconnect -> Accounts › Google); cleared on close.
+    var settingsPreset = NotchSettingsPreset()
     // The permission page, shown in place of the tab's content and over
     // settings, so Done returns to whichever it opened from. Unlike settings
     // it stays through a close made for its own action (permissionPage), which
@@ -3650,12 +3653,12 @@ final class OverlayModel: ObservableObject {
         case "google_signin_expired":
             // A Testing-mode Google sign-in ended after 7 days
             // (gmail_source._announce_expired): one durable event per expiry,
-            // so one notification. Settings ▸ Privacy shows Reconnect.
+            // so one notification. Settings ▸ Accounts shows Reconnect.
             let account = ev.str("account")
             guard !account.isEmpty else { return false }
             return await Notifications.deliver(
                 id: "google-signin-expired:\(account):\(ev.payload["expired_at"] as? Int ?? 0)",
-                title: "Google sign-in expired", body: "Reconnect in Settings ▸ Privacy.",
+                title: "Google sign-in expired", body: "Reconnect in Settings ▸ Accounts.",
                 subtitle: account)
         default:
             return false

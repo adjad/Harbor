@@ -289,7 +289,7 @@ struct KnowYouView: View {
                 .accessibilityHidden(true)
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.chipFill)
-                Capsule().fill(Color.white.opacity(0.85))
+                Capsule().fill(inWindow ? OnboardingPalette.mint : Color.white.opacity(0.85))
                     .scaleEffect(x: max(0.001, model.flow.progress), y: 1, anchor: .leading)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.flow.progress)
             }
@@ -306,12 +306,17 @@ struct KnowYouView: View {
     }
 
     private var progressLabel: String {
-        model.flow.isDone ? "Done"
-            : "Getting to know you · \(model.flow.questionNumber ?? 0) of \(KnowYouFlow.questionCount)"
+        if model.flow.isDone { return "Done" }
+        let number = model.flow.questionNumber ?? 0
+        return inWindow
+            ? "Question \(number) of \(KnowYouFlow.questionCount)"
+            : "Getting to know you · \(number) of \(KnowYouFlow.questionCount)"
     }
 
     /// The longest label the row can show, so the row is sized for it from the start.
-    private var progressLabelWidest: String { "Getting to know you · 4 of 4" }
+    private var progressLabelWidest: String {
+        inWindow ? "Question 4 of 4" : "Getting to know you · 4 of 4"
+    }
 
     // MARK: Question
 
@@ -323,7 +328,8 @@ struct KnowYouView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title(for: step)).font(textFont(17, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(step.why).font(textFont(12.5)).foregroundStyle(Theme.textSecondary)
+                    Text(inWindow && step == .name ? "Harbor uses this to greet you in Brief and Ask." : step.why)
+                        .font(textFont(12.5)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -470,7 +476,7 @@ struct KnowYouView: View {
                         .help("Close the questions; what you answered is kept. Type /about any time.")
                 }
                 Spacer()
-                Button("Skip") { model.skip() }
+                Button(inWindow ? "Skip question" : "Skip") { model.skip() }
                     .buttonStyle(.plain).font(textFont(12)).foregroundStyle(Theme.textMuted)
                     .help(model.flow.isLastQuestion ? "Leave this one unanswered and finish" : "Leave this one unanswered")
                 primaryButton(model.flow.isLastQuestion ? "Finish" : "Continue") { Task { await model.saveAndContinue() } }
@@ -515,14 +521,20 @@ struct KnowYouView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.chipFill))
     }
 
-    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(textFont(12.5, weight: .semibold)).foregroundStyle(Color.black)
-                .padding(.horizontal, 14).padding(.vertical, 6)
-                .background(Capsule().fill(Color.white))
+    @ViewBuilder private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        if inWindow {
+            Button(title, action: action)
+                .buttonStyle(FirstRunButtonStyle(primary: true))
+                .keyboardShortcut(.defaultAction)
+        } else {
+            Button(action: action) {
+                Text(title).font(textFont(12.5, weight: .semibold)).foregroundStyle(Color.black)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Capsule().fill(Color.white))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.defaultAction)
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut(.defaultAction)
     }
 
     private func chipButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -545,14 +557,18 @@ struct KnowYouView: View {
             .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
     }
 
-    private var orb: some View {
-        Circle()
-            .fill(Theme.orb)
-            .frame(width: 22, height: 22)
-            .scaleEffect(breathe ? 1.1 : 0.94)
-            .opacity(breathe ? 1.0 : 0.85)
-            .shadow(color: .white.opacity(0.12), radius: 5)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
+    @ViewBuilder private var orb: some View {
+        if inWindow {
+            DaybreakMark(size: 22)
+        } else {
+            Circle()
+                .fill(Theme.orb)
+                .frame(width: 22, height: 22)
+                .scaleEffect(breathe ? 1.1 : 0.94)
+                .opacity(breathe ? 1.0 : 0.85)
+                .shadow(color: .white.opacity(0.12), radius: 5)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
+        }
     }
 }
 

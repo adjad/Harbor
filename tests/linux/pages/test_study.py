@@ -541,7 +541,7 @@ def test_a_search_drops_the_slower_answer():
 
 @pytest.mark.parametrize("route, says", [
     ({"GET /study/drive/status": {"connected": False, "drive": False,
-                                  "message": "Connect Google in Settings ▸ Privacy."}},
+                                  "message": "Connect Google in Settings ▸ Accounts."}},
      "Google isn't connected yet."),
     ({"GET /study/drive/status": {"connected": True, "drive": False}}, "Google is connected without Drive."),
     ({"GET /study/drive/files": refuse("drive_off", 409, "Turn on the Google Drive API in Google Cloud.")},

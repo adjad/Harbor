@@ -126,22 +126,32 @@ _DOCUMENT_NAMES = frozenset({"pdf", "docx", "xlsx", "pptx", "odt", "doc", "rtf",
 _OLD_OFFICE = {"xls": "xlsx", "ppt": "pptx"}
 _TABLE_KINDS = frozenset({"xlsx", "csv", "tsv"})
 
-_LOCAL_WHY = {
-    "not_on_disk": "Mail hasn't downloaded it to this Mac",
-    "too_large": "it is larger than Harbor can read (32 MB)",
-    "unreadable": "Mail's saved copy couldn't be read",
-    "not_found": "Mail no longer has it",
-    "no_mail_index": "Mail's index isn't available",
-    "no_mail_access": "Harbor isn't allowed to read Mail yet (Full Disk Access)",
-    "app_not_connected": "the Harbor app isn't connected",
-}
-_APPLE_SEARCH_WHY = {
-    "app_not_connected": "the Harbor app isn't connected",
-    "no_mail_index": "Mail's index isn't available",
-    "no_mail_access": "Harbor isn't allowed to read Mail yet (Full Disk Access)",
-    "unsupported_schema": "this version of Mail isn't supported",
-    "attachments_timeout": "Mail didn't answer in time",
-}
+def _local_why_map() -> dict[str, str]:
+    access = hostplatform.files_access_name()
+    return {
+        "not_on_disk": "Mail hasn't downloaded it to this Mac",
+        "too_large": "it is larger than Harbor can read (32 MB)",
+        "unreadable": "Mail's saved copy couldn't be read",
+        "not_found": "Mail no longer has it",
+        "no_mail_index": "Mail's index isn't available",
+        "no_mail_access": f"Harbor isn't allowed to read Mail yet ({access})",
+        "app_not_connected": "the Harbor app isn't connected",
+    }
+
+
+def _apple_search_why_map() -> dict[str, str]:
+    access = hostplatform.files_access_name()
+    return {
+        "app_not_connected": "the Harbor app isn't connected",
+        "no_mail_index": "Mail's index isn't available",
+        "no_mail_access": f"Harbor isn't allowed to read Mail yet ({access})",
+        "unsupported_schema": "this version of Mail isn't supported",
+        "attachments_timeout": "Mail didn't answer in time",
+    }
+
+
+_LOCAL_WHY = _local_why_map()
+_APPLE_SEARCH_WHY = _apple_search_why_map()
 _LOCAL_ONLY = ("Harbor reads attachments only with a model running on this Mac, and Ask isn't using one right now, "
                "so nothing was opened.")
 
@@ -331,7 +341,7 @@ def _merge(apple_rows: list[dict], gmail_messages: list[dict]) -> list[_Email]:
 
 def _problem_of(error: BaseException) -> str:
     if isinstance(error, bridge.BridgeError):
-        return _APPLE_SEARCH_WHY.get(str(error), "it couldn't be read just now")
+        return _apple_search_why_map().get(str(error), "it couldn't be read just now")
     return "it couldn't be reached just now"
 
 
@@ -507,11 +517,12 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
         if data is not None:
             f.read_account, f.read_source = f.account, "mail"
             return data, "Mail's saved copy"
+        local_why = _local_why_map()
         if why == "too_large":
-            raise _Unreadable(_LOCAL_WHY["too_large"][0].upper() + _LOCAL_WHY["too_large"][1:] + ".")
-        reasons.append(_LOCAL_WHY.get(why, "Mail's saved copy couldn't be fetched"))
+            raise _Unreadable(local_why["too_large"][0].upper() + local_why["too_large"][1:] + ".")
+        reasons.append(local_why.get(why, "Mail's saved copy couldn't be fetched"))
     elif f.has_local and not linux:
-        reasons.append(_LOCAL_WHY["not_on_disk"])
+        reasons.append(_local_why_map()["not_on_disk"])
     if f.has_gmail:
         gmail_file = f
     else:
@@ -1313,14 +1324,19 @@ async def _seen(f: _File, digest: str) -> None:
 # --- files in Messages ---------------------------------------------------------------------
 
 _MESSAGES_LIMIT = 300
-_MESSAGES_WHY = {
-    "not_on_disk": "Messages hasn't downloaded it to this Mac",
-    "too_large": "it is larger than Harbor can read (32 MB)",
-    "unreadable": "Messages' saved copy couldn't be read",
-    "not_found": "Messages no longer has it",
-    "no_messages_db": "Harbor can't read Messages; check Full Disk Access",
-    "app_not_connected": "the Harbor app isn't connected",
-}
+def _mac_messages_why() -> dict[str, str]:
+    access = hostplatform.files_access_name()
+    return {
+        "not_on_disk": "Messages hasn't downloaded it to this Mac",
+        "too_large": "it is larger than Harbor can read (32 MB)",
+        "unreadable": "Messages' saved copy couldn't be read",
+        "not_found": "Messages no longer has it",
+        "no_messages_db": f"Harbor can't read Messages; check {access}",
+        "app_not_connected": "the Harbor app isn't connected",
+    }
+
+
+_MESSAGES_WHY = _mac_messages_why()
 
 
 # The reasons for a texted file on Linux, where the texts come from a connected phone.
@@ -1335,7 +1351,7 @@ _MESSAGES_WHY_LINUX = {
 
 
 def _messages_why() -> dict[str, str]:
-    return _MESSAGES_WHY_LINUX if hostplatform.IS_LINUX else _MESSAGES_WHY
+    return _MESSAGES_WHY_LINUX if hostplatform.IS_LINUX else _mac_messages_why()
 
 
 def _messages_problem(error: BaseException) -> str:

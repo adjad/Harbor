@@ -4,6 +4,29 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+## [0.2.5] - 2027-01-02
+
+See [docs/releases/0.2.5.md](docs/releases/0.2.5.md) for the release notes and full model benchmarks.
+
+### Added
+- **Original Harbor "Dawn Berth" macOS `.dmg` installer.** Drag-to-Applications Finder installer with custom Harbor volume icon, HiDPI multi-page TIFF artwork, frosted drop bay, legible label capsules in Dark and Light Mode, and pure-Python headless `Bud1` `.DS_Store` + Carbon Alias v2 packaging (`build-support/dmg.py`).
+- **Floating macOS 27.4 Folder Helper (`ProtectedFolderHelperController`).** Opens beside System Settings › Files & Folders with one-click Reveal/Copy Path controls for Messages, Mail, and Notes without requiring Full Disk Access.
+- **Full Cloud onboarding path & cancellable Google OAuth.** Onboarding's "Skip local download" modal now offers Full Cloud (`POST /inference/cloud/everything` with consent) plus prefilled 5-role Ollama/LM Studio setup; Step 3 "Waiting for Google…" includes a Cancel button backed by thread-safe `POST /assistant/gmail/cancel`.
+- **Dual-interface iPhone gateway serving.** `--transport auto` serves both local Wi-Fi HTTPS and Tailscale HTTP concurrently when both interfaces are active, and rebinds automatically after sleep/wake DHCP IP changes.
+
+### Changed
+- **Default local model restored to `Gemma-Wisp` (`Neo-Arid/Gemma-Wisp`, 5.6 GB, `oQ4e + MTP`).** Live multi-turn, toolbench, and safety forensics proved 0.2.4's `Gemma-Harbor-v9` suffered from a baked-in 3,072-token right-truncation bug and flat 4-bit weights; even after testing real 110-override `oQ4e` `v9` with Base's untruncated tokenizer, `Gemma-Wisp` won across every live benchmark (`16/16` Safety ON, `70.8%` / `75%` effect-verified Toolbench, `80.0%` multi-turn turns vs `50.0%` on fixed `v9`, `0` unclosed tool envelopes). Existing 0.2.4 `Gemma-Harbor-v9` installs remain supported via `KEPT_MODELS`.
+- **Per-app macOS 27.3+/27.4 `System & App Protection Override` support everywhere.** Replaced bare `AXIsProcessTrusted()` guards in Study, Smart Search, and WhatsApp sending with per-PID `Permissions.hasAccessibilityAccess(for:)` checks, and updated macOS 27.4+ copy across Swift and Python surfaces.
+- **Linux security CI enabled on `main` & cross-distro TLS CA bundles.** `.github/workflows/linux-security.yml` now triggers on PRs and pushes to `main`; CardDAV and IMAP/SMTP TLS contexts pass `certifi.where()`.
+
+### Fixed
+- **Sparkle signed auto-updates & appcast URLs.** Wired `HARBOR_SPARKLE_PUBLIC_ED_KEY` (`SUPublicEDKey`) into signed release builds with `--public-key` verification and fixed the missing `01-` release asset prefix in `appcast.xml` download URLs.
+- **Pre-meeting micro-moment banner (`GET /ambient/meeting-moment`).** Fixed `assistant_store` singleton lookup and filtered strictly to timed calendar events.
+- **Ambient shortcuts preview & macOS 27.4 pasteboard prompt.** Fixed `Return`/`Esc`/`⌘R` key handling on the floating panel, preserved `lastInputText`/`lastFocus` on Retry, and skipped foreign pasteboard reads on macOS 27.4+.
+- **Chrome history `com.apple.macl` & WAL races.** Switched private history copying to POSIX `open`/`read`/`write`/`fchmod` (`0o600`) streaming copy ignoring `ENOENT` on WAL/journal checkpoints.
+- **Brief/Day Google reconnect & Notch Settings fixes.** Routed Google reconnect directly to `Settings › Accounts › Google`, hid unavailable Browser extension rows in packaged macOS builds with live pairing countdown/polling, fixed stuck `"Switching Smart Hybrid off…"` and unreactive external oMLX engine summary, switched unconnected local-app default from `:8767` to `:11434`, fixed awaited Settings Reset (`idleMinutes` + Ambient toggles), concealed copied Vault recovery keys on clipboard (`ConcealedType`/`TransientType`), and added `com.vscodium.` to `ScreenFloor.swift`.
+- **Router, date resolver, and CI reliability.** Fixed 5 flagged router prompts (`audit_router_prompts.py` 0 flagged), fixed `"MOVED from Nov 12 to Nov 19"` resolution in `service/attention/resolve.py`, fixed `mail_water_shutoff` (`toolbench --dry-run` 428/428), eliminated `test_linux_calendar.py` timing flake, and isolated `test_doctor.py` from host `HOME`.
+
 ## [0.2.4] - 2026-12-24
 
 See [docs/releases/0.2.4.md](docs/releases/0.2.4.md) for the release notes.
@@ -784,7 +807,10 @@ First public release. See [docs/releases/0.1.0.md](docs/releases/0.1.0.md) for t
 ### Fixed
 - **Study's Coming up list no longer flashes when a row expands.**
 
-[Unreleased]: https://github.com/adjad/Harbor/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/adjad/Harbor/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/adjad/Harbor/compare/v0.2.4...v0.2.5
+[0.2.4]: https://github.com/adjad/Harbor/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/adjad/Harbor/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/adjad/Harbor/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/adjad/Harbor/compare/v0.1.10...v0.2.1
 [0.1.10]: https://github.com/adjad/Harbor/compare/v0.1.9...v0.1.10

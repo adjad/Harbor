@@ -125,7 +125,10 @@ def test_status_returns_gateway_tailscale_pairing_and_lan(env):
     body = r.json()
     assert body["gateway"]["running"] is True
     assert body["gateway"]["port"] == 8799
-    assert body["gateway"]["host"] == "harbor-mac.tail1234.ts.net"
+    # Idle precedence checks LAN before Tailscale (matching pair_start & serve --transport auto).
+    assert body["gateway"]["transport"] == "lan"
+    assert body["gateway"]["scheme"] == "https"
+    assert body["gateway"]["host"] == "192.168.1.42"
     assert body["tailscale"]["state"] == "ready"
     assert body["tailscale"]["ip"] == "100.64.10.25"
     assert body["tailscale"]["name"] == "harbor-mac.tail1234.ts.net"
@@ -136,6 +139,19 @@ def test_status_returns_gateway_tailscale_pairing_and_lan(env):
     assert body["can_pair"] is True
     assert body["devices_count"] == 0
     assert body["has_paired_devices"] is False
+
+
+def test_status_idle_precedence_falls_back_to_tailscale_when_lan_unavailable(env, monkeypatch):
+    monkeypatch.setattr(pairing_api, "_detect_lan_ipv4", lambda: None)
+    r = env["client"].get("/phone/pair/status", headers=env["app_headers"])
+    assert r.status_code == 200
+    body = r.json()
+    assert body["gateway"]["transport"] == "tailscale"
+    assert body["gateway"]["scheme"] == "http"
+    assert body["gateway"]["host"] == "harbor-mac.tail1234.ts.net"
+    assert body["gateway"]["tls_fp"] is None
+    assert body["lan"]["available"] is False
+    assert body["can_pair"] is True
 
 
 def test_start_pairing_returns_harborphonekit_qr_and_keeps_secret_in_memory_only(env):

@@ -304,15 +304,18 @@ async def ambient_proofread(body: ProofreadRequest) -> dict[str, Any]:
 
 
 def _upcoming_calendar_rows(now: float) -> list[dict[str, Any]]:
-    """Fetch upcoming calendar rows from Harbor's local assistant store."""
+    """Fetch upcoming timed calendar rows from Harbor's local assistant store."""
     try:
-        from service.assistant import store as assistant_store
-        db = assistant_store.get_store()
-        if hasattr(db, "upcoming"):
-            return list(db.upcoming(now=now, days=1) or [])
+        from service.assistant.store import assistant_store
+        rows = assistant_store.upcoming(now=now, days=1) or []
     except Exception:  # noqa: BLE001
         return []
-    return []
+    return [
+        row for row in rows
+        if isinstance(row, dict)
+        and row.get("source") == "calendar"
+        and not row.get("all_day")
+    ]
 
 
 def _prep_bullets_for_attendees(attendees: list[str], title: str) -> list[str]:

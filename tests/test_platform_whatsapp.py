@@ -97,13 +97,14 @@ def test_off_until_turned_on_and_off_again_after_disconnect():
 
 
 def test_status_names_full_disk_access_when_the_read_was_refused():
+    from service import hostplatform
     asyncio.run(adapter().connect())
     client().post("/platforms/whatsapp/sync", json={"diagnostics": {
         "available": False, "reason": "Harbor needs Full Disk Access to read WhatsApp.",
         "reason_kind": "full_disk_access"}})
     assert store.sync_state("whatsapp") == "unavailable"
     assert adapter().status().connected
-    assert "Full Disk Access" in adapter().status().detail
+    assert hostplatform.files_access_name() in adapter().status().detail
 
 
 # --- sync -------------------------------------------------------------------------
@@ -184,10 +185,12 @@ def test_send_refuses_when_the_app_said_whatsapp_or_accessibility_is_missing(mon
         called.append(a)
         return {"ok": True, "delivery": "sent"}
     monkeypatch.setattr("service.assistant.outbox.request", request)
+    from service import hostplatform
     a = adapter()
     a.note_diagnostics({"installed": True, "accessibility": False})
     refused = asyncio.run(a.send(ROBIN, "On my way"))
-    assert refused.status == "not_sent" and not refused.dispatch_started and "Accessibility" in refused.error
+    assert refused.status == "not_sent" and not refused.dispatch_started
+    assert hostplatform.accessibility_pane_name() in refused.error
     a.note_diagnostics({"installed": False, "accessibility": True})
     assert "isn't installed" in asyncio.run(a.send(ROBIN, "On my way")).error
     client().post("/platforms/whatsapp/sync", json={"diagnostics": {
@@ -198,7 +201,8 @@ def test_send_refuses_when_the_app_said_whatsapp_or_accessibility_is_missing(mon
         "available": False, "reason": "Harbor needs Full Disk Access to read WhatsApp.",
         "reason_kind": "full_disk_access"}})
     no_fda = asyncio.run(a.send(ROBIN, "On my way"))
-    assert no_fda.status == "not_sent" and not no_fda.dispatch_started and "Full Disk Access" in no_fda.error
+    assert no_fda.status == "not_sent" and not no_fda.dispatch_started
+    assert hostplatform.files_access_name() in no_fda.error
     assert called == []
 
 

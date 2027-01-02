@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import re
 
+from service import hostplatform
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, PlatformAdapter,
                                     SendResult, Setup)
 
@@ -55,10 +56,32 @@ GROUP_SUFFIX = "@g.us"
 # and a link longer than that is not worth risking in a URL.
 MAX_SEND_CHARS = 4000
 
-FULL_DISK_ACCESS = ("Give Harbor Full Disk Access in System Settings › Privacy & Security › "
-                    "Full Disk Access, so it can read WhatsApp's chats on this Mac.")
-ACCESSIBILITY = ("Harbor needs Accessibility to press Send in WhatsApp. Turn Harbor on in System "
-                 "Settings › Privacy & Security › Accessibility, then try again.")
+def _full_disk_access_msg() -> str:
+    if hostplatform.uses_files_and_folders():
+        return (f"Give Harbor Files & Folders access in {hostplatform.files_access_path('›')}, "
+                "so it can read WhatsApp's chats on this Mac.")
+    return ("Give Harbor Full Disk Access in System Settings › Privacy & Security › "
+            "Full Disk Access, so it can read WhatsApp's chats on this Mac.")
+
+
+def _accessibility_msg() -> str:
+    sentence, pane = hostplatform.accessibility_names()
+    if pane == "Accessibility":
+        return ("Harbor needs Accessibility to press Send in WhatsApp. Turn Harbor on in System "
+                "Settings › Privacy & Security › Accessibility, then try again.")
+    return (f"Harbor needs {sentence} to press Send in WhatsApp. Turn Harbor on in System "
+            f"Settings › Privacy & Security › {pane}, then try again.")
+
+
+def _send_read_only_msg() -> str:
+    pane = hostplatform.accessibility_pane_name()
+    return ("WhatsApp is in read-only mode (100% local reading on this Mac). "
+            f"Turn on WhatsApp sending in Settings › Accounts (requires {pane}) to send. "
+            "Nothing was sent.")
+
+
+FULL_DISK_ACCESS = _full_disk_access_msg()
+ACCESSIBILITY = _accessibility_msg()
 NOT_INSTALLED = "WhatsApp isn't installed on this Mac, so nothing was sent."
 STORE_UNREADABLE = ("Harbor can't read WhatsApp's chats on this Mac right now, so it couldn't check that a "
                     "send went out. Nothing was sent.")
@@ -67,9 +90,7 @@ GROUPS_REFUSED = ("Harbor can't send to WhatsApp groups: WhatsApp gives Harbor n
 NO_NUMBER = ("WhatsApp doesn't show this chat's phone number to Harbor, so Harbor can't open "
              "exactly that chat. Nothing was sent.")
 MODES = ("off", "read_only", "read_and_send")
-SEND_READ_ONLY = ("WhatsApp is in read-only mode (100% local reading on this Mac). "
-                  "Turn on WhatsApp sending in Settings › Apps (requires Accessibility) to send. "
-                  "Nothing was sent.")
+SEND_READ_ONLY = _send_read_only_msg()
 SEND_BUILD_DISABLED = ("WhatsApp sending isn't enabled in this build of Harbor "
                        "(100% local read-only indexing only). Nothing was sent.")
 
@@ -92,12 +113,19 @@ def _digits(text: str) -> str:
 class WhatsAppAdapter(PlatformAdapter):
     id = "whatsapp"
     label = "WhatsApp"
-    setup = Setup(kind="full_disk_access", steps=(
-        "Install WhatsApp for Mac and sign in.",
-        "Give Harbor Full Disk Access in System Settings › Privacy & Security for 100% local read-only indexing.",
-        "Pick the chats Harbor may read below (Brief, Ask and Search).",
-        "Optional: enable WhatsApp sending in Settings › Apps and grant Accessibility to let Harbor press Send.",
-    ))
+
+    @property
+    def setup(self) -> Setup:
+        return Setup(kind="full_disk_access", steps=(
+            "Install WhatsApp for Mac and sign in.",
+            (f"Give Harbor {hostplatform.files_access_name()} access in System Settings › Privacy & Security "
+             "for 100% local read-only indexing."
+             if hostplatform.uses_files_and_folders()
+             else "Give Harbor Full Disk Access in System Settings › Privacy & Security for 100% local read-only indexing."),
+            "Pick the chats Harbor may read below (Brief, Ask and Search).",
+            (f"Optional: enable WhatsApp sending in Settings › Accounts and grant "
+             f"{hostplatform.accessibility_pane_name()} to let Harbor press Send."),
+        ))
 
     def __init__(self) -> None:
         # What the app last said it can do (note_diagnostics); None = not told.
@@ -275,16 +303,16 @@ class WhatsAppAdapter(PlatformAdapter):
         """Why this send can't start, checked before anything leaves Harbor, or None."""
         from service.platforms import selection, store
         if not self.enabled():
-            return "WhatsApp isn't turned on in Settings › Apps."
+            return "WhatsApp isn't turned on in Settings › Accounts."
         if not self.send_allowed_by_build():
             return SEND_BUILD_DISABLED
         if self.mode() != "read_and_send":
-            return SEND_READ_ONLY
+            return _send_read_only_msg()
         if not selection.is_selected(self.id, target):
-            return "Harbor sends only to WhatsApp chats you picked in Settings › Apps."
+            return "Harbor sends only to WhatsApp chats you picked in Settings › Accounts."
         channel = next((c for c in selection.discovered(self.id) if c.id == target), None)
         if channel is None:
-            return "Harbor sends only to WhatsApp chats you picked in Settings › Apps."
+            return "Harbor sends only to WhatsApp chats you picked in Settings › Accounts."
         if channel.kind == "group" or target.endswith(GROUP_SUFFIX):
             return GROUPS_REFUSED
         if phone_of(target) is None:
@@ -299,14 +327,15 @@ class WhatsAppAdapter(PlatformAdapter):
         if kind == "full_disk_access":
             # Without it the sent row can't be looked for, so a send could never
             # be confirmed: refused here rather than reported as unknown later.
-            return "Harbor can't read WhatsApp without Full Disk Access, so nothing was sent. " + FULL_DISK_ACCESS
+            access = "Files & Folders access" if hostplatform.uses_files_and_folders() else "Full Disk Access"
+            return f"Harbor can't read WhatsApp without {access}, so nothing was sent. " + _full_disk_access_msg()
         if kind == "unreadable":
             # The same for a store Harbor can't read (a layout it doesn't recognise).
             # The app checks again before opening WhatsApp (WhatsAppSender's
             # store_unreadable), since this is only the last read's word.
             return STORE_UNREADABLE
         if self._accessibility is False:
-            return ACCESSIBILITY
+            return _accessibility_msg()
         return None
 
     async def send(self, target: str, text: str) -> SendResult:

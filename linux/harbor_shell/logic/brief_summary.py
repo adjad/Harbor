@@ -451,7 +451,7 @@ class BriefDetail:
     internet_accounts: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:accounts")
     contacts_access: ClassVar[BriefDetailAction] = BriefDetailAction("Open Harbor's Settings ↗", "harbor-settings:contacts")
     # Where a Google account is reconnected.
-    google_settings: ClassVar[BriefDetailAction] = BriefDetailAction("Reconnect in Settings ▸ Privacy", "harbor-settings:google")
+    google_settings: ClassVar[BriefDetailAction] = BriefDetailAction("Reconnect in Settings ▸ Accounts", "harbor-settings:google")
 
     def visible(self, show_all: bool) -> list[BriefDetailLine]:
         """The lines on screen. Closed, the folded lines give way to one "+N more · Show all" control

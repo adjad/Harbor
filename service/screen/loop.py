@@ -127,9 +127,18 @@ Example
 Request: mute the call
 You: fail"""
 
+def _not_permitted_text() -> str:
+    from service import hostplatform
+    sentence, pane = hostplatform.accessibility_names()
+    if pane == "Accessibility":
+        return ("Harbor needs Accessibility permission to use other apps. "
+                "Turn it on in System Settings > Privacy & Security > Accessibility.")
+    return (f"Harbor needs {sentence} to use other apps. "
+            f"Turn it on in System Settings > Privacy & Security > {pane}.")
+
+
 UNAVAILABLE = {
-    ERR_NOT_PERMITTED: "Harbor needs Accessibility permission to use other apps. "
-                       "Turn it on in System Settings > Privacy & Security > Accessibility.",
+    ERR_NOT_PERMITTED: _not_permitted_text(),
     ERR_NO_WINDOW: "There's no window in front for me to use.",
     ERR_DISCONNECTED: "The Harbor app isn't connected right now.",
     ERR_TIMEOUT: "The app in front didn't answer in time.",
@@ -168,6 +177,8 @@ def unavailable_text(exc: ScreenError) -> str:
     own = _OWN_SENTENCES.get(exc.code)
     if own is not None and own.fullmatch(detail) and not any(c in detail for c in "\"“”<>"):
         return detail
+    if exc.code == ERR_NOT_PERMITTED:
+        return _not_permitted_text()
     return UNAVAILABLE.get(exc.code, "I couldn't read the window in front.")
 
 

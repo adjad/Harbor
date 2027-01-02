@@ -41,8 +41,20 @@ _unavailable_kind = ""
 _READ_FAILURE_KINDS = frozenset({"full_disk_access", "missing", "transient", "unreadable",
                                  "kdeconnect_missing", "not_paired", "phone_offline", "plugin_disabled",
                                  "permission_missing"})
-FULL_DISK_ACCESS_REASON = ("Harbor needs Full Disk Access to read Messages. Open System Settings "
-                           "\u2192 Privacy & Security \u2192 Full Disk Access and turn on Harbor.")
+def full_disk_access_reason(mac_version: str | None = None) -> str:
+    """macOS-version-aware guidance for Messages folder/disk access."""
+    from service import hostplatform
+    if hostplatform.uses_files_and_folders(mac_version):
+        return (f"Harbor needs Files & Folders access to read Messages. Open "
+                f"{hostplatform.files_access_path('\u2192', mac_version)}.")
+    return ("Harbor needs Full Disk Access to read Messages. Open System Settings "
+            "\u2192 Privacy & Security \u2192 Full Disk Access and turn on Harbor.")
+
+
+def __getattr__(name: str):
+    if name == "FULL_DISK_ACCESS_REASON":
+        return full_disk_access_reason()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 # A restored cache belongs to the previous process. Only cache_messages(),
 # reached by a live MessagesReader POST, completes the current launch.
 _sync_completed = False
@@ -442,7 +454,7 @@ def cache_messages(lines: str, available: bool, reason: str = "", kind: str = ""
     (tests, other callers) the hash is computed here as before; returns None."""
     kind = kind if not available and kind in _READ_FAILURE_KINDS else ""
     if kind == "full_disk_access":
-        reason = FULL_DISK_ACCESS_REASON
+        reason = full_disk_access_reason()
     # Hashed before the lock: the lock guards state, not this pure computation.
     from service.tools.sync_lanes import lane_hash
     digest = (lane_hash((("lines", lines),))

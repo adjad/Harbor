@@ -125,11 +125,32 @@ private struct EngineSettingsResponse {
     }
 }
 
+/// Publishes the active local engine mode reported by `GET /engine` and `POST /engine/mode`
+/// so views outside `EngineSettingsView` (such as `NotchSettingsModels`'s mode summary)
+/// react immediately when engine settings load or change.
+@MainActor
+final class EngineModeStore: ObservableObject {
+    static let shared = EngineModeStore()
+
+    @Published private(set) var activeMode: EngineMode?
+
+    var isExternal: Bool? { activeMode.map { $0 == .externalOmlx } }
+
+    func update(mode: EngineMode?) {
+        if activeMode != mode { activeMode = mode }
+    }
+}
+
 @MainActor
 private final class EngineSettingsLoader: ObservableObject {
     /// Every reply the service gave is kept for the next open.
     @Published private(set) var engine: EngineSettingsResponse? {
-        didSet { if let engine { Self.kept = engine } }
+        didSet {
+            if let engine {
+                Self.kept = engine
+                EngineModeStore.shared.update(mode: engine.mode)
+            }
+        }
     }
     @Published private(set) var isLoading = false
     @Published private(set) var isSaving = false
@@ -143,6 +164,7 @@ private final class EngineSettingsLoader: ObservableObject {
 
     init(seed: EngineSettingsResponse? = nil) {
         engine = seed
+        if let seed { EngineModeStore.shared.update(mode: seed.mode) }
     }
 
     func refresh() async {
@@ -282,7 +304,7 @@ struct EngineSettingsView: View {
     /// own installed oMLX rather than Harbor's built-in engine), or `nil` before the first read.
     @MainActor
     static var activeEngineIsExternal: Bool? {
-        EngineSettingsLoader.kept.map { $0.mode == .externalOmlx }
+        EngineModeStore.shared.isExternal ?? EngineSettingsLoader.kept.map { $0.mode == .externalOmlx }
     }
 
     /// Plain-language badge and explainer clearly separating Harbor's built-in engine

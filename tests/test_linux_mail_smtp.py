@@ -212,3 +212,24 @@ def test_check_signs_in_and_sends_nothing(server):
     assert server.messages == [] and "MAIL" not in " ".join(server.commands)
     with pytest.raises(AuthError):
         asyncio.run(smtp.check(account(server.port), "wrong"))
+
+
+def test_tls_context_uses_certifi_when_no_extra_ca_and_falls_back(monkeypatch):
+    calls = []
+    real_create = tls.ssl.create_default_context
+
+    def spy_create(*, cafile=None, **kwargs):
+        ctx = real_create(cafile=cafile, **kwargs)
+        calls.append(cafile)
+        return ctx
+
+    monkeypatch.setattr(tls.ssl, "create_default_context", spy_create)
+    monkeypatch.setattr(tls, "EXTRA_CA_FILE", None)
+    assert tls.certifi is not None
+    tls.context("mail.example.org")
+    assert calls == [tls.certifi.where()]
+
+    calls.clear()
+    monkeypatch.setattr(tls, "certifi", None)
+    tls.context("mail.example.org")
+    assert calls == [None]

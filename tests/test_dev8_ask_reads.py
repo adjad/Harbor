@@ -120,11 +120,12 @@ def test_sent_mail_merges_gmail_and_mail_and_shows_each_email_once(monkeypatch):
 
 
 def test_sent_mail_says_when_mail_couldn_t_be_read_but_gmail_could(monkeypatch):
+    from service import hostplatform
     now = time.time()
     _setup(monkeypatch, problem="no_mail_access",
            gmail=[{"ts": now - 60, "to": "c@example.com", "subject": "Hi", "account": "me@gmail.com"}])
     out = asyncio.run(email_tools.sent_emails_view())
-    assert "c@example.com" in out and "Apple Mail's Sent mailbox wasn't read" in out and "Full Disk Access" in out
+    assert "c@example.com" in out and "Apple Mail's Sent mailbox wasn't read" in out and hostplatform.files_access_name() in out
 
 
 def test_no_mail_index_is_named_as_no_account_not_full_disk_access(monkeypatch):
@@ -473,7 +474,7 @@ def test_default_sent_view_does_not_warn_about_gmail_reach(monkeypatch):
 def test_sent_view_without_gmail_points_to_the_google_pane(monkeypatch):
     _setup(monkeypatch, accounts=(), problem="no_mail_index")
     out = asyncio.run(email_tools.sent_emails_view())
-    assert "Settings › Privacy" in out and "Settings › Accounts" not in out
+    assert "Settings › Accounts" in out and "Settings › Privacy" not in out
 
 
 def test_sent_mail_without_message_ids_is_matched_by_recipient_and_time(monkeypatch):

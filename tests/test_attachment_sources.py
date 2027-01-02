@@ -221,9 +221,12 @@ async def test_group_headers_in_both_directions(world, monkeypatch):
     ("not_on_disk", "Messages hasn't downloaded it to this Mac."),
     ("too_large", "It is larger than Harbor can read (32 MB)."),
     ("not_found", "Messages no longer has it."),
-    ("no_messages_db", "Harbor can't read Messages; check Full Disk Access."),
+    ("no_messages_db", None),
 ])
 async def test_every_messages_fetch_failure_has_a_plain_sentence(world, why, sentence):
+    from service import hostplatform
+    if sentence is None:
+        sentence = f"Harbor can't read Messages; check {hostplatform.files_access_name()}."
     world.message_rows = [message_row("11")]
     world.message_files["11"] = why
     out = await ma.run(source="messages")
@@ -252,10 +255,11 @@ async def test_the_local_model_check_comes_before_any_messages_byte(world):
 
 
 async def test_messages_search_problems_and_empty_results(world):
+    from service import hostplatform
     world.message_index_error = bridge.BridgeError("no_messages_db")
     out = await ma.run(query="lease", source="messages")
     assert out.startswith("I didn't find any files in Messages matching lease.")
-    assert "Messages couldn't be searched: Harbor can't read Messages; check Full Disk Access." in out
+    assert f"Messages couldn't be searched: Harbor can't read Messages; check {hostplatform.files_access_name()}." in out
     assert "Gmail" not in out
     world.message_index_error = bridge.BridgeError("app_not_connected")
     assert "the Harbor app isn't connected" in await ma.run(source="messages")

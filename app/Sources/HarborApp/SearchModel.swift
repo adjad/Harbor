@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 // State for one Smart Search session: the extracted page, the live query, and
@@ -92,13 +93,30 @@ final class SearchModel: ObservableObject {
 
     var hasPage: Bool { !page.text.isEmpty }
 
+    /// Checks global Accessibility (`PageReader.hasAccessibility`) and, on macOS 27.3+,
+    /// per-app System & App Protection Override access for the captured window's PID
+    /// without depending on `Permissions.swift` (so `scripts/test_search_contract.sh`
+    /// compiles standalone against stub `PageText` / `PageReader`).
+    private static func hasAccessibility(for captured: PageText) -> Bool {
+        if PageReader.hasAccessibility { return true }
+        guard PrivacyNames.protectionOverride != nil else { return false }
+        guard let pid = Mirror(reflecting: captured).children.first(where: { $0.label == "pid" })?.value as? pid_t,
+              pid > 0 else {
+            return false
+        }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.35)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute as CFString, &role) == .success
+    }
+
     /// Called when the panel opens: grab the focused window's text BEFORE Harbor
     /// takes focus, so "frontmost app" still means the user's document.
     func capture(_ captured: PageText) {
         cancelSearch()
         clearResults()
         page = captured
-        needsAccessibility = !PageReader.hasAccessibility && captured.source != .document
+        needsAccessibility = !Self.hasAccessibility(for: captured) && captured.source != .document
         status = captured.appName.isEmpty
             ? captured.source.label
             : "\(captured.source.label) · \(captured.appName)"

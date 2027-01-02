@@ -31,6 +31,67 @@ def intel_mac() -> bool:
     return IS_MACOS and platform.machine() == "x86_64"
 
 
+def macos_version_tuple(mac_version: str | None = None) -> tuple[int, int]:
+    """`(major, minor)` for macOS (e.g. `(27, 4)`), or `(0, 0)` when unavailable."""
+    if mac_version is not None:
+        version = mac_version
+    elif not IS_MACOS:
+        version = ""
+    else:
+        try:
+            version = platform.mac_ver()[0]
+        except Exception:
+            version = ""
+    parts = (version or "0").split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return 0, 0
+    return major, minor
+
+
+def uses_files_and_folders(mac_version: str | None = None) -> bool:
+    """macOS 27.4+ grants per-folder access under Files & Folders instead of Full Disk Access."""
+    major, minor = macos_version_tuple(mac_version)
+    return major > 27 or (major == 27 and minor >= 4)
+
+
+def files_access_name(mac_version: str | None = None) -> str:
+    """'Files & Folders' on macOS 27.4+, 'Full Disk Access' on earlier macOS."""
+    return "Files & Folders" if uses_files_and_folders(mac_version) else "Full Disk Access"
+
+
+def files_access_path(sep: str = ">", mac_version: str | None = None) -> str:
+    """System Settings path for protected-folder access on this Mac."""
+    if uses_files_and_folders(mac_version):
+        return (f"System Settings {sep} Privacy & Security {sep} Files & Folders "
+                f"{sep} Harbor (\u24d8) {sep} + (or Harbor's folder helper)")
+    return f"System Settings {sep} Privacy & Security {sep} Full Disk Access"
+
+
+def accessibility_names(mac_version: str | None = None) -> tuple[str, str]:
+    """`(sentence_name, pane_name)` for the Accessibility / System & App Protection Override
+    permission, matching `PrivacyNames.swift` and `window_tools._accessibility_names`."""
+    major, minor = macos_version_tuple(mac_version)
+    if major == 27 and minor < 3:
+        return (
+            "Device Control and Data Access (called Accessibility before macOS 27)",
+            "Device Control and Data Access",
+        )
+    if major > 27 or (major == 27 and minor >= 3):
+        return (
+            "System & App Protection Override (formerly Accessibility)",
+            "System & App Protection Override",
+        )
+    return "Accessibility access", "Accessibility"
+
+
+def accessibility_pane_name(mac_version: str | None = None) -> str:
+    """The System Settings pane name for Accessibility / app control on this Mac."""
+    return accessibility_names(mac_version)[1]
+
+
 IS_INTEL_MAC = intel_mac()
 
 # The model id llama-server serves (its --alias) in the Linux build: Google's own

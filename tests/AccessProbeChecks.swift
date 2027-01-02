@@ -126,7 +126,13 @@ struct AccessProbeChecks {
         check(!shows(t, at: t, .off) && !shows(t, at: t + 9.9, .off), "not before 10 s after coming back")
         check(shows(t, at: t + 10, .off) && shows(t, at: t + 60, .off), "shown once 10 s have passed and the probe still fails")
         check(!shows(t, at: t + 10, .on) && !shows(t, at: t + 10, .partial(unreadable: [.mail])),
-              "never when the probe passes, even partly")
+              "never when the probe passes, even partly without an unchanged unreadable set")
+        check(ReopenPrompt.shows(returnedAt: t, now: t + 10, access: .partial(unreadable: [.mail, .notes]),
+                                 dismissed: false, unreadableBeforeReturn: [.mail, .notes]),
+              "partial shows Reopen Harbor after 10 s if returning from Files & Folders did not reduce the unreadable set")
+        check(!ReopenPrompt.shows(returnedAt: t, now: t + 10, access: .partial(unreadable: [.notes]),
+                                  dismissed: false, unreadableBeforeReturn: [.mail, .notes]),
+              "partial does not prompt when the user successfully added at least one folder")
         check(!shows(t, at: t + 10, .unknown), "never when nothing could be probed")
         check(!shows(nil, at: t + 100, .off), "never without a trip to System Settings")
         check(!shows(t, at: t + 100, .off, dismissed: true), "Not now keeps it away")
@@ -185,18 +191,22 @@ struct AccessProbeChecks {
               "macOS 26 says Accessibility")
         check(N.accessibility(for: v(27, 0)) == "Device Control and Data Access"
                 && N.accessibility(for: v(27, 2)) == "Device Control and Data Access", "27.0 to 27.2 say Device Control and Data Access")
-        check(N.accessibility(for: v(27, 3)) == "Accessibility" && N.accessibility(for: v(28, 0)) == "Accessibility",
-              "27.3 and 28.0 say Accessibility again")
+        check(N.accessibility(for: v(27, 3)) == "System & App Protection Override"
+                && N.accessibility(for: v(28, 0)) == "System & App Protection Override",
+              "27.3 and 28.0 open System & App Protection Override for Privacy_Accessibility")
         check(N.protectionOverride(for: v(27, 3)) == "System & App Protection Override"
                 && N.protectionOverride(for: v(28, 0)) == "System & App Protection Override", "27.3 and later have the override pane")
         check(N.protectionOverride(for: v(26)) == nil && N.protectionOverride(for: v(27, 2)) == nil, "earlier versions have none")
         check(N.accessibilityWithFormerName(for: v(27, 1)) == "Device Control and Data Access (called Accessibility before macOS 27)",
               "27.1 names the old name too")
-        check(N.accessibilityWithFormerName(for: v(26)) == "Accessibility" && N.accessibilityWithFormerName(for: v(27, 3)) == "Accessibility",
-              "no old-name note where the name is Accessibility")
+        check(N.accessibilityWithFormerName(for: v(26)) == "Accessibility"
+                && N.accessibilityWithFormerName(for: v(27, 3)) == "System & App Protection Override (formerly Accessibility)",
+              "27.3+ names System & App Protection Override with former name")
         check(N.accessibilityPath(for: v(27, 0)) == "System Settings › Privacy & Security › Device Control and Data Access"
-                && N.accessibilityPath(for: v(27, 3)) == "System Settings › Privacy & Security › Accessibility",
+                && N.accessibilityPath(for: v(27, 3)) == "System Settings › Privacy & Security › System & App Protection Override",
               "the path names the pane of that version")
+        check(N.pasteboard == "Paste from Other Apps" && N.pasteboardPane.hasSuffix("?Privacy_Pasteboard"),
+              "Paste from Other Apps pane is named and anchored")
         for version in [v(26), v(27, 0), v(27, 2), v(27, 3), v(28)] {
             check(N.accessibilityPane(for: version).hasSuffix("Privacy_Accessibility")
                     && !N.accessibilityPane(for: version).contains("preference.security"),
@@ -227,13 +237,24 @@ struct AccessProbeChecks {
         check(ProtectedFolderTarget.whatsapp.expandedPath(home: home)
                 == "/Users/synthetic/Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
               "WhatsApp expanded folder path resolves cleanly")
+        check(ProtectedFolderTarget.safari.expandedPath(home: home) == "/Users/synthetic/Library/Safari"
+                && ProtectedFolderTarget.chrome.expandedPath(home: home)
+                    == "/Users/synthetic/Library/Application Support/Google/Chrome",
+              "Safari and Chrome browser history folders resolve cleanly")
+
+        // draggableURL ONLY returns exact existing folder (never parent ~/Library, which macOS 27.4 rejects).
+        let existingAll: (String) -> Bool = { _ in true }
+        let onlyLibrary: (String) -> Bool = { $0 == "/Users/synthetic/Library" }
+        check(ProtectedFolderTarget.store(.mail).draggableURL(home: home, exists: existingAll)?.path
+                == "/Users/synthetic/Library/Mail",
+              "draggableURL returns exact folder when present")
+        check(ProtectedFolderTarget.store(.notes).draggableURL(home: home, exists: onlyLibrary) == nil,
+              "draggableURL returns nil when target folder is absent (never drags broad ~/Library)")
 
         // Reveal URL falls back to closest existing ancestor when a store folder is missing.
-        let existingAll: (String) -> Bool = { _ in true }
         check(ProtectedFolderTarget.store(.mail).revealURL(home: home, exists: existingAll).path
                 == "/Users/synthetic/Library/Mail",
               "revealURL returns exact folder when present")
-        let onlyLibrary: (String) -> Bool = { $0 == "/Users/synthetic/Library" }
         check(ProtectedFolderTarget.store(.notes).revealURL(home: home, exists: onlyLibrary).path
                 == "/Users/synthetic/Library",
               "revealURL falls back to ~/Library when Notes container and Group Containers are absent")
@@ -246,5 +267,16 @@ struct AccessProbeChecks {
         let ordered = ProtectedFolderTarget.targets(forReading: partialReading)
         check(ordered == [.store(.mail), .store(.messages)],
               "refused stores come first, readable stay visible for progress, missing stores omitted")
+
+        // Audit P1-1: partialNote matches exact "Folder Helper…" button label (never stale "Find & Add Folders"),
+        // and partialSummary reports "X of Y · <missing> still off" concisely.
+        let note274 = P.partialNote([.mail, .notes], usesFilesAndFolders: true)
+        check(note274.contains("Folder Helper…") && !note274.contains("Find & Add Folders"),
+              "partialNote on macOS 27.4+ references exact Folder Helper… button label: \(note274)")
+        let partialAllPresent = AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .refused, .notes: .refused])
+        check(partialAllPresent.partialSummary == "1 of 3 · Mail, Notes still off",
+              "partialSummary counts present stores and names refused ones: \(partialAllPresent.partialSummary ?? "nil")")
+        check(AccessProbe.Reading(outcomes: [.messages: .readable, .mail: .readable, .notes: .readable]).partialSummary == nil,
+              "partialSummary is nil when all present stores are readable")
     }
 }

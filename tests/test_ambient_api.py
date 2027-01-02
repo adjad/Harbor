@@ -137,3 +137,72 @@ def test_meeting_moment_window_and_dismissal(client):
 
         r2 = client.get("/ambient/meeting-moment", params={"now": now})
         assert r2.json()["moment"] is None
+
+
+def test_meeting_moment_reads_assistant_store_and_ignores_reminders_and_all_day(client, tmp_path):
+    """P0-3: _upcoming_calendar_rows reads the assistant_store singleton, returns
+    imminent timed calendar events, and ignores reminders and all-day events."""
+    from service.assistant import store as store_mod
+
+    now = time.time()
+    temp_store = store_mod.AssistantStore(tmp_path / "assistant.db")
+    try:
+        temp_store.sync_source("calendar", [
+            {
+                "source_id": "cal-allday",
+                "kind": "event",
+                "title": "Company Holiday",
+                "when_ts": now + 15,
+                "all_day": 1,
+            },
+            {
+                "source_id": "cal-imminent",
+                "kind": "meeting",
+                "title": "Architecture Sync",
+                "when_ts": now + 120,
+                "all_day": 0,
+            },
+            {
+                "source_id": "cal-later",
+                "kind": "meeting",
+                "title": "Later Review",
+                "when_ts": now + 7200,
+                "all_day": 0,
+            },
+        ])
+        temp_store.sync_source("reminders", [
+            {
+                "source_id": "rem-imminent",
+                "kind": "reminder",
+                "title": "Submit expense report",
+                "when_ts": now + 30,
+                "all_day": 0,
+            },
+        ])
+        temp_store.add_manual("Call dentist", when_ts=now + 45, kind="reminder")
+
+        with patch.object(store_mod, "assistant_store", temp_store), \
+             patch.object(ambient_api, "_prep_bullets_for_attendees", return_value=[]):
+            r = client.get("/ambient/meeting-moment", params={"now": now})
+            assert r.status_code == 200
+            m = r.json()["moment"]
+            assert m is not None
+            assert m["title"] == "Architecture Sync"
+            assert 115 <= m["starts_in_seconds"] <= 125
+
+        # With only reminders and an all-day calendar event, no meeting moment is returned.
+        temp_store.sync_source("calendar", [
+            {
+                "source_id": "cal-allday",
+                "kind": "event",
+                "title": "Company Holiday",
+                "when_ts": now + 15,
+                "all_day": 1,
+            },
+        ])
+        with patch.object(store_mod, "assistant_store", temp_store):
+            r_none = client.get("/ambient/meeting-moment", params={"now": now})
+            assert r_none.status_code == 200
+            assert r_none.json()["moment"] is None
+    finally:
+        temp_store._db.close()

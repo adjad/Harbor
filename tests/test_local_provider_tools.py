@@ -2027,3 +2027,60 @@ def test_a_cancelled_discovery_does_not_invent_negative_evidence(concurrency):
     assert len(concurrency.gate.calls) == 1, \
         "a cancellation says nothing about the app; the earlier success is still the latest evidence"
 
+
+def test_full_five_role_local_provider_binds_all_text_roles_and_restores_on_disconnect(
+        persisted_http_provider):
+    """Skip local download — connecting Ollama / LM Studio for all 5 text roles
+    (`fast`, `general`, `coding`, `reasoning`, `agent`) passes tool qualification,
+    resolves every role target to `local_provider`, fails closed if qualification
+    is invalidated, and resets all 5 roles cleanly on disconnect."""
+    _, request, connect = persisted_http_provider
+    all_roles = ("fast", "general", "coding", "reasoning", "agent")
+    _, ep, response = connect(roles=all_roles)
+    assert response.status_code == 200, response.text
+    settings = run(request("GET", "/inference/local-provider")).json()
+    assert settings["tools_qualified"] is True
+    assert set(settings["roles"]) == set(all_roles)
+    for role in all_roles:
+        target = role_target(role)
+        assert target.endpoint.name == "local_provider"
+        assert target.endpoint.base_url == ep.base_url
+        assert target.model == "fake-model"
+        assert target.context_window == 16384
+        assert ("tools" in target.capabilities) is (role in {"agent", "coding"})
+
+    # Invalidating the qualification immediately revokes `fast` as well as tools.
+    config._save_overlay({"inference": {"endpoints": {"local_provider": {"api_prefix": "/tampered"}}}})
+    _reload_qualification()
+    with pytest.raises(endpoints.EndpointConfigurationError, match="fast role must remain local"):
+        role_target("fast")
+    assert "tools" not in role_target("agent").capabilities
+
+    # Restoring prefix and disconnecting resets every bound role cleanly.
+    config._save_overlay({"inference": {"endpoints": {"local_provider": {"api_prefix": "/v1"}}}})
+    _reload_qualification()
+    assert role_target("fast").endpoint.name == "local_provider"
+    disc = run(request("DELETE", "/inference/local-provider"))
+    assert disc.status_code == 200 and disc.json()["enabled"] is False
+    assert disc.json()["roles"] == []
+    for role in all_roles:
+        assert role_target(role).endpoint.name == "local"
+
+
+def test_fast_role_cannot_bind_without_agent_or_qualification(persisted_http_provider):
+    _, _, connect = persisted_http_provider
+    for bad_roles in (("fast",), ("fast", "reasoning"), ("fast", "general")):
+        _, _, response = connect(roles=bad_roles)
+        assert response.status_code == 400
+    # Even with agent included, failing tool qualification refuses full-role save.
+    _, _, failed = connect(roles=("fast", "general", "coding", "reasoning", "agent"), tools="text")
+    assert failed.status_code == 400
+
+
+def test_unconnected_local_provider_defaults_to_ollama_port(monkeypatch):
+    monkeypatch.setattr(config, "models_config", lambda: {"inference": {}})
+    settings = config.local_provider_settings()
+    assert settings["enabled"] is False
+    assert settings["base_url"] == "http://127.0.0.1:11434"
+
+

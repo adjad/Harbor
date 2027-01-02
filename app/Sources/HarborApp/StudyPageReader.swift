@@ -13,12 +13,22 @@ import Foundation
 /// per-element messaging timeouts, an overall time budget and an element
 /// budget, so a huge page or a browser that is not answering cannot hang Harbor.
 enum StudyPageReader {
-    /// True once the person has granted Accessibility. Never prompts.
+    /// True once the person has granted global Accessibility or (on macOS 27.3+)
+    /// per-app System & App Protection Override access for any running browser.
+    /// Never prompts.
     static var hasAccessibility: Bool {
         #if HARBOR_NOTCH_QA
         return true
         #else
-        return AXIsProcessTrusted()
+        if AXIsProcessTrusted() { return true }
+        guard PrivacyNames.protectionOverride != nil else { return false }
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard app.processIdentifier != me, !app.isTerminated,
+                  let bundle = app.bundleIdentifier, isBrowser(bundle)
+            else { return false }
+            return Permissions.hasAccessibilityAccess(for: app.processIdentifier)
+        }
         #endif
     }
 
@@ -32,17 +42,18 @@ enum StudyPageReader {
     /// The most text kept from one page.
     static let maxCharacters = 150_000
 
-    /// Every open school page, front tab of each window. Empty without Accessibility.
+    /// Every open school page, front tab of each window. Supports both global Accessibility
+    /// and macOS 27.3+ per-app System & App Protection Override grants per browser.
     static func read() async -> [StudyPage] {
         #if HARBOR_NOTCH_QA
         return []
         #else
-        guard AXIsProcessTrusted() else { return [] }
         let browsers: [Browser] = await MainActor.run { () -> [Browser] in
             let me = ProcessInfo.processInfo.processIdentifier
             return NSWorkspace.shared.runningApplications.compactMap { app -> Browser? in
                 guard app.processIdentifier != me, !app.isTerminated,
-                      let bundle = app.bundleIdentifier, StudyPageReader.isBrowser(bundle)
+                      let bundle = app.bundleIdentifier, StudyPageReader.isBrowser(bundle),
+                      Permissions.hasAccessibilityAccess(for: app.processIdentifier)
                 else { return nil }
                 return Browser(pid: app.processIdentifier, bundleID: bundle)
             }

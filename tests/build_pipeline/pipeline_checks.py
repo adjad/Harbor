@@ -1474,6 +1474,8 @@ print('external venv readable; private home and writes denied')
         self.assertIn("notarized by Apple", notarized)
         self.assertIn("again when macOS asks", notarized)
         self.assertIn("turn Harbor off and on again under Full Disk Access", notarized)
+        self.assertIn("Files & Folders on macOS 27.4+", notarized)
+        self.assertIn("System & App Protection Override on macOS 27.3+", notarized)
         self.assertNotIn("asks once more for Calendar, Reminders, Contacts, Full Disk Access", notarized)
         for text in ("Open Anyway", "quarantine", "will block it"):
             self.assertNotIn(text, notarized)

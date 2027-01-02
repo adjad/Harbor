@@ -116,4 +116,4 @@ def test_first_run_ok_ink_and_step_bar_fit():
     assert "let progress = compactProgress" in bar and "OnboardingDownloadPill(pill: pill)" in bar
     assert 'Text("Step \\(step.rawValue + 1) of \\(Step.allCases.count)")' in bar
     assert '.accessibilityLabel("Step \\(s.rawValue + 1) of \\(Step.allCases.count), \\(s.title)")' in bar
-    assert "if let progress {" in bar and "downloadPill(stalled: progressWatch.stalled(at: tick.date))" in bar
+    assert ("if let progress {" in bar or "if progress != nil {" in bar) and "downloadPill(stalled: progressWatch.stalled(at: tick.date))" in bar

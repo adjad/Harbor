@@ -24,7 +24,8 @@ from service.setup.hardware import Hardware, current_hardware, detect_hardware
 Q6, Q5, Q4 = "Ling-3.0-tiny-oQ6e", "Ling-3.0-tiny-oQ5e", "Ling-3.0-tiny-oQ4e"
 GEMMA = "gemma-4-E4B-it-oQ4e-mtp"
 G = GEMMA
-TUNED = catalog.GEMMA_E4B_HARBOR.id   # Harbor's default tuned Gemma (Gemma-Harbor-v9)
+TUNED = catalog.GEMMA_E4B_HARBOR.id   # Harbor's default tuned Gemma (Gemma-Wisp)
+V9 = catalog.GEMMA_E4B_HARBOR_V9.id   # Legacy 0.2.4 Gemma Harbor v9 (kept)
 PRE = "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name
 MELLUM = "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e"
 E2B = "gemma-4-E2B-it-oQ4e-mtp"   # Gemma 4 E2B, Harbor's model for 8 GB Macs
@@ -1156,12 +1157,16 @@ def test_status_says_when_a_remote_provider_answers(monkeypatch):
 
 
 def test_the_pre_release_folder_is_gemma_harbor_and_never_offered_again():
-    # Legacy pre-release folder (Wisp r5) keeps working while offering the upgrade to v9;
-    # once v9 itself is installed, no second download is offered.
+    # The same weights as Gemma-Wisp under their pre-release name: no second 5.6 GB download.
     for installed in ([PRE], [PRE, GEMMA], [GEMMA, PRE, Q4]):
         rec = catalog.recommend(24, installed)
-        assert rec["use"] == PRE and rec["get"] == TUNED, installed
-    for installed in ([TUNED], [TUNED, GEMMA], [TUNED, PRE]):
+        assert rec["use"] == PRE and rec["get"] is None, installed
+    # Legacy 0.2.4 installs with Gemma-Harbor-v9 keep working while offering Gemma-Wisp;
+    # once Gemma-Wisp itself is installed, no second download is offered.
+    for installed in ([V9], [V9, GEMMA]):
+        rec = catalog.recommend(24, installed)
+        assert rec["use"] == V9 and rec["get"] == TUNED, installed
+    for installed in ([TUNED], [TUNED, GEMMA], [TUNED, V9], [TUNED, PRE]):
         rec = catalog.recommend(24, installed)
         assert rec["use"] == TUNED and rec["get"] is None, installed
     rec = catalog.recommend(24, [GEMMA])
@@ -1206,3 +1211,68 @@ def test_simulated_memory_only_ever_lowers_the_reading(monkeypatch):
     for raw in ("64", "0", "-1", "eight", ""):
         monkeypatch.setenv(hw.SIMULATE_MEMORY_ENV, raw)
         assert hw.simulated_memory_bytes(real) == real
+
+
+def test_qualified_external_local_provider_unlocks_setup_without_managed_download(monkeypatch):
+    """Skip local download — connecting a tool-qualified Ollama / LM Studio app
+    for `agent` (or full roles) makes Harbor ready without downloading the 5.6 GB
+    managed model, while keeping remote_only False (it runs on this Mac)."""
+    import service.config as config
+
+    endpoint = {"enabled": True, "provider": "openai-compatible", "base_url": "http://127.0.0.1:11434",
+                "api_prefix": "/v1", "credential_ref": "none", "readiness_timeout": 10}
+    qualified = {"qualified": True, "effective_context": 16384}
+    state = {"roles": {"fast": TUNED, "general": TUNED, "reasoning": TUNED, "agent": TUNED, "coding": TUNED},
+             "inference": {}}
+    monkeypatch.setattr(config, "models_config", lambda: state)
+
+    def save(update):
+        merged = config._deep_merge(state, update)
+        state.clear()
+        state.update(merged)
+
+    monkeypatch.setattr(config, "_save_overlay", save)
+
+    # Fresh Mac: no managed model downloaded, engine stopped, no external app -> not ready.
+    fresh = _status(ram=16, installed=[], running=False, is_installed=False, roles=_roles(TUNED))
+    assert fresh["ready"] is False and fresh["local_provider"] is None
+
+    # Reasoning-only external provider (unqualified, no tools) does NOT unlock Harbor.
+    config.set_local_provider(endpoint, "qwen3:8b", 16384, ["reasoning"])
+    assert config.local_provider_ready_for_harbor() is None
+    reasoning_only = _status(ram=16, installed=[], running=False, is_installed=False, roles=_roles(TUNED))
+    assert reasoning_only["ready"] is False and reasoning_only["local_provider"] is None
+
+    # Tool-qualified external provider bound to all 5 text roles (or reasoning + agent + coding)
+    # DOES unlock Harbor, even on an older macOS or with no managed model downloaded.
+    all_roles = ["fast", "general", "coding", "reasoning", "agent"]
+    config.set_local_provider(endpoint, "qwen3:8b", 16384, all_roles, qualification=qualified)
+    ready_info = config.local_provider_ready_for_harbor()
+    assert ready_info is not None and ready_info["model_id"] == "qwen3:8b"
+    assert set(ready_info["roles"]) == set(all_roles)
+    monkeypatch.setattr(guide, "host_macos_major", lambda: 15)
+    unlocked = _status(ram=16, installed=[], running=False, is_installed=False,
+                       roles=_roles("qwen3:8b", endpoint="local_provider"))
+    assert unlocked["ready"] is True
+    assert unlocked["remote_only"] is False
+    assert unlocked["local_provider"]["model_id"] == "qwen3:8b"
+    assert _check(unlocked, "engine")["state"] == "ok"
+    assert _check(unlocked, "model")["state"] == "ok"
+
+    # Disconnecting the external app immediately locks setup back until a model is ready.
+    config.disable_local_provider()
+    assert config.local_provider_ready_for_harbor() is None
+    after_disconnect = _status(ram=16, installed=[], running=False, is_installed=False, roles=_roles(TUNED))
+    assert after_disconnect["ready"] is False and after_disconnect["local_provider"] is None
+
+
+def test_setup_copy_has_no_retired_smart_search_wording():
+    from service.setup import engines
+    assert "Smart Search" not in catalog.EMBEDDING_MODEL.note
+    assert "⌘⇧F" not in catalog.EMBEDDING_MODEL.note
+    for profile in (engines.OMLX, engines.BUNDLED, *engines.EXTERNAL_ENGINES):
+        assert "Smart Search" not in profile.summary
+    status = _status(installed=[Q6], roles=_roles(Q6))
+    for check in status["checks"]:
+        assert "Smart Search" not in check["title"] and "Smart Search" not in check["detail"]
+

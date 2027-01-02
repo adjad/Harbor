@@ -126,11 +126,12 @@ def test_a_name_with_contacts_not_allowed_says_so_and_still_asks(monkeypatch, wa
 
 
 def test_before_full_disk_access_the_question_names_that_step(monkeypatch):
+    from service import hostplatform
     monkeypatch.setattr(imessage_tools, "_name_handles", {})
     monkeypatch.setattr(imessage_tools, "_contacts_not_allowed", True)
     monkeypatch.setattr(imessage_tools, "messages_unavailable_kind", lambda: "full_disk_access")
     _, problem = action_tools._resolve_recipient("Mom")
-    assert "Full Disk Access" in problem.question
+    assert hostplatform.files_access_name() in problem.question
     assert problem.question.endswith("What number or address should I use?")
 
 

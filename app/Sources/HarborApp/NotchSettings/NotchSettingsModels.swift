@@ -15,8 +15,11 @@ struct NotchSettingsModels: View {
     let setup: SetupGuideModel?
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
+    @ObservedObject private var engineMode = EngineModeStore.shared
     @State private var page: NotchModelsPage
     @State private var modeChoice: InferenceChoice = .local
+    @State private var switchingHybridOff = false
+    @State private var modeSwitchProblem: String?
     /// Gemini handles everything is being turned on for the first time: its
     /// disclosure is asked in place of the row.
     @State private var confirmingGemini = false
@@ -172,7 +175,7 @@ struct NotchSettingsModels: View {
                 NotchSettingsChrome.hairline
                 connectionRow("Setup guide",
                               help: "Check the engine, download or choose a model, connect other local apps and send a test message.",
-                              status: "Engine, model, Smart Search and a test",
+                              status: "Engine, models, local apps and a test",
                               unknown: false) { page = .setup }
             }
             NotchSettingsChrome.hairline
@@ -208,7 +211,7 @@ struct NotchSettingsModels: View {
                 .font(.harbor(.footnote))
                 .foregroundStyle(modeChoice == .fullCloud ? Theme.warn : Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if modeChoice == .local, let problem = settings.geminiEverythingProblem {
+            if let problem = modeSwitchProblem ?? (modeChoice == .local ? settings.geminiEverythingProblem : nil) {
                 Text(problem)
                     .font(.harbor(.footnote))
                     .foregroundStyle(Theme.bad)
@@ -223,13 +226,26 @@ struct NotchSettingsModels: View {
     private var modeChips: some View {
         ForEach(InferenceChoice.allCases, id: \.self) { choice in
             NotchSettingsChrome.choice(choice.title, chosen: modeChoice == choice) {
+                modeSwitchProblem = nil
                 if choice == .local {
-                    if settings.cloudConnected && settings.superModelEnabled && refreshes {
-                        settings.disableSmartHybridKeepLocal()
-                    }
-                    if settings.geminiEverythingEnabled && refreshes {
+                    let needsHybridOff = settings.cloudConnected && settings.superModelEnabled && refreshes
+                    let needsGeminiOff = settings.geminiEverythingEnabled && refreshes
+                    if needsHybridOff || needsGeminiOff {
+                        modeChoice = .local
                         Task {
-                            await settings.setGeminiEverything(false)
+                            if needsHybridOff {
+                                switchingHybridOff = true
+                                let ok = await settings.disableSmartHybridKeepLocal()
+                                switchingHybridOff = false
+                                if !ok {
+                                    syncModeChoice()
+                                    modeSwitchProblem = "Harbor couldn't switch Smart Hybrid off. Try again or manage it in Advanced cloud routing."
+                                    return
+                                }
+                            }
+                            if needsGeminiOff {
+                                await settings.setGeminiEverything(false)
+                            }
                             syncModeChoice()
                         }
                     } else {
@@ -239,6 +255,7 @@ struct NotchSettingsModels: View {
                     modeChoice = choice
                 }
             }
+            .disabled(switchingHybridOff || settings.geminiEverythingBusy)
             .accessibilityLabel(choice.title)
         }
     }
@@ -246,8 +263,11 @@ struct NotchSettingsModels: View {
     private var modeSummary: String {
         switch modeChoice {
         case .local:
-            if settings.cloudConnected && settings.superModelEnabled {
+            if switchingHybridOff {
                 return "Switching Smart Hybrid off… once confirmed, chats stay on this Mac."
+            }
+            if settings.geminiEverythingBusy && settings.geminiEverythingEnabled {
+                return "Switching Full Cloud off… once confirmed, chats stay on this Mac."
             }
             if !settings.savedCloudRoles.isEmpty {
                 let roles = settings.savedCloudRoles.sorted().joined(separator: ", ")
@@ -256,7 +276,7 @@ struct NotchSettingsModels: View {
             if settings.localProviderActive {
                 return "Default is local using your connected local app on this Mac."
             }
-            if EngineSettingsView.activeEngineIsExternal == true {
+            if engineMode.isExternal == true {
                 return "Everything runs privately on this Mac using your own installed oMLX app."
             }
             return "Everything runs privately on this Mac using Harbor's built-in engine."

@@ -122,7 +122,10 @@ struct NotchPermissionsView: View {
                     .font(.harbor(.footnote)).foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 if PrivacyNames.usesFilesAndFolders {
-                    ProtectedFolderInlineBar(stores: unreadable, compact: true)
+                    ProtectedFolderInlineBar(stores: unreadable, compact: true, primaryHelperButton: true,
+                                             useLiveTargets: true) {
+                        _ = page.beginWaiting(.fullDiskAccess, state: access.state(.fullDiskAccess))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,8 +248,15 @@ struct NotchPermissionsView: View {
                 .padding(.top, 4)
             }
             if item == .fullDiskAccess && PrivacyNames.usesFilesAndFolders && access.state(.fullDiskAccess) != .allowed {
-                ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: true)
+                if case .partial = probe.state {
+                    // Partial notice above already renders the inline folder bar for unreadable stores.
+                } else {
+                    ProtectedFolderInlineBar(stores: AccessProbe.Store.allCases, compact: true, primaryHelperButton: false,
+                                             useLiveTargets: true) {
+                        _ = page.beginWaiting(.fullDiskAccess, state: access.state(.fullDiskAccess))
+                    }
                     .padding(.top, 4)
+                }
             }
             if NotchPermissionPage.canStartOver(item, access.state(item), unanswered: access.unanswered[item] == true,
                                                 staleGrant: access.staleGrant.contains(item)) {

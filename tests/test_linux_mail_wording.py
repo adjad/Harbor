@@ -375,7 +375,7 @@ MAC = {
                     "Mail's Archive and other folders",
     "beyond_archive_down": "Apple Mail's Archive couldn't be searched just now",
     "sent_none": "I couldn't read your sent mail: the Harbor app isn't connected right now. No Gmail account "
-                 "is linked in Settings › Privacy to read it from instead.",
+                 "is linked in Settings › Accounts to read it from instead.",
     "sent_with_account": "No sent mail in the last 8 days from a@example.org. Apple Mail's Sent mailbox wasn't "
                          "read: the Harbor app isn't connected right now.",
     "attach_none_connected": "Gmail isn't connected, so only Apple Mail's copies were searched.",

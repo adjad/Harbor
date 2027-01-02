@@ -37,13 +37,13 @@ class EngineProfile:
 
 OMLX = EngineProfile(
     "omlx", "oMLX", 8000, True,
-    "Runs everything in Harbor, including tools and Smart Search.",
+    "Runs everything in Harbor, including tools and local semantic search.",
     "Open the oMLX menu-bar app; it starts its server on port 8000.",
     "https://github.com/jundot/omlx")
 
 BUNDLED = EngineProfile(
     "omlx", "Harbor's built-in engine", BUNDLED_PORT, True,
-    "Runs everything in Harbor, including tools and Smart Search.",
+    "Runs everything in Harbor, including tools and local semantic search.",
     "Harbor starts its built-in engine when needed.", None)
 
 

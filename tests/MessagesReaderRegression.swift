@@ -1015,10 +1015,15 @@ enum MessagesReaderRegression {
     /// Full Disk Access only when the error says so: macOS refused the file
     /// (EPERM) or SQLite reports "authorization denied".
     static func checkFailureClassification() {
+        let diskAccess: String = {
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+                ? "Files & Folders" : "Full Disk Access"
+        }()
         let denied = MessagesReadFailure.classify(systemErrno: EPERM, sqliteCode: SQLITE_CANTOPEN,
                                                   sqliteMessage: "unable to open database file")
         precondition(denied.kind == .fullDiskAccess && denied.reason == MessagesReadFailure.fullDiskAccessReason)
-        precondition(denied.reason.contains("Full Disk Access") && denied.reason.contains("turn on Harbor"))
+        precondition(denied.reason.contains(diskAccess) && denied.reason.contains("turn on Harbor"))
         precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_AUTH,
                                                   sqliteMessage: "authorization denied").kind == .fullDiskAccess)
         precondition(MessagesReadFailure.classify(systemErrno: 0, sqliteCode: SQLITE_ERROR,

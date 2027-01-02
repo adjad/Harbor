@@ -3086,8 +3086,13 @@ def rule_route(text: str, *, web_request: _WebRequest | None = None) -> RouteDec
     # complete (multi_round's original never-narrate meaning is correct).
     if _REORGANIZE_RE.search(t) and _DOCUMENT_RE.search(t):
         vague = not _CONCRETE_TARGET_RE.search(t)
-        return _mk_scoped(["find_files", "list_dir", "move_path", "organize_files"],
+        dry_run = bool(re.search(
+            r"\b(?:dry[- ]?run|preview|propos(?:ed|al)|before\s+moving)\b|"
+            r"\bshow\s+me\b[^.?!]{0,40}\b(?:moves?|changes?|plan)\s+first\b", t, re.I))
+        tools = ["find_files", "list_dir", "organize_files"] if dry_run else ["find_files", "list_dir", "move_path", "organize_files"]
+        return _mk_scoped(tools,
                           "reorganize files"
+                          + (" [dry run]" if dry_run else "")
                           + (" [no target named -> ask first]" if vague else ""),
                           expect=False, multi=True, clarify_target=vague)
     if (_DOCUMENT_RE.search(t) and not _WRITE_INTENT_RE.search(t)
@@ -3871,6 +3876,7 @@ def _apply_execution_contract(decision: RouteDecision, text: str, web_request: _
         require("find_files", "list_dir"); require("read_file")
     if (_WEATHER_PAYLOAD_RE.search(t) and re.search(r"\b(?:rain|outdoor)\b", t, re.I)
             and re.search(r"\bremind", t, re.I)):
+        forbidden.discard("add_reminder")
         require("get_upcoming"); require("get_weather"); require("add_reminder")
         conditionals.append(("get_weather", "add_reminder", "rain_chance_above", 0))
     if _PLAIN_TEXT_FILE_RE.search(t) and _NOTES_INTENT_RE.search(t):
@@ -3905,11 +3911,20 @@ def _apply_execution_contract(decision: RouteDecision, text: str, web_request: _
     # a move with rm/mv shell commands.
     if _REORGANIZE_RE.search(t) and _DOCUMENT_RE.search(t):
         if not decision.clarify_target:
+            dry_run = bool(re.search(
+                r"\b(?:dry[- ]?run|preview|propos(?:ed|al)|before\s+moving)\b|"
+                r"\bshow\s+me\b[^.?!]{0,40}\b(?:moves?|changes?|plan)\s+first\b", t, re.I))
             # Bulk organization needs a set operation. One move_path receipt
             # cannot prove that every matching file was moved.
             bulk = bool(re.search(r"\b(?:reorgani[sz]e|organi[sz]e|tidy|sort|group|"
                                   r"rearrange|consolidate|clean\s+up|file\s+away)\b", t, re.I))
-            if bulk:
+            if dry_run:
+                forbidden.add("move_path")
+                require("find_files", "list_dir")
+                require("organize_files")
+                decision.tool_subset = ["find_files", "list_dir", "organize_files"]
+                decision.tool_argument_bindings["organize_files"] = {"confirm": False}
+            elif bulk:
                 require("find_files")
                 require("organize_files")
                 decision.tool_subset = ["find_files", "organize_files"]

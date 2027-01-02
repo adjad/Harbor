@@ -403,6 +403,9 @@ def focus_status(db: Path | None = None) -> str:
     try:
         data = _focus_json(db / "Assertions.json")
     except PermissionError:
+        if hostplatform.uses_files_and_folders():
+            return ("I can't read the Focus state: macOS needs Files & Folders access for Harbor "
+                    f"({hostplatform.files_access_path('›')}).")
         return ("I can't read the Focus state: macOS needs Full Disk Access for Harbor "
                 "(System Settings › Privacy & Security › Full Disk Access).")
     except OSError:

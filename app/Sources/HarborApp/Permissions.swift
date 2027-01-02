@@ -136,7 +136,7 @@ enum Permissions {
             switch self {
             case .screenRecording: return "Screen Recording"
             case .accessibility: return PrivacyNames.accessibility
-            case .fullDiskAccess: return "Full Disk Access"
+            case .fullDiskAccess: return PrivacyNames.fullDiskAccess
             }
         }
 
@@ -281,23 +281,43 @@ enum Permissions {
         }
     }
 
+    /// Whether Harbor has Accessibility / System & App Protection Override access
+    /// globally or (on macOS 27.3+) specifically for `pid` via Choose Apps.
+    /// Checking `AXIsProcessTrusted()` alone returns `false` when the user chose
+    /// per-app access in System & App Protection Override.
+    static func hasAccessibilityAccess(for pid: pid_t? = nil) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        guard PrivacyNames.protectionOverride != nil, let pid, pid > 0 else { return false }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.35)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute as CFString, &role) == .success
+    }
+
     // Not promptable: the user must grant access in System Settings. On macOS 27.4+
     // this opens Privacy & Security › Files & Folders (where individual folders like
     // ~/Library/Messages can be granted without Full Disk Access); earlier versions
     // open Full Disk Access directly.
     static var fullDiskAccessPane: String { PrivacyNames.fullDiskAccessPane }
 
-    /// Whether Full Disk Access is on: the system's own privacy database opens
-    /// only with it, and it exists on every Mac. Messages, Mail or Notes data that
-    /// reads also proves it.
+    /// Whether Full Disk Access (or access to every existing Apple store) is on:
+    /// the system's own privacy database opens only with Full Disk Access, and all
+    /// existing Mail/Messages/Notes stores reading (`.on`, not `.partial`) also proves it.
     static func hasFullDiskAccess() -> Bool {
         let fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
         if fd >= 0 { close(fd); return true }
-        return FirstRunPermissions.fullDiskAccessState() == .allowed
+        return AccessProbe.probe().state == .on
     }
 
     static func openFullDiskAccessPane() {
         openSettingsPane(fullDiskAccessPane)
+    }
+
+    /// Rewrites `Privacy_AllFiles` to `Privacy_FilesAndFolders` on macOS 27.4+, where
+    /// macOS drops `Privacy_AllFiles` deep links back to top-level Privacy & Security. Pure.
+    static func normalizedSettingsPane(_ path: String, usesFilesAndFolders: Bool = PrivacyNames.usesFilesAndFolders) -> String {
+        guard usesFilesAndFolders, path.hasSuffix("?Privacy_AllFiles") else { return path }
+        return String(path.dropLast("Privacy_AllFiles".count)) + "Privacy_FilesAndFolders"
     }
 
     /// Every privacy page Harbor opens. Switching Harbor on there can make macOS
@@ -307,7 +327,8 @@ enum Permissions {
     /// or Notes straight into Harbor's `+` picker (or reveal them in Finder) without
     /// manually hunting in hidden `~/Library` folders.
     static func openSettingsPane(_ path: String) {
-        if let url = URL(string: "x-apple.systempreferences:\(path)") {
+        let resolved = normalizedSettingsPane(path)
+        if let url = URL(string: "x-apple.systempreferences:\(resolved)") {
             PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
             stepAside()
             if !NSWorkspace.shared.open(url) { openFallback(for: path) }
@@ -322,7 +343,8 @@ enum Permissions {
     /// Opens a System Settings pane without spawning a second copy of the folder helper
     /// (used by the folder helper itself and buttons that already opened it with custom targets).
     static func openSettingsPaneOnly(_ path: String) {
-        if let url = URL(string: "x-apple.systempreferences:\(path)") {
+        let resolved = normalizedSettingsPane(path)
+        if let url = URL(string: "x-apple.systempreferences:\(resolved)") {
             PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
             stepAside()
             if !NSWorkspace.shared.open(url) { openFallback(for: path) }

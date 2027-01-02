@@ -366,7 +366,8 @@ struct OverlayView: View {
                 .padding(.top, SurfaceLayout.tabTopPadding)
         } else if model.showingQuickSettings {
             QuickSettingsView(model: model, settings: settings, setup: setup,
-                              cap: layout.pageContentCap(headerHeight: headerHeight))
+                              cap: layout.pageContentCap(headerHeight: headerHeight),
+                              preset: model.settingsPreset)
                 .padding(.top, SurfaceLayout.tabTopPadding)
         } else {
             tabBody(model.tab, wide: panelIsWide)
@@ -2007,7 +2008,7 @@ struct SourceSyncTip: View {
                 Button {
                     if let url = URL(string: BriefDetail.fullDiskAccess.url) { Permissions.openFix(url) }
                 } label: {
-                    Text("\(source.label) needs Full Disk Access. \(Permissions.fixLabel(BriefDetail.fullDiskAccess))")
+                    Text("\(source.label) needs \(PrivacyNames.fullDiskAccess). \(Permissions.fixLabel(BriefDetail.fullDiskAccess))")
                         .lineLimit(2)
                 }
                 .buttonStyle(.plain)

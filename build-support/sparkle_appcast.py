@@ -335,13 +335,13 @@ def render_appcast(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate an EdDSA-signed Sparkle appcast.xml")
-    parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--build-number", required=True)
-    parser.add_argument("--download-url", required=True)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument("--build-number")
+    parser.add_argument("--download-url")
     parser.add_argument("--minimum-macos", default="14.0")
     parser.add_argument("--release-notes-url", default=None)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--sign-update", default=None, metavar="PATH|auto",
                         help="sign with Sparkle's sign_update; 'auto' looks in SwiftPM's artifacts "
                              "and falls back to the built-in signer when none is there")
@@ -349,9 +349,29 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"with --sign-update and no {ENV_PRIVATE_KEY}: let sign_update read the Keychain")
     parser.add_argument("--public-key", default=None,
                         help="base64 SUPublicEDKey to check the signature against")
+    parser.add_argument("--print-public-key", action="store_true",
+                        help=f"derive and print the base64 SUPublicEDKey from {ENV_PRIVATE_KEY} and exit")
     args = parser.parse_args(argv)
 
     raw_key = os.environ.pop(ENV_PRIVATE_KEY, "")
+    if args.print_public_key:
+        try:
+            print(public_key_b64(raw_key))
+        except (AppcastError, ValueError) as exc:
+            print(f"APPCAST ERROR: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    missing = [flag for flag, value in (
+        ("--archive", args.archive),
+        ("--version", args.version),
+        ("--build-number", args.build_number),
+        ("--download-url", args.download_url),
+        ("--output", args.output),
+    ) if value is None]
+    if missing:
+        parser.error("the following arguments are required: " + ", ".join(missing))
+
     tool: Path | None = None
     auto = args.sign_update == "auto"
     if auto:
@@ -371,7 +391,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Skipping appcast generation: {ENV_PRIVATE_KEY} is not set.", file=sys.stderr)
         return 0
     try:
-        public_key = args.public_key or (public_key_b64(raw_key) if raw_key.strip() else None)
+        if args.public_key is not None:
+            if not args.public_key.strip():
+                raise AppcastError("SUPublicEDKey (--public-key) is empty")
+            public_key: str | None = args.public_key.strip()
+        else:
+            public_key = public_key_b64(raw_key) if raw_key.strip() else None
         signature = None
         if tool is not None:
             try:
