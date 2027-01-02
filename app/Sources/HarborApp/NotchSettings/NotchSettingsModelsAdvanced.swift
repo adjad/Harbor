@@ -267,7 +267,7 @@ struct NotchSettingsModelsAdvanced: View {
 
     private func gpuCaption(_ state: AdvancedSettingsState) -> String {
         if !state.gpuApplies { return "These limits apply only to Harbor's built-in engine." }
-        if !state.savePower { return "Save power is off in Models › Power, so no limit applies now. 0 W means no limit." }
+        if !state.savePower { return "Save power is off in Models (Power & memory), so no limit applies now. 0 W means no limit." }
         return "Harbor's work runs under these limits when other apps aren't using the GPU. 0 W means no limit."
     }
 
@@ -293,14 +293,15 @@ struct NotchSettingsModelsAdvanced: View {
 struct NotchSettingsSampling: View {
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
-    @StateObject private var advanced: AdvancedSettingsModel
+    @ObservedObject var advanced: AdvancedSettingsModel
     /// This card's first read has come back, answered or not.
     @State private var checked = false
 
-    /// `advanced` is the render fixtures' seeded model; the app always starts a fresh one.
-    init(refreshes: Bool, advanced: AdvancedSettingsModel? = nil) {
+    /// Observes the parent's `AdvancedSettingsModel` so Models › Engine & tuning doesn't
+    /// create a duplicate model or fire a second `GET /settings/advanced`.
+    init(refreshes: Bool, advanced: AdvancedSettingsModel) {
         self.refreshes = refreshes
-        _advanced = StateObject(wrappedValue: advanced ?? AdvancedSettingsModel())
+        _advanced = ObservedObject(wrappedValue: advanced)
     }
 
     var body: some View {
@@ -329,7 +330,9 @@ struct NotchSettingsSampling: View {
         }
         .task {
             guard refreshes else { return }
-            await advanced.refresh()
+            if advanced.state == nil && !advanced.loading {
+                await advanced.refresh()
+            }
             checked = true
         }
     }

@@ -329,3 +329,24 @@ def test_connection_errors_are_ours(monkeypatch):
     with pytest.raises(ContactsError) as exc:
         run(src.read())
     assert exc.value.kind == "unreachable" and "10.0.0.1" not in str(exc.value)
+
+
+def test_tls_context_uses_certifi_bundle_and_falls_back_when_absent(monkeypatch):
+    calls = []
+    real_create = carddav.ssl.create_default_context
+
+    def spy_create(*, cafile=None, **kwargs):
+        ctx = real_create(cafile=cafile, **kwargs)
+        calls.append(cafile)
+        return ctx
+
+    monkeypatch.setattr(carddav.ssl, "create_default_context", spy_create)
+    src = carddav.CardDavSource(URL, "sam")
+    src._tls_context()
+    assert carddav.certifi is not None
+    assert calls == [carddav.certifi.where()]
+
+    calls.clear()
+    monkeypatch.setattr(carddav, "certifi", None)
+    src._tls_context()
+    assert calls == [None]

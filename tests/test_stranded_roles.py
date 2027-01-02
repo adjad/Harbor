@@ -52,6 +52,14 @@ def test_the_pre_release_folder_counts_as_the_tuned_gemma(engine):
     assert _resolved()["fast"] == PRE
 
 
+def test_legacy_v9_rescues_stranded_roles_and_wisp_wins_when_both_present(engine):
+    v9 = catalog.GEMMA_E4B_HARBOR_V9.id
+    engine(v9)
+    assert _resolved()["agent"] == v9
+    engine(TUNED)
+    assert _resolved()["agent"] == TUNED
+
+
 def test_an_8gb_mac_with_only_e2b_moves_the_base_roles_to_it(engine):
     engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
     assert _resolved()["agent"] == catalog.GEMMA_E2B_MTP.id

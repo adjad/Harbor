@@ -24,7 +24,8 @@ from service.setup.hardware import Hardware, current_hardware, detect_hardware
 Q6, Q5, Q4 = "Ling-3.0-tiny-oQ6e", "Ling-3.0-tiny-oQ5e", "Ling-3.0-tiny-oQ4e"
 GEMMA = "gemma-4-E4B-it-oQ4e-mtp"
 G = GEMMA
-TUNED = catalog.GEMMA_E4B_HARBOR.id   # Harbor's default tuned Gemma (Gemma-Harbor-v9)
+TUNED = catalog.GEMMA_E4B_HARBOR.id   # Harbor's default tuned Gemma (Gemma-Wisp)
+V9 = catalog.GEMMA_E4B_HARBOR_V9.id   # Legacy 0.2.4 Gemma Harbor v9 (kept)
 PRE = "gemma-4-E4B-it-r5-step-01800-oQ4e-mtp"   # its pre-release folder name
 MELLUM = "Mellum2.1-12B-A2.5B-Thinking-Wisp-R1-merged-oQ4e"
 E2B = "gemma-4-E2B-it-oQ4e-mtp"   # Gemma 4 E2B, Harbor's model for 8 GB Macs
@@ -1156,12 +1157,16 @@ def test_status_says_when_a_remote_provider_answers(monkeypatch):
 
 
 def test_the_pre_release_folder_is_gemma_harbor_and_never_offered_again():
-    # Legacy pre-release folder (Wisp r5) keeps working while offering the upgrade to v9;
-    # once v9 itself is installed, no second download is offered.
+    # The same weights as Gemma-Wisp under their pre-release name: no second 5.6 GB download.
     for installed in ([PRE], [PRE, GEMMA], [GEMMA, PRE, Q4]):
         rec = catalog.recommend(24, installed)
-        assert rec["use"] == PRE and rec["get"] == TUNED, installed
-    for installed in ([TUNED], [TUNED, GEMMA], [TUNED, PRE]):
+        assert rec["use"] == PRE and rec["get"] is None, installed
+    # Legacy 0.2.4 installs with Gemma-Harbor-v9 keep working while offering Gemma-Wisp;
+    # once Gemma-Wisp itself is installed, no second download is offered.
+    for installed in ([V9], [V9, GEMMA]):
+        rec = catalog.recommend(24, installed)
+        assert rec["use"] == V9 and rec["get"] == TUNED, installed
+    for installed in ([TUNED], [TUNED, GEMMA], [TUNED, V9], [TUNED, PRE]):
         rec = catalog.recommend(24, installed)
         assert rec["use"] == TUNED and rec["get"] is None, installed
     rec = catalog.recommend(24, [GEMMA])
@@ -1210,7 +1215,7 @@ def test_simulated_memory_only_ever_lowers_the_reading(monkeypatch):
 
 def test_qualified_external_local_provider_unlocks_setup_without_managed_download(monkeypatch):
     """Skip local download — connecting a tool-qualified Ollama / LM Studio app
-    for `agent` (or full roles) makes Harbor ready without downloading the 5.3 GB
+    for `agent` (or full roles) makes Harbor ready without downloading the 5.6 GB
     managed model, while keeping remote_only False (it runs on this Mac)."""
     import service.config as config
 

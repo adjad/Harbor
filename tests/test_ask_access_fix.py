@@ -283,24 +283,27 @@ def test_the_task_executor_carries_the_fix():
 def test_contacts_waiting_on_messages_names_full_disk_access(monkeypatch):
     """The setup window offers Contacts only once Messages can be read, so
     'Click Allow next to Contacts' would point at a button that isn't there."""
+    from service import hostplatform
     from service.tools import imessage_tools as M
     monkeypatch.setattr(M, "_contacts_not_allowed", True)
     monkeypatch.setattr(M, "_name_handles", {})
     monkeypatch.setattr(M, "messages_unavailable_kind", lambda: "full_disk_access")
     noted, _ = access_needed.start()
     answer = asyncio.run(M.lookup_contact("Mom"))
-    assert "Harbor can't read Contacts yet" in answer and "Privacy & Security > Full Disk Access" in answer
+    pane = hostplatform.files_access_name()
+    assert "Harbor can't read Contacts yet" in answer and f"Privacy & Security > {pane}" in answer
     assert "Allow next to Contacts" not in answer
     assert noted == [{"source": "messages", "kind": "full_disk_access"}]
 
 
 def test_unreadable_browser_history_names_the_place_without_a_button(monkeypatch):
+    from service import hostplatform
     from service.assistant import sync_status
     from service.tools import browser_history_tools as B
     monkeypatch.setattr(B, "browser_history_sync_state", lambda: "unavailable")
     noted, _ = access_needed.start()
     with patch.object(sync_status, "ensure_sources", new_callable=AsyncMock, return_value=_readiness()):
         answer = asyncio.run(B.search_browser_history_impl("recipes"))
-    assert "Privacy & Security > Full Disk Access" in answer
+    assert f"Privacy & Security > {hostplatform.files_access_name()}" in answer
     # A missing browser looks the same to the reader, so no fix is offered.
     assert noted == []

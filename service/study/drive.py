@@ -50,9 +50,9 @@ try:                         # the store's cut, so a streamed export stops where
 except ImportError:          # an older store without sources
     SOURCE_CHARS = 400_000
 
-NOT_CONNECTED = "Connect Google in Settings ▸ Privacy to add your Docs and Slides."
-NO_DRIVE = "Reconnect Google in Settings ▸ Privacy and allow Drive to add your Docs and Slides."
-EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Privacy."
+NOT_CONNECTED = "Connect Google in Settings ▸ Accounts to add your Docs and Slides."
+NO_DRIVE = "Reconnect Google in Settings ▸ Accounts and allow Drive to add your Docs and Slides."
+EXPIRED = "Google sign-in expired. Reconnect in Settings ▸ Accounts."
 UNREACHABLE = "Harbor couldn't reach Google Drive. Check your connection and try again."
 TIMED_OUT = "Google Drive took too long to answer. Try again in a moment."
 DRIVE_OFF = ("Google Drive isn't turned on for Harbor's Google project yet. Turn on the Google Drive API "

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ApplicationServices
 import SQLite3
 
 /// Reads the WhatsApp Mac app's own message store, the way MessagesReader reads
@@ -96,7 +97,9 @@ final class WhatsAppReader {
         }
         // Accessibility too: the service refuses sends on the last answer posted,
         // so a grant is posted at the next tick, not at the 5-minute read.
-        let signature = "\(state.revision)|\(state.selectedCount)|\(AXIsProcessTrusted())|"
+        let access = Self.accessibilityStatus()
+        let accessToken = access.map { $0 ? "1" : "0" } ?? "unknown"
+        let signature = "\(state.revision)|\(state.selectedCount)|\(accessToken)|"
             + WhatsAppStore.fileSignature(dbPath)
         if !force && signature == lastSignature && Date().timeIntervalSince(lastReadAt) < Self.fullReadEvery {
             return
@@ -141,6 +144,28 @@ final class WhatsAppReader {
         return Set(ids)
     }
 
+    /// Accessibility status for WhatsApp sending, compiled standalone without `Permissions.swift`:
+    /// - `true` when global Accessibility is granted, or (on macOS 27.3+) WhatsApp is running
+    ///   and per-app System & App Protection Override allows reading it.
+    /// - `nil` on macOS 27.3+ when global trust is off and WhatsApp isn't running, so
+    ///   `accessibility` is omitted and `WhatsAppSender` performs the live check when WhatsApp opens.
+    /// - `false` otherwise.
+    static func accessibilityStatus() -> Bool? {
+        if AXIsProcessTrusted() { return true }
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let hasPerAppOverride = v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)
+        guard hasPerAppOverride else { return false }
+        guard let pid = NSRunningApplication
+            .runningApplications(withBundleIdentifier: WhatsAppStore.bundleID)
+            .first?.processIdentifier, pid > 0 else {
+            return nil
+        }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.35)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute as CFString, &role) == .success
+    }
+
     /// True when the service answered (any 2xx), so the next tick can skip.
     static func post(_ outcome: WhatsAppStore.ReadOutcome) async -> Bool {
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("platforms/whatsapp/sync"))
@@ -148,7 +173,7 @@ final class WhatsAppReader {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 30
         guard let body = try? JSONSerialization.data(withJSONObject: WhatsAppStore.syncBody(
-            outcome, installed: WhatsAppStore.isInstalled(), accessibility: AXIsProcessTrusted())) else { return false }
+            outcome, installed: WhatsAppStore.isInstalled(), accessibility: Self.accessibilityStatus())) else { return false }
         req.httpBody = body
         guard let (_, response) = try? await URLSession.shared.data(for: req),
               let status = (response as? HTTPURLResponse)?.statusCode else { return false }
@@ -160,8 +185,16 @@ final class WhatsAppReader {
 struct WhatsAppReadFailure: Equatable {
     enum Kind: String { case fullDiskAccess = "full_disk_access", missing, transient, unreadable }
 
-    static let fullDiskAccessReason = "Harbor needs Full Disk Access to read WhatsApp. Open System Settings "
-        + "\u{2192} Privacy & Security \u{2192} Full Disk Access and turn on Harbor."
+    private static var diskAccessName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
+    static var fullDiskAccessReason: String {
+        "Harbor needs \(diskAccessName) to read WhatsApp. Open System Settings "
+            + "\u{2192} Privacy & Security \u{2192} \(diskAccessName) and turn on Harbor."
+    }
     static let missingReason = "WhatsApp's chats weren't found on this Mac. Install WhatsApp for Mac, "
         + "sign in, and open it once."
 
@@ -520,19 +553,21 @@ enum WhatsAppStore {
 
     /// The JSON body for POST /platforms/whatsapp/sync. A failure carries no chat
     /// list, so the service keeps the known chats and the selection.
-    static func syncBody(_ outcome: ReadOutcome, installed: Bool, accessibility: Bool) -> [String: Any] {
+    static func syncBody(_ outcome: ReadOutcome, installed: Bool, accessibility: Bool?) -> [String: Any] {
         switch outcome {
         case .success(let chats, let records, let complete):
             // Complete only when readChats left nothing out at its cap: then a
             // picked chat missing from it is really gone (it is kept, marked not
             // found, for the owner to remove). A cut list never marks anything.
+            var diagnostics: [String: Any] = ["available": true, "count": records.count, "chats": chats.count,
+                                              "installed": installed]
+            if let accessibility { diagnostics["accessibility"] = accessibility }
             return ["records": records.map(\.wire), "channels": chats.map(\.wire), "channels_complete": complete,
-                    "diagnostics": ["available": true, "count": records.count, "chats": chats.count,
-                                    "installed": installed, "accessibility": accessibility]]
+                    "diagnostics": diagnostics]
         case .failure(let failure):
             var diagnostics = failure.diagnostics
             diagnostics["installed"] = installed
-            diagnostics["accessibility"] = accessibility
+            if let accessibility { diagnostics["accessibility"] = accessibility }
             return ["records": [Any](), "diagnostics": diagnostics]
         }
     }

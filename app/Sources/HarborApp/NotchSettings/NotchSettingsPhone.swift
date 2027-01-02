@@ -270,7 +270,7 @@ struct NotchSettingsPhone: View {
                 NotchSettingsRow("No paired phones",
                                  help: "Paired iPhones appear here once you scan a code.",
                                  detailLines: nil) {
-                    Text("Tap Pair New iPhone above to connect your iPhone over encrypted local Wi-Fi.")
+                    Text("Tap Pair New iPhone above to connect your iPhone over encrypted local Wi-Fi, iCloud, or optional Tailscale.")
                 }
             } else {
                 ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
@@ -301,7 +301,7 @@ struct NotchSettingsPhone: View {
             )
         } else {
             NotchSettingsRow(device.name,
-                             help: "Paired iPhone with access to Harbor over Tailscale.",
+                             help: "Paired iPhone with access to Harbor over encrypted local Wi-Fi, iCloud, or optional Tailscale.",
                              detailLines: nil) {
                 Text(device.statusLine)
                     .foregroundStyle(device.unused90Days ? Theme.warn : Theme.textSecondary)
@@ -353,9 +353,16 @@ struct NotchSettingsPhone: View {
 
     private func gatewayDetailLine(running: Bool) -> String {
         if running {
-            let scheme = status.gatewayScheme ?? (status.gatewayTransport == "lan" ? "https" : "http")
+            let scheme = status.gatewayScheme ?? (status.gatewayTransport == "lan" || status.gatewayTransport == "lan+tailscale" ? "https" : "http")
             let host = status.gatewayHost ?? status.lanIP ?? status.tailscaleName ?? status.tailscaleIP ?? "local"
-            let label = status.gatewayTransport == "lan" ? "Pinned TLS" : "Tailscale"
+            let label: String = {
+                switch status.gatewayTransport {
+                case "lan": return "Pinned TLS"
+                case "lan+tailscale": return "Wi-Fi + Tailscale · Pinned TLS"
+                case "icloud": return "iCloud"
+                default: return "Tailscale"
+                }
+            }()
             return "Listening on \(scheme)://\(host):\(status.gatewayPort) (\(label))"
         }
         if status.hasPairedDevices {
@@ -412,7 +419,7 @@ struct NotchSettingsPhone: View {
         notice = nil
         defer { pairingBusy = false }
 
-        // Ensure the bundled Tailscale-bound gateway is running before showing the QR code.
+        // Ensure the phone gateway is running before showing the QR code.
         if !(status.gatewayRunning || gatewayManager.managedRunning) {
             _ = await gatewayManager.startIfNeeded()
         }

@@ -3871,7 +3871,7 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertEqual(row["state"], "expired")
         self.assertTrue(row["expired"])
         self.assertFalse(row["fresh"])
-        self.assertEqual(row["last_error"], "Google sign-in expired. Reconnect in Settings ▸ Privacy.")
+        self.assertEqual(row["last_error"], "Google sign-in expired. Reconnect in Settings ▸ Accounts.")
         other = next(r for r in G.status()["accounts"] if r["email"] == JUDGE)
         self.assertFalse(other["expired"])
         self.assertNotEqual(other["state"], "expired")
@@ -3925,7 +3925,7 @@ class BuiltInGoogleClient(unittest.TestCase):
         self.assertNotIn(ME, kwargs["dedupe_key"], "the key outlives the notice's words")
         self.assertEqual(kwargs["dedupe_key"], signin_expired_key(ME, 1700000000))
         self.assertEqual(event["title"] + ". " + event["body"],
-                         "Google sign-in expired. Reconnect in Settings ▸ Privacy.")
+                         "Google sign-in expired. Reconnect in Settings ▸ Accounts.")
 
 
 

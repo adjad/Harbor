@@ -1417,12 +1417,18 @@ def collect_evidence(store, state, day, timezone, *, now):
             # user to the wrong setting.
             if messages_unavailable_kind() == "full_disk_access":
                 blocked = "full_disk_access"
+        from service import hostplatform
+        blocked_detail = (
+            "Messages need Files & Folders access."
+            if hostplatform.uses_files_and_folders()
+            else "Messages need Full Disk Access."
+        )
         skipped = message_coverage.get("skipped", 0)
         result["messages"] = dict(ready=ready, records=records, inspected=min(100, len(rows)),
             omitted=max(0, len(rows) - 100) + (skipped if type(skipped) is int else 0),
             detail=("Current-launch cached conversations; cache publication age and exhaustive coverage unknown. "
                     + f"Feed reports {skipped} skipped, {message_coverage.get('truncated', 0)} shortened and {message_coverage.get('malformed', 0)} malformed records.") if ready else
-                   "Messages need Full Disk Access." if blocked else
+                   blocked_detail if blocked else
                    "Messages unavailable or still syncing.")
         if blocked:
             result["messages"]["blocked"] = blocked

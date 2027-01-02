@@ -823,7 +823,7 @@ def route_arguments(schema: dict, args: dict) -> dict | str:
     allowed = enabled_accounts()
     if not allowed:
         return ("(no Google account is connected for Google tools. "
-                "Connect one in Settings ▸ Privacy.)")
+                "Connect one in Settings ▸ Accounts.)")
     asked = str(args.get("user_google_email") or "").strip().lower()
     if asked in allowed:
         return {**args, "user_google_email": asked}

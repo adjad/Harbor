@@ -513,9 +513,14 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           && unsynced.map(\.text) == ["Reading your calendar…", "Mail hasn't been checked yet",
                                       "Messages haven't been checked yet", "The week ahead hasn't loaded yet"],
           "unread sources keep the four rows, dim: \(unsynced.map(\.text))")
+    let diskAccess: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }()
     let noAccess = DT.briefLines(calendar: light, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
                                           soon: .nothing)[2]
-    check(noAccess.text == "Texts need Full Disk Access" && !noAccess.muted, "missing Full Disk Access is said plainly, not 'not checked yet'")
+    check(noAccess.text == "Texts need \(diskAccess)" && !noAccess.muted, "missing \(diskAccess) is said plainly, not 'not checked yet'")
     check(DT.briefLines(calendar: light, mail: (ready: true, needing: [
         BriefNeed(title: "Office hours", sender: "John", received: 2), BriefNeed(title: "Canceled: Office hours", sender: "John", received: 1)]),
         texts: nil, soon: .nothing)[1].text == "Canceled: John · Office hours ×2", "a cancellation isn't hidden by its original")
@@ -559,8 +564,8 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           && overviewed[2].text == "Mostly family check-ins · 1 waiting on you",
           "MAIL and TEXTS rows with overviews: \(overviewed[1].text) / \(overviewed[2].text)")
     check(DT.briefLines(calendar: nil, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
-                                 textsOverview: "Quiet", soon: .nothing)[2].text == "Texts need Full Disk Access",
-          "Full Disk Access wins over an overview")
+                                 textsOverview: "Quiet", soon: .nothing)[2].text == "Texts need \(diskAccess)",
+          "\(diskAccess) wins over an overview")
     check(described[2].text == "Jo and Mom are waiting on you" && !described[2].text.contains("dinner"),
           "TEXTS names who is waiting, newest first: \(described[2].text)")
     check(DT.briefLines(calendar: light, mail: nil, texts: nil, soon: .item(title: "nothing", when: "Fri", source: "reminders"))[3]

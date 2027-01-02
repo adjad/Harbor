@@ -87,11 +87,16 @@ enum MailMemoryChecks {
         check(model.readError == nil, "no error recorded, none shown")
         replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": "no_mail_index", "last_error_at": 1234.0]])]
         await model.refresh()
-        check(model.readError?.contains("Apple Mail isn't set up") == true && model.readError?.contains("Full Disk Access") == false,
-              "no index says Mail has no account, not Full Disk Access: \(model.readError ?? "nil")")
-        check(MailSuggestion.readError(["health": ["last_error": "no_mail_access"]])?.contains("Full Disk Access") == true
+        let diskAccess: String = {
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+                ? "Files & Folders" : "Full Disk Access"
+        }()
+        check(model.readError?.contains("Apple Mail isn't set up") == true && model.readError?.contains(diskAccess) == false,
+              "no index says Mail has no account, not \(diskAccess): \(model.readError ?? "nil")")
+        check(MailSuggestion.readError(["health": ["last_error": "no_mail_access"]])?.contains(diskAccess) == true
               && MailSuggestion.readError(["health": ["last_error": "no_mail_access"]])?.contains("quit Harbor and open it again") == true,
-              "a refused Mail folder points at Full Disk Access and a reopen")
+              "a refused Mail folder points at \(diskAccess) and a reopen")
         replies = [(200, ["mode": "live", "suggestions": [], "health": ["last_error": NSNull(), "last_ok_at": 1300.0]])]
         await model.refresh()
         check(model.readError == nil, "a later good read clears it")
@@ -307,7 +312,7 @@ enum MailMemoryChecks {
               && requests[requests.count - 2].value(forHTTPHeaderField: "Content-Type") == "application/json",
               "Try again posts the retry first")
         check(requests[requests.count - 1].url?.path == "/assistant/mail_memory" && counts.checkFailed
-              && counts.readError?.contains("Full Disk Access") == true, "then reloads and shows the new reason")
+              && counts.readError?.contains(diskAccess) == true, "then reloads and shows the new reason")
         replies = [(404, [:]), (200, ["mode": "live", "suggestions": []])]
         await counts.retry(settle: 0)
         check(!counts.checkFailed, "an older service without the retry route still reloads")

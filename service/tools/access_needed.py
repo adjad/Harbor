@@ -27,6 +27,30 @@ _PANE = "System Settings > Privacy & Security > "
 _IN_HARBOR = "Harbor's Settings > Privacy > Mac permissions > Review"
 
 # The exact place that fixes each kind, in a sentence the model can pass on.
+def _mac_how() -> dict[str, str]:
+    from service import hostplatform
+    if hostplatform.uses_files_and_folders():
+        fda_place = hostplatform.files_access_path(">")
+        fda_fix = f"Grant Harbor folder access in {fda_place}."
+        mail_closed = f"Open Mail, or grant Harbor folder access in {fda_place}."
+        notes_closed = f"Open Notes, or grant Harbor folder access in {fda_place}."
+    else:
+        fda_fix = f"Turn Harbor on in {_PANE}Full Disk Access."
+        mail_closed = f"Open Mail, or turn Harbor on in {_PANE}Full Disk Access."
+        notes_closed = f"Open Notes, or turn Harbor on in {_PANE}Full Disk Access."
+    return {
+        "calendar_access": f"Click Allow next to Calendar in {_IN_HARBOR}, or turn Harbor on in {_PANE}Calendars.",
+        "reminders_access": f"Click Allow next to Reminders in {_IN_HARBOR}, or turn Harbor on in {_PANE}Reminders.",
+        "contacts_access": f"Click Allow next to Contacts in {_IN_HARBOR}, or turn Harbor on in {_PANE}Contacts.",
+        "full_disk_access": fda_fix,
+        "mail_closed": mail_closed,
+        "notes_closed": notes_closed,
+        "mail_automation": f"Click Allow next to Mail & Notes in {_IN_HARBOR}, or turn on Mail for Harbor in {_PANE}Automation.",
+        "mail_not_configured": "Add an account in System Settings > Internet Accounts.",
+        "no_accounts": "Add an account in System Settings > Internet Accounts.",
+    }
+
+
 _HOW = {
     "calendar_access": f"Click Allow next to Calendar in {_IN_HARBOR}, or turn Harbor on in {_PANE}Calendars.",
     "reminders_access": f"Click Allow next to Reminders in {_IN_HARBOR}, or turn Harbor on in {_PANE}Reminders.",
@@ -76,7 +100,7 @@ def need(source: str, kind: str) -> str:
     failed for another reason, or no kind at all) notes nothing and returns "",
     so a passing failure never offers a permission button."""
     from service import hostplatform
-    how = _LINUX_HOW if hostplatform.IS_LINUX else _HOW
+    how = _LINUX_HOW if hostplatform.IS_LINUX else _mac_how()
     if kind not in how:
         return ""
     collected = _noted.get()

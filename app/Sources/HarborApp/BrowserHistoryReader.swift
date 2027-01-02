@@ -229,6 +229,14 @@ final class BrowserHistoryReader {
     /// failing the read at once.
     static let busyTimeoutMs: Int32 = 2000
 
+    /// The disk/folder permission's name on this Mac (matches `PrivacyNames.fullDiskAccess`,
+    /// inlined so `native/privacy-sync-compile` compiles standalone without `PrivacyNames.swift`).
+    private static var diskAccessName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 4))
+            ? "Files & Folders" : "Full Disk Access"
+    }
+
     private func readBrowsers() -> [String: Any] {
         let home = NSHomeDirectory() as NSString
         guard isEnabled else { return [:] }
@@ -239,7 +247,7 @@ final class BrowserHistoryReader {
         func entry(_ rows: [String]?) -> [String: Any] {
             ["lines": rows?.joined(separator: "\n") ?? "",
              "diagnostics": ["available": rows != nil,
-                             "reason": rows == nil ? "History unavailable (Full Disk Access or browser missing)" : ""]]
+                             "reason": rows == nil ? "History unavailable (\(Self.diskAccessName) or browser missing)" : ""]]
         }
         return ["safari": entry(safari), "chrome": entry(chrome)]
     }
@@ -330,6 +338,51 @@ final class BrowserHistoryReader {
         return Array(merged.prefix(limit))
     }
 
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain &&
+            (ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError) {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    /// Streams raw bytes into a fresh `0o600` file via `FileHandle` rather than
+    /// `FileManager.copyItem`, avoiding propagating `com.apple.macl` xattrs from
+    /// Chrome's container onto the temp copy.
+    private static func streamCopy(from sourcePath: String, to destination: URL,
+                                   fileManager: FileManager, ignoreMissing: Bool) throws {
+        let reader: FileHandle
+        do {
+            reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: sourcePath))
+        } catch {
+            if ignoreMissing && isMissingFileError(error) { return }
+            throw error
+        }
+        defer { try? reader.close() }
+        guard fileManager.createFile(atPath: destination.path, contents: nil,
+                                     attributes: [.posixPermissions: 0o600]) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        }
+        let writer = try FileHandle(forWritingTo: destination)
+        defer { try? writer.close() }
+        let chunkSize = 256 * 1024
+        while true {
+            let chunk: Data? = try autoreleasepool {
+                try reader.read(upToCount: chunkSize)
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            try writer.write(contentsOf: chunk)
+        }
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+
     /// A private copy of a Chrome History file and its journal or WAL, if any, in a
     /// fresh owner-only folder in this user's temporary directory; returns the folder,
     /// which the caller deletes. The shared-memory index (-shm) is not copied: SQLite
@@ -343,14 +396,12 @@ final class BrowserHistoryReader {
         } catch { return nil }
         let copy = dir.appendingPathComponent("History")
         do {
-            try fileManager.copyItem(at: URL(fileURLWithPath: path), to: copy)
-            for suffix in ["-journal", "-wal"] where fileManager.fileExists(atPath: path + suffix) {
-                try fileManager.copyItem(at: URL(fileURLWithPath: path + suffix),
-                                         to: URL(fileURLWithPath: copy.path + suffix))
-            }
-            for file in (try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? [] {
-                try fileManager.setAttributes([.posixPermissions: 0o600],
-                                              ofItemAtPath: dir.appendingPathComponent(file).path)
+            try streamCopy(from: path, to: copy, fileManager: fileManager, ignoreMissing: false)
+            for suffix in ["-journal", "-wal"] {
+                try streamCopy(from: path + suffix,
+                               to: URL(fileURLWithPath: copy.path + suffix),
+                               fileManager: fileManager,
+                               ignoreMissing: true)
             }
         } catch {
             try? fileManager.removeItem(at: dir)

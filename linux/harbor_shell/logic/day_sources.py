@@ -60,7 +60,7 @@ class UncheckedMail:
             return self._unlock() + ("" if others.is_empty else " " + (others.detail if self.reconnect else others.sentence))
         if not self.reconnect:
             return "Harbor will show that mail once it has checked."
-        fix = f"Reconnect {'it' if len(self.reconnect) == 1 else 'them'} in Harbor's Settings > Privacy so Harbor can read that mail."
+        fix = f"Reconnect {'it' if len(self.reconnect) == 1 else 'them'} in Harbor's Settings > Accounts so Harbor can read that mail."
         return fix if not self.syncing else fix + f" Harbor hasn't finished checking {self.list(self.syncing)} yet."
 
     @property

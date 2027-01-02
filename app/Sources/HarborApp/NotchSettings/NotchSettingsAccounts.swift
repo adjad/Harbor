@@ -13,6 +13,7 @@ struct NotchSettingsAccounts: View {
     @StateObject private var google: GoogleAccountModel
     @State private var page: NotchAccountsPage
     @State private var openGoogleAdvanced: Bool
+    @State private var browserLinkAvailable = false
 
     @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
@@ -70,9 +71,24 @@ struct NotchSettingsAccounts: View {
         }
         .task {
             guard refreshes else { return }
+            async let browserAvailable = Self.fetchBrowserLinkAvailable()
             await apps.refresh()
             await google.refresh()
+            browserLinkAvailable = await browserAvailable
         }
+    }
+
+    private static func fetchBrowserLinkAvailable() async -> Bool {
+        var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("browser/pairing/status"))
+        req.timeoutInterval = 5
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return false
+        }
+        return obj["available"] as? Bool ?? false
     }
 
     @ViewBuilder private var overview: some View {
@@ -91,8 +107,10 @@ struct NotchSettingsAccounts: View {
             delegateRow
             NotchSettingsChrome.hairline
             phoneRow
-            NotchSettingsChrome.hairline
-            browserRow
+            if browserLinkAvailable {
+                NotchSettingsChrome.hairline
+                browserRow
+            }
         }
     }
 
@@ -166,8 +184,8 @@ struct NotchSettingsAccounts: View {
 
     private var phoneRow: some View {
         NotchSettingsRow("iPhone companion",
-                         help: "Pair your iPhone with a QR code over Tailscale and manage paired devices.") {
-            Text("Tailscale status, QR pairing & paired devices")
+                         help: "Pair your iPhone with a QR code over encrypted local Wi-Fi, iCloud, or optional Tailscale, and manage paired devices.") {
+            Text("Wi-Fi, iCloud & Tailscale status, QR pairing & paired devices")
         } control: {
             NotchSettingsChrome.pill("Manage") { page = .phone }
                 .accessibilityLabel("Manage iPhone companion")

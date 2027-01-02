@@ -44,7 +44,7 @@ struct NotchSettingsPrivacySources: View {
 
     static let linkedAccountsLine = "Harbor reads permitted Mail and Calendar accounts configured in macOS. "
         + "Mail’s local cache can be out of date while Mail is closed. "
-        + "Connect each Google inbox directly under Google accounts in Settings ▸ Privacy to see its last successful refresh. "
+        + "Connect each Google inbox directly under Google accounts in Settings ▸ Accounts to see its last successful refresh. "
         + "Other native accounts can be added in Internet Accounts settings."
 
     static let writingStyleTitle = "Write reply drafts in my style"
@@ -108,7 +108,7 @@ struct NotchSettingsPrivacySources: View {
                     ProtectedFolderHelperController.shared.show(targets: [.safari, .chrome])
                     Permissions.openSettingsPaneOnly(Permissions.fullDiskAccessPane)
                 }
-                .help("Opens Harbor's folder helper for Safari and Chrome history folders beside Files & Folders")
+                .help("Opens Harbor's folder helper for Safari and Chrome history folders beside \(PrivacyNames.fullDiskAccess)")
             }
             .padding(.horizontal, NotchSettingsChrome.inset).padding(.bottom, 8)
         }

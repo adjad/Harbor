@@ -20,10 +20,10 @@ enum SettingsDefaultsResetter {
                 return "Reset \(localResetCount) local settings to defaults. Harbor's service wasn't checked, so service-backed switches were left unchanged."
             }
             if serviceUnconfirmedCount > 0 {
-                return "Reset \(localResetCount) local settings and sent \(serviceConfirmedCount) service updates, but \(serviceUnconfirmedCount) service \(serviceUnconfirmedCount == 1 ? "setting" : "settings") couldn't be confirmed."
+                return "Reset \(localResetCount) local settings and confirmed \(serviceConfirmedCount) service \(serviceConfirmedCount == 1 ? "update" : "updates"), but \(serviceUnconfirmedCount) service \(serviceUnconfirmedCount == 1 ? "setting" : "settings") couldn't be confirmed."
             }
             if serviceConfirmedCount > 0 {
-                return "Reset \(localResetCount) local settings and sent \(serviceConfirmedCount) service updates. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
+                return "Reset \(localResetCount) local settings and confirmed \(serviceConfirmedCount) service \(serviceConfirmedCount == 1 ? "update" : "updates"). Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
             }
             return "Reset \(localResetCount) local settings to defaults. Accounts, API keys, paired phones, Vault, memories, and standing rules were kept."
         }
@@ -32,9 +32,9 @@ enum SettingsDefaultsResetter {
     static let confirmTitle = "Reset all settings to defaults?"
     static let confirmMessage =
         "Puts toggleable preferences back to their defaults: text size, voice replies, speaking rate, "
-        + "extra tabs, Ask shortcut, calendar sync (off), browser history (off), Reply details (off), "
-        + "human-sounding replies (off), AI mail line (off), attachment background reading (off), "
-        + "Save power (on), Save memory (on), idle unload (5m), sampling overrides (model defaults), "
+        + "extra tabs, Ask shortcut, ambient shortcuts (on), calendar sync (off), browser history (off), "
+        + "Reply details (off), human-sounding replies (off), AI mail line (off), attachment background "
+        + "reading (off), Save power (on), Save memory (on), idle unload (5m), sampling overrides (model defaults), "
         + "automatic updates (on), Full access (off), Act for me (off), and Brief refresh schedule (Automatic).\n\n"
         + "Your Google accounts, Slack/Discord/WhatsApp connections, paired iPhones, API keys, Keychain "
         + "secrets, Encrypted vault, memories, standing rules, phone number, and privacy opt-outs "
@@ -67,6 +67,12 @@ enum SettingsDefaultsResetter {
         defaults.set(false, forKey: BrowserHistoryReader.enabledKey)
         defaults.set(false, forKey: DayCalendarSyncSettings.enabledKey)
         count += 2
+
+        // Restore ambient zero-prompt shortcuts back to their default ON state.
+        defaults.set(true, forKey: AmbientShortcutSettings.replyKey)
+        defaults.set(true, forKey: AmbientShortcutSettings.summarizeKey)
+        defaults.set(true, forKey: AmbientShortcutSettings.proofreadKey)
+        count += 3
 
         if postNotifications {
             NotificationCenter.default.post(name: .harborWildcardTabsChanged, object: nil)
@@ -102,6 +108,7 @@ enum SettingsDefaultsResetter {
         await ActForMeModel.shared.refresh()
         await settings.refreshSaveWhenAway()
         await settings.refreshSaveMemory()
+        let idleConfirmed = await settings.refreshIdleMinutes()
         await settings.refreshHumanizer()
         await settings.refreshMailDraftedLine()
         await settings.refreshAttachmentBackground()
@@ -110,55 +117,83 @@ enum SettingsDefaultsResetter {
         var unconfirmed = 0
 
         if settings.fullAccess == true {
-            settings.setFullAccess(false)
-            confirmed += 1
+            if await settings.requestFullAccess(false) == false {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.fullAccess == nil {
             unconfirmed += 1
         }
 
         if ActForMeModel.shared.state?.enabled == true {
-            ActForMeModel.shared.set(false)
-            confirmed += 1
+            if await ActForMeModel.shared.setAndConfirm(false) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if ActForMeModel.shared.state == nil {
             unconfirmed += 1
         }
 
         if settings.saveWhenAway == false {
-            settings.setSaveWhenAway(true)
-            confirmed += 1
+            if await settings.setSaveWhenAwayAndConfirm(true) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.saveWhenAway == nil {
             unconfirmed += 1
         }
 
         if settings.saveMemory == false {
-            settings.setSaveMemory(true)
-            confirmed += 1
+            if await settings.setSaveMemoryAndConfirm(true) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.saveMemory == nil {
             unconfirmed += 1
         }
 
-        if settings.idleMinutes != idleMinutesDefault {
-            settings.setIdleMinutes(idleMinutesDefault)
-            confirmed += 1
+        if idleConfirmed {
+            if settings.idleMinutes != idleMinutesDefault {
+                if await settings.setIdleMinutesAndConfirm(idleMinutesDefault) {
+                    confirmed += 1
+                } else {
+                    unconfirmed += 1
+                }
+            }
+        } else {
+            unconfirmed += 1
         }
 
         if settings.humanizerEnabled == true {
-            settings.setHumanizerEnabled(false)
-            confirmed += 1
+            if await settings.setHumanizerEnabledAndConfirm(false) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.humanizerEnabled == nil {
             unconfirmed += 1
         }
 
         if settings.mailDraftedLine == true {
-            settings.setMailDraftedLine(false)
-            confirmed += 1
+            if await settings.setMailDraftedLineAndConfirm(false) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.mailDraftedLine == nil {
             unconfirmed += 1
         }
 
         if settings.attachmentBackground?.enabled == true {
-            settings.setAttachmentBackground(false)
-            confirmed += 1
+            if await settings.setAttachmentBackgroundAndConfirm(false) {
+                confirmed += 1
+            } else {
+                unconfirmed += 1
+            }
         } else if settings.attachmentBackground == nil {
             unconfirmed += 1
         }
@@ -168,8 +203,11 @@ enum SettingsDefaultsResetter {
         await advanced.refresh()
         if let advState = advanced.state {
             if advState.temperature != nil || advState.topP != nil || advState.topK != nil {
-                advanced.resetSampling()
-                confirmed += 1
+                if await advanced.resetSamplingAndConfirm() {
+                    confirmed += 1
+                } else {
+                    unconfirmed += 1
+                }
             }
         } else {
             unconfirmed += 1

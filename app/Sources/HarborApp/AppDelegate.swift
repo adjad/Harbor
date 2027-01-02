@@ -646,11 +646,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepBack() }
         }
-        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Privacy, where Google accounts are.
+        // The Brief's Gmail reconnect link (BriefFix.open): settings, on Accounts › Google.
         NotificationCenter.default.addObserver(
             forName: .harborOpenSettings, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.showSettingsInNotch(section: .privacy) }
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let route: QuickSettingsRoute
+                if let explicit = note.object as? QuickSettingsRoute {
+                    route = explicit
+                } else if let explicit = note.userInfo?["route"] as? QuickSettingsRoute {
+                    route = explicit
+                } else if let section = note.userInfo?["section"] as? QuickSettingsSection {
+                    route = QuickSettingsRoute(section: section)
+                } else {
+                    route = QuickSettingsRoute(section: .accounts, accountsPage: .google)
+                }
+                self.model.settingsPreset = NotchSettingsPreset(
+                    generalPage: route.generalPage,
+                    schedulePage: route.schedulePage,
+                    modelsPage: route.section == .models ? route.modelsPage : nil,
+                    accountsPage: route.accountsPage,
+                    openGoogleAdvanced: route.openGoogleAdvanced,
+                    privacyPage: route.privacyPage,
+                    troubleshootingOpen: route.openTroubleshooting
+                )
+                self.showSettingsInNotch(
+                    section: route.section,
+                    modelsPage: route.section == .models ? route.modelsPage : nil
+                )
+                // If the destination section view is already mounted, navigate it
+                // on the next run-loop turn after `.harborSettingsSectionChanged` settles.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .harborSettingsNavigate, object: route)
+                }
+            }
         }
         // Settings › Privacy's More Access… and Settings › Advanced's chat debug log.
         NotificationCenter.default.addObserver(
@@ -1171,6 +1201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    PhoneGatewayManager.shared.reconcileAfterWake()
                     guard let self, let bytes = self.downloadBytesAtSleep else { return }
                     self.downloadBytesAtSleep = nil
                     NotchSetupNotices.shared.wake = SleepPause.Wake(at: Date(), bytesAtSleep: bytes)

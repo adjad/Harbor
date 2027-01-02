@@ -380,6 +380,9 @@ ADDITIONAL_FULL_TESTS = {
     # an invented ZIP and throwaway Ed25519 keys under tmp_path, a stand-in sign_update
     # child Python, and the gate's shell run with fake HAS_* flags. No real key or network.
     "tests/test_distribution_cask_appcast.py",
+    # Branded DMG installer builder: pure-Python Bud1 .DS_Store, Carbon Alias v2, HiDPI TIFF
+    # checks (and hdiutil mount roundtrip on unsandboxed macOS hosts). No network.
+    "tests/test_dmg_builder.py",
     # The second bug sweep's own modules: source-text checks on the Swift app, the root
     # conftest's environment scrub (a child Python, no network), and the Brief cycle over fakes.
     "tests/test_proactive_cycle.py",

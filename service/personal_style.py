@@ -304,7 +304,10 @@ async def collect(progress=None) -> list[dict[str, Any]]:
     try:
         rows, _capped = await bridge.read_index(WINDOW_DAYS)
     except bridge.BridgeError:
-        raise StyleError("Harbor couldn't read Mail. Open Harbor, check Full Disk Access, and try again.") from None
+        from service import hostplatform
+        raise StyleError(
+            f"Harbor couldn't read Mail. Open Harbor, check {hostplatform.files_access_name()}, and try again."
+        ) from None
     sent = sorted((r for r in rows if r.get("box") == "sent"), key=lambda r: r.get("ts") or 0, reverse=True)
     inbox: dict[Any, list[dict]] = {}
     for row in rows:

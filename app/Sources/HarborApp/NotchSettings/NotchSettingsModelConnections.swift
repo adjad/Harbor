@@ -118,6 +118,18 @@ struct NotchSettingsLocalApp: View {
         .onChange(of: settings.localProviderConnected) { _, connected in
             if !connected { confirmingDisconnect = false }
         }
+        .task {
+            guard refreshes, !onboardingMode else { return }
+            if settings.localProviderStateUnknown {
+                _ = await settings.refreshLocalProvider()
+            }
+            if !settings.localProviderConnected
+                && (settings.localProviderBaseURL.isEmpty
+                    || settings.localProviderBaseURL == "http://127.0.0.1:8767"
+                    || settings.localProviderBaseURL == "http://127.0.0.1:11434") {
+                await settings.prefillDetectedLocalProvider()
+            }
+        }
     }
 
     private var header: some View {

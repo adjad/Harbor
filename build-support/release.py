@@ -162,7 +162,8 @@ NOTARIZED_FIRST_LAUNCH_NOTE = (
     "Signed with a Developer ID and notarized by Apple: open it like any other app.\n"
     "If you used an earlier Harbor that was not notarized, allow Calendar, Reminders, Contacts, "
     "Microphone, Automation and your Desktop, Documents and Downloads folders again when macOS asks. "
-    "Also turn Harbor off and on again under Full Disk Access, Accessibility and Screen Recording in "
+    "Also turn Harbor off and on again under Full Disk Access (Files & Folders on macOS 27.4+), "
+    "Accessibility (System & App Protection Override on macOS 27.3+) and Screen Recording in "
     "System Settings > Privacy & Security. macOS may also ask you to allow Keychain access. "
     "Later updates keep them.\n\n")
 

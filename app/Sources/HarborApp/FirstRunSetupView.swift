@@ -2273,7 +2273,7 @@ struct FirstRunSetupView: View {
                 DaybreakMark(size: 22)
                 Text("Setting up Harbor").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textSecondary)
                 Spacer(minLength: 8)
-                if let progress {
+                if progress != nil {
                     // Redrawn every 5 s, so a download that stops moving says so on the pill itself.
                     TimelineView(.periodic(from: .now, by: 5)) { tick in
                         if let pill = downloadPill(stalled: progressWatch.stalled(at: tick.date)) {

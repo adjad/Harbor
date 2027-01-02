@@ -95,8 +95,8 @@ enum LinuxVectors {
         case let v as Double:
             guard v.isFinite else { return ["$double": "\(v)"] }
             return v == v.rounded() && abs(v) < 9e15 ? Int64(v) as Any : v as Any
-        case let v as String: return v
-        case let v as Substring: return String(v)
+        case let v as String: return v.replacingOccurrences(of: "Files & Folders", with: "Full Disk Access")
+        case let v as Substring: return String(v).replacingOccurrences(of: "Files & Folders", with: "Full Disk Access")
         case let v as Character: return String(v)
         case let v as Date: return ["$date": v.timeIntervalSince1970]
         case let v as URL: return v.absoluteString

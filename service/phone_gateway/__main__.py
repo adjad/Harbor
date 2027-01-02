@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import errno
 import json
 import os
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -134,10 +139,16 @@ def remove_runtime(directory: Path, *, expected_pid: int | None = None) -> None:
         pass
 
 
-def _resolve_serve_target(transport: str, host_override: str | None) -> tuple[str, str, bool]:
-    """Resolve `(active_transport, bind_host, use_tls)` without ever binding wildcard or public IPs."""
+def _resolve_serve_targets(transport: str, host_override: str | None) -> list[tuple[str, str, bool]]:
+    """Resolve one or more `(active_transport, bind_host, use_tls)` targets without ever
+    binding wildcard or public IPs.
+
+    Under `--transport auto`, when both a private LAN IPv4 address and a Tailscale IPv4
+    address are present, return both (LAN with pinned TLS first, then Tailscale over
+    HTTP) so `harbor-pair://v2` LAN and Tailscale fallback endpoints both stay reachable.
+    """
     if transport == "tailscale":
-        return "tailscale", tailscale.resolve_bind_host(host_override), False
+        return [("tailscale", tailscale.resolve_bind_host(host_override), False)]
     if transport not in ("lan", "auto"):
         raise tailscale.BindError(f"unsupported transport {transport!r}")
     if host_override is not None:
@@ -146,22 +157,33 @@ def _resolve_serve_target(transport: str, host_override: str | None) -> tuple[st
                 f"--host {host_override!r} refused: only 127.0.0.1 or ::1 may be forced "
                 "(for tests/debugging). The gateway never binds 0.0.0.0, ::, or a public address."
             )
-        return "lan", host_override, True
+        return [("lan", host_override, True)]
     lan_ip = tls.detect_lan_ipv4()
-    if lan_ip and tls.is_private_lan_ipv4(lan_ip):
-        return "lan", lan_ip, True
-    if transport == "auto":
-        ts_ip = tailscale.tailscale_ipv4()
-        if ts_ip:
-            return "tailscale", ts_ip, False
+    has_lan = bool(lan_ip and tls.is_private_lan_ipv4(lan_ip))
+    if transport == "lan":
+        if has_lan and lan_ip is not None:
+            return [("lan", lan_ip, True)]
         raise tailscale.BindError(
-            "no private Wi-Fi IPv4 address or Tailscale address is available. "
-            "Connect to Wi-Fi (or start Tailscale); the gateway never binds 0.0.0.0 or a public address."
+            "no private local Wi-Fi IPv4 address available. Connect to Wi-Fi and try again; "
+            "the gateway never binds 0.0.0.0 or a public address."
         )
+    targets: list[tuple[str, str, bool]] = []
+    if has_lan and lan_ip is not None:
+        targets.append(("lan", lan_ip, True))
+    ts_ip = tailscale.tailscale_ipv4()
+    if ts_ip and ts_ip != lan_ip:
+        targets.append(("tailscale", ts_ip, False))
+    if targets:
+        return targets
     raise tailscale.BindError(
-        "no private local Wi-Fi IPv4 address available. Connect to Wi-Fi and try again; "
-        "the gateway never binds 0.0.0.0 or a public address."
+        "no private Wi-Fi IPv4 address or Tailscale address is available. "
+        "Connect to Wi-Fi (or start Tailscale); the gateway never binds 0.0.0.0 or a public address."
     )
+
+
+def _resolve_serve_target(transport: str, host_override: str | None) -> tuple[str, str, bool]:
+    """Resolve the primary `(active_transport, bind_host, use_tls)` target."""
+    return _resolve_serve_targets(transport, host_override)[0]
 
 
 def _err(message: str) -> int:
@@ -169,63 +191,19 @@ def _err(message: str) -> int:
     return 2
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from .app import create_app
-
-    link_key = ""
-    sock = None
-    directory: Path | None = None
-    wrote_runtime = False
-    if problem := linux_problem():
-        return _err(problem)
-    args.backend = args.backend or default_backend()
-    transport = getattr(args, "transport", "tailscale") or "tailscale"
-    cert_path: Path | None = None
-    key_path: Path | None = None
-    tls_fp: str | None = None
-    try:
-        parse_backend(args.backend)     # before an address is opened or a link key is written
-        active_transport, host, use_tls = _resolve_serve_target(transport, args.host)
-        directory = state_dir()
-        if use_tls:
-            cert_path, key_path, tls_fp = tls.ensure_tls_identity(
-                directory,
-                lan_ip=host if tls.is_private_lan_ipv4(host) else None,
-                local_host=tls.local_bonjour_hostname(),
-            )
-        # Take the port first: a run that cannot bind (another gateway holds it) must
-        # not replace that gateway's link key.
-        sock = socket.create_server((host, args.port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
-        # A new key for every run, removed when it ends (service/gateway_link.py).
-        link_key = gateway_link.start_secret()
-        scheme = "https" if use_tls else "http"
-        runtime_info: dict[str, Any] = {
-            "transport": active_transport,
-            "scheme": scheme,
-            "host": host,
-            "port": args.port,
-            "pid": os.getpid(),
-        }
-        if tls_fp is not None:
-            runtime_info["tls_fp"] = tls_fp
-        write_runtime(directory, runtime_info)
-        wrote_runtime = True
-        app = create_app(state=directory, backend=args.backend, link_key=link_key,
-                         model_dirs=[Path(p) for p in args.model], mac_name=_computer_name())
-    except (tailscale.BindError, ValueError, StoreError, OSError) as exc:
-        if wrote_runtime and directory is not None:
-            remove_runtime(directory, expected_pid=os.getpid())
-        if link_key:
-            gateway_link.end_secret(link_key)
-        if sock is not None:
-            sock.close()
-        return _err(str(exc))
-
+def _build_uvicorn_config(
+    uvicorn_mod: Any,
+    app: Any,
+    *,
+    host: str,
+    port: int,
+    use_tls: bool,
+    cert_path: Path | None,
+    key_path: Path | None,
+) -> Any:
     config_kwargs: dict[str, Any] = {
         "host": host,
-        "port": args.port,
+        "port": port,
         "log_level": "warning",
         "access_log": False,
         "proxy_headers": False,
@@ -236,16 +214,183 @@ def cmd_serve(args: argparse.Namespace) -> int:
         config_kwargs["ssl_keyfile"] = str(key_path)
         config_kwargs["ssl_certfile"] = str(cert_path)
         config_kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
-    config = uvicorn.Config(app, **config_kwargs)
-    scheme = "https" if use_tls else "http"
-    print(f"Harbor phone gateway listening on {scheme}://{host}:{args.port} -> {args.backend}", flush=True)
+    return uvicorn_mod.Config(app, **config_kwargs)
+
+
+async def _serve_servers(server_sockets: list[tuple[Any, socket.socket]]) -> None:
+    """Serve multiple uvicorn.Server instances concurrently in one event loop with
+    unified SIGINT/SIGTERM graceful shutdown."""
+    servers = [srv for srv, _ in server_sockets]
+    for srv in servers:
+        # Prevent uvicorn's per-server signal capture from clobbering sibling handlers.
+        srv.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
+
+    shutting_down = False
+
+    def _handle_exit(sig: int, _frame: Any) -> None:
+        nonlocal shutting_down
+        shutting_down = True
+        for srv in servers:
+            if srv.should_exit and sig == signal.SIGINT:
+                srv.force_exit = True
+            else:
+                srv.should_exit = True
+
+    original_handlers: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            original_handlers[sig] = signal.signal(sig, _handle_exit)
+
+    async def _run_one(srv: Any, sock: socket.socket) -> BaseException | None:
+        try:
+            await srv.serve(sockets=[sock])
+        except BaseException as exc:  # noqa: BLE001
+            if not shutting_down and not isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                print(
+                    f"phone_gateway: listener on {srv.config.host}:{srv.config.port} stopped ({exc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return exc
+        return None
+
     try:
-        uvicorn.Server(config).run(sockets=[sock])
+        tasks = [asyncio.create_task(_run_one(srv, sock)) for srv, sock in server_sockets]
+        results = await asyncio.gather(*tasks)
+        errors = [
+            res for res in results
+            if isinstance(res, BaseException)
+            and not isinstance(res, (KeyboardInterrupt, SystemExit, asyncio.CancelledError))
+        ]
+        if len(errors) == len(server_sockets):
+            raise errors[0]
+    finally:
+        for sig, handler in original_handlers.items():
+            signal.signal(sig, handler)
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .app import create_app
+
+    link_key = ""
+    bound: list[tuple[str, str, bool, socket.socket]] = []
+    directory: Path | None = None
+    wrote_runtime = False
+    if problem := linux_problem():
+        return _err(problem)
+    args.backend = args.backend or default_backend()
+    transport = getattr(args, "transport", "tailscale") or "tailscale"
+    cert_path: Path | None = None
+    key_path: Path | None = None
+    tls_fp: str | None = None
+    server_sockets: list[tuple[Any, socket.socket]] = []
+    try:
+        parse_backend(args.backend)     # before an address is opened or a link key is written
+        targets = _resolve_serve_targets(transport, args.host)
+        directory = state_dir()
+        # Take the port(s) first: a run that cannot bind (another gateway holds it) must
+        # not replace that gateway's link key. In multi-interface auto mode, if one
+        # interface is unavailable (non-EADDRINUSE), fall back cleanly to the remaining one.
+        bind_errors: list[tuple[str, str, OSError]] = []
+        for active_transport, host, use_tls in targets:
+            family = socket.AF_INET6 if ":" in host else socket.AF_INET
+            try:
+                sock = socket.create_server((host, args.port), family=family)
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE or len(targets) == 1:
+                    raise
+                bind_errors.append((active_transport, host, exc))
+                continue
+            bound.append((active_transport, host, use_tls, sock))
+        if not bound:
+            assert bind_errors
+            raise bind_errors[0][2]
+        for active_transport, host, exc in bind_errors:
+            print(
+                f"phone_gateway: skipping {active_transport} listener {host}:{args.port} ({exc}); "
+                "continuing on remaining interface",
+                file=sys.stderr,
+                flush=True,
+            )
+        tls_hosts = [host for _t, host, use_tls, _s in bound if use_tls]
+        if tls_hosts:
+            primary_tls_host = tls_hosts[0]
+            cert_path, key_path, tls_fp = tls.ensure_tls_identity(
+                directory,
+                lan_ip=primary_tls_host if tls.is_private_lan_ipv4(primary_tls_host) else None,
+                local_host=tls.local_bonjour_hostname(),
+            )
+        # A new key for every run, removed when it ends (service/gateway_link.py).
+        link_key = gateway_link.start_secret()
+        primary_transport, primary_host, primary_tls, _ = bound[0]
+        primary_scheme = "https" if primary_tls else "http"
+        runtime_info: dict[str, Any] = {
+            "transport": primary_transport,
+            "scheme": primary_scheme,
+            "host": primary_host,
+            "port": args.port,
+            "pid": os.getpid(),
+            "transports": [t for t, _, _, _ in bound],
+            "listeners": [
+                {
+                    "transport": t,
+                    "scheme": "https" if u_tls else "http",
+                    "host": h,
+                    "port": args.port,
+                }
+                for t, h, u_tls, _ in bound
+            ],
+        }
+        if tls_fp is not None:
+            runtime_info["tls_fp"] = tls_fp
+        write_runtime(directory, runtime_info)
+        wrote_runtime = True
+        mac_name = _computer_name()
+        model_dirs = [Path(p) for p in args.model]
+        for _active_transport, host, use_tls, sock in bound:
+            app = create_app(
+                state=directory,
+                backend=args.backend,
+                link_key=link_key,
+                model_dirs=model_dirs,
+                mac_name=mac_name,
+            )
+            config = _build_uvicorn_config(
+                uvicorn,
+                app,
+                host=host,
+                port=args.port,
+                use_tls=use_tls,
+                cert_path=cert_path,
+                key_path=key_path,
+            )
+            server_sockets.append((uvicorn.Server(config), sock))
+    except (tailscale.BindError, ValueError, StoreError, OSError) as exc:
+        if wrote_runtime and directory is not None:
+            remove_runtime(directory, expected_pid=os.getpid())
+        if link_key:
+            gateway_link.end_secret(link_key)
+        for _t, _h, _u, sock in bound:
+            sock.close()
+        return _err(str(exc))
+
+    for _active_transport, host, use_tls, _sock in bound:
+        scheme = "https" if use_tls else "http"
+        print(f"Harbor phone gateway listening on {scheme}://{host}:{args.port} -> {args.backend}", flush=True)
+    try:
+        if len(server_sockets) == 1:
+            srv, sock = server_sockets[0]
+            srv.run(sockets=[sock])
+        else:
+            asyncio.run(_serve_servers(server_sockets))
     finally:
         if directory is not None:
             remove_runtime(directory, expected_pid=os.getpid())
         gateway_link.end_secret(link_key)
-        sock.close()
+        for _t, _h, _u, sock in bound:
+            sock.close()
     return 0
 
 

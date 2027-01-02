@@ -165,6 +165,163 @@ def test_serve_auto_binds_private_lan_with_tls_when_tailscale_unavailable(tmp_pa
     assert cli.read_runtime() is None
 
 
+def test_serve_auto_dual_interface_serves_lan_tls_and_tailscale_http_concurrently(tmp_path, monkeypatch):
+    """P1-8: when both LAN IP and Tailscale IP are available under --transport auto,
+    bind and serve BOTH concurrently (LAN with pinned TLS + Tailscale over HTTP)."""
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
+    monkeypatch.setattr(tls, "detect_lan_ipv4", lambda: "192.168.1.77")
+    monkeypatch.setattr(tls, "local_bonjour_hostname", lambda: "harbor-mac.local")
+    monkeypatch.setattr(tailscale, "tailscale_ipv4", lambda: "100.64.10.25")
+    monkeypatch.setattr(cli, "_computer_name", lambda: "Test Mac")
+
+    bound_addrs: list[tuple[str, int]] = []
+    closed_sockets: list[tuple[str, int]] = []
+
+    class FakeListener:
+        def __init__(self, addr):
+            self.addr = addr
+
+        def close(self):
+            closed_sockets.append(self.addr)
+
+    def fake_create_server(addr, **kw):
+        bound_addrs.append(addr)
+        return FakeListener(addr)
+
+    monkeypatch.setattr(socket, "create_server", fake_create_server)
+
+    captured: dict = {}
+
+    async def fake_serve_servers(server_sockets):
+        captured["servers"] = [
+            {
+                "host": srv.config.host,
+                "port": srv.config.port,
+                "ssl_certfile": srv.config.ssl_certfile,
+                "ssl_keyfile": srv.config.ssl_keyfile,
+                "sock_addr": sock.addr,
+            }
+            for srv, sock in server_sockets
+        ]
+        captured["runtime"] = cli.read_runtime()
+
+    monkeypatch.setattr(cli, "_serve_servers", fake_serve_servers)
+    assert cli.main(["serve", "--transport", "auto", "--port", "18799"]) == 0
+
+    assert bound_addrs == [("192.168.1.77", 18799), ("100.64.10.25", 18799)]
+    assert len(captured["servers"]) == 2
+    lan_srv, ts_srv = captured["servers"]
+    assert lan_srv["host"] == "192.168.1.77" and lan_srv["port"] == 18799
+    assert lan_srv["ssl_certfile"].endswith("tls.crt") and lan_srv["ssl_keyfile"].endswith("tls.key")
+    assert ts_srv["host"] == "100.64.10.25" and ts_srv["port"] == 18799
+    assert ts_srv["ssl_certfile"] is None and ts_srv["ssl_keyfile"] is None
+
+    rt = captured["runtime"]
+    assert rt["transport"] == "lan"
+    assert rt["scheme"] == "https"
+    assert rt["host"] == "192.168.1.77"
+    assert rt["transports"] == ["lan", "tailscale"]
+    assert rt["listeners"] == [
+        {"transport": "lan", "scheme": "https", "host": "192.168.1.77", "port": 18799},
+        {"transport": "tailscale", "scheme": "http", "host": "100.64.10.25", "port": 18799},
+    ]
+    assert tls.is_valid_tls_fingerprint(rt["tls_fp"])
+    assert closed_sockets == [("192.168.1.77", 18799), ("100.64.10.25", 18799)]
+    assert cli.read_runtime() is None
+
+
+def test_serve_auto_dual_interface_falls_back_when_one_interface_cannot_bind(tmp_path, monkeypatch):
+    """If one interface fails to bind (non-EADDRINUSE), auto mode falls back cleanly
+    to the remaining interface; EADDRINUSE still aborts without overwriting the link key."""
+    import errno
+
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
+    monkeypatch.setattr(tls, "detect_lan_ipv4", lambda: "192.168.1.77")
+    monkeypatch.setattr(tls, "local_bonjour_hostname", lambda: "harbor-mac.local")
+    monkeypatch.setattr(tailscale, "tailscale_ipv4", lambda: "100.64.10.25")
+    monkeypatch.setattr(cli, "_computer_name", lambda: "Test Mac")
+
+    class FakeListener:
+        def close(self):
+            pass
+
+    # Tailscale unavailable at bind time -> falls back cleanly to LAN-only TLS.
+    started_hosts: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        uvicorn.Server,
+        "run",
+        lambda self, *a, **k: started_hosts.append((self.config.host, self.config.ssl_certfile)),
+    )
+
+    def fail_ts(addr, **kw):
+        if addr[0] == "100.64.10.25":
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign requested address")
+        return FakeListener()
+
+    monkeypatch.setattr(socket, "create_server", fail_ts)
+    assert cli.main(["serve", "--transport", "auto", "--port", "18799"]) == 0
+    assert len(started_hosts) == 1
+    assert started_hosts[0][0] == "192.168.1.77" and started_hosts[0][1].endswith("tls.crt")
+
+    # LAN unavailable at bind time -> falls back cleanly to Tailscale-only HTTP.
+    started_hosts.clear()
+
+    def fail_lan(addr, **kw):
+        if addr[0] == "192.168.1.77":
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign requested address")
+        return FakeListener()
+
+    monkeypatch.setattr(socket, "create_server", fail_lan)
+    assert cli.main(["serve", "--transport", "auto", "--port", "18799"]) == 0
+    assert started_hosts == [("100.64.10.25", None)]
+
+    # EADDRINUSE on either interface -> abort without starting uvicorn.
+    started_hosts.clear()
+
+    def fail_in_use(addr, **kw):
+        if addr[0] == "100.64.10.25":
+            raise OSError(errno.EADDRINUSE, "address already in use")
+        return FakeListener()
+
+    monkeypatch.setattr(socket, "create_server", fail_in_use)
+    assert cli.main(["serve", "--transport", "auto", "--port", "18799"]) == 2
+    assert started_hosts == []
+
+
+def test_serve_servers_unified_graceful_shutdown():
+    """Sending SIGTERM while _serve_servers runs signals should_exit on BOTH servers
+    and restores the original signal handlers on exit."""
+    import asyncio
+    import signal
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+    class FakeServer:
+        def __init__(self, host):
+            self.config = type("Cfg", (), {"host": host, "port": 18799})()
+            self.should_exit = False
+            self.force_exit = False
+            self.started = asyncio.Event()
+
+        async def serve(self, sockets=None):
+            self.started.set()
+            while not self.should_exit:
+                await asyncio.sleep(0.01)
+
+    async def scenario():
+        s1, s2 = FakeServer("192.168.1.77"), FakeServer("100.64.10.25")
+        task = asyncio.create_task(cli._serve_servers([(s1, object()), (s2, object())]))
+        await asyncio.wait_for(asyncio.gather(s1.started.wait(), s2.started.wait()), timeout=2.0)
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler) and handler is not prev_sigterm
+        handler(signal.SIGTERM, None)
+        await asyncio.wait_for(task, timeout=2.0)
+        assert s1.should_exit is True and s2.should_exit is True
+
+    asyncio.run(scenario())
+    assert signal.getsignal(signal.SIGTERM) is prev_sigterm
+
+
 # ---- Live HTTPS end-to-end handshake + pinned cert + HMAC ping + Bearer ----
 
 def test_live_https_gateway_pinned_cert_ping_proof_and_hello(tmp_path, monkeypatch):

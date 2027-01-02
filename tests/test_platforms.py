@@ -872,8 +872,9 @@ def test_source_check_whatsapp_reads_again_once_a_permission_is_granted():
     reader = _swift("WhatsAppReader.swift")
     run_pass = reader[reader.index("private func pass(force: Bool) async {"):reader.index("// MARK: local service")]
     signature = run_pass[run_pass.index("let signature = "):run_pass.index("if !force && signature == lastSignature")]
-    # The 60 s tick reads again when Accessibility changed, setup window or not.
-    assert "AXIsProcessTrusted()" in signature and "WhatsAppStore.fileSignature(dbPath)" in signature
+    # The 60 s tick reads again when Accessibility (or per-app Protection Override on 27.3+) changed.
+    assert "Self.accessibilityStatus()" in run_pass
+    assert "accessToken" in signature and "WhatsAppStore.fileSignature(dbPath)" in signature
     delegate = _swift("AppDelegate.swift")
     resync = delegate[delegate.index("private func resyncReaders(after item: FirstRunPermissions.Item) {"):]
     resync = resync[:resync.index("\n    }\n")]

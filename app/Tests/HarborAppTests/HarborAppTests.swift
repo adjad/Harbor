@@ -336,11 +336,14 @@ final class HarborAppTests: XCTestCase {
         defaults.set(true, forKey: BrowserHistoryReader.enabledKey)
         defaults.set(false, forKey: ContactsReader.enabledKey)
         defaults.set(true, forKey: DayCalendarSyncSettings.enabledKey)
+        defaults.set(false, forKey: AmbientShortcutSettings.replyKey)
+        defaults.set(false, forKey: AmbientShortcutSettings.summarizeKey)
+        defaults.set(false, forKey: AmbientShortcutSettings.proofreadKey)
         defaults.set("cal-keep-me", forKey: "dayCalendarSync.calendarID")
         defaults.set("keep-consent", forKey: "HarborCloudConsents")
 
         let count = SettingsDefaultsResetter.resetLocalDefaults(in: defaults, postNotifications: false)
-        XCTAssertEqual(count, 8)
+        XCTAssertEqual(count, 11)
         XCTAssertEqual(defaults.double(forKey: Theme.textSizeKey), 1.0)
         XCTAssertEqual(defaults.string(forKey: VoiceReplyMode.defaultsKey), VoiceReplyMode.afterVoice.rawValue)
         XCTAssertEqual(defaults.string(forKey: ReadAloudVoice.defaultsKey), "")
@@ -351,6 +354,9 @@ final class HarborAppTests: XCTestCase {
         // Privacy opt-outs (Contacts) and non-toggle account/data keys must stay untouched.
         XCTAssertFalse(defaults.bool(forKey: ContactsReader.enabledKey))
         XCTAssertFalse(defaults.bool(forKey: DayCalendarSyncSettings.enabledKey))
+        XCTAssertTrue(defaults.bool(forKey: AmbientShortcutSettings.replyKey))
+        XCTAssertTrue(defaults.bool(forKey: AmbientShortcutSettings.summarizeKey))
+        XCTAssertTrue(defaults.bool(forKey: AmbientShortcutSettings.proofreadKey))
         XCTAssertEqual(defaults.string(forKey: "dayCalendarSync.calendarID"), "cal-keep-me")
         XCTAssertEqual(defaults.string(forKey: "HarborCloudConsents"), "keep-consent")
     }

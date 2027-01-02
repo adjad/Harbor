@@ -83,6 +83,12 @@ def _tcc_message(p: Path, action: str) -> str:
     if hostplatform.IS_LINUX:
         return (f"(permission denied {action} {p} — this user account cannot access it. "
                 "Tell the user this; do NOT retry.)")
+    if hostplatform.uses_files_and_folders():
+        return (f"(macOS blocked {action} {p} — Harbor does not have permission for "
+                f"that folder. Grant it in {hostplatform.files_access_path('>')}, "
+                "then quit and reopen Harbor. "
+                "Tell the user this; do NOT retry, and do NOT try to reach it with "
+                "run_shell — the same block applies there.)")
     return (f"(macOS blocked {action} {p} — Harbor does not have permission for "
             "that folder. Grant it in System Settings > Privacy & Security > "
             "Full Disk Access by adding Harbor, then quit and reopen Harbor. "
@@ -778,9 +784,10 @@ def list_dir(path: str, recursive: bool = False, max_depth: int = 3,
             break
     if _blocked and not lines:
         return _tcc_message(p, "listing")
+    from service import hostplatform
     # First, so a long listing's truncation can never cut it off.
     notice = (f"…[{len(_blocked)} subfolder(s) skipped — macOS denied "
-              "access; see Full Disk Access in System Settings]\n") if _blocked else ""
+              f"access; see {hostplatform.files_access_name()} in System Settings]\n") if _blocked else ""
     if cut:
         return notice + "\n".join(lines)[:MAX_OUTPUT - len(notice)] + (
             "\n…[listing cut: this folder is large. List a subfolder, or use "

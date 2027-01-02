@@ -176,6 +176,7 @@ def test_setup_status_on_linux_managed_reports_linux_engine_and_gguf_without_oml
     dumped = json.dumps(status)
     assert "omlx" not in dumped.lower()
     assert "/Applications/oMLX.app" not in dumped
+    assert "Gemma-Wisp" not in dumped
     assert "Gemma-Harbor-v9" not in dumped
     assert "mlx-community" not in dumped
     assert "No model fits this Mac" not in dumped
@@ -221,6 +222,7 @@ def test_setup_status_on_linux_launcher_mode_and_unfit_managed_mode(as_linux, mo
     status = asyncio.run(main.setup_status())
     dumped = json.dumps(status)
     assert "omlx" not in dumped.lower()
+    assert "Gemma-Wisp" not in dumped
     assert "Gemma-Harbor-v9" not in dumped
     assert status["ready"] is True
     assert status["linux_engine"]["managed"] is False
@@ -268,6 +270,7 @@ def test_guide_build_status_on_linux_has_zero_omlx_or_mac_leaks(as_linux, monkey
     dumped = json.dumps(status)
     assert "omlx" not in dumped.lower()
     assert "/Applications/oMLX.app" not in dumped
+    assert "Gemma-Wisp" not in dumped
     assert "Gemma-Harbor-v9" not in dumped
     assert "mlx-community" not in dumped
     assert "No model fits this Mac" not in dumped

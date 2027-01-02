@@ -36,7 +36,15 @@ from service import hostplatform
 from service.assistant.outbox import request as app_request
 from service.providers.mail import wording
 from service.platforms.base import NO_WHATSAPP, PLATFORM_IDS, chat_app_names
-from service.platforms.base import words as chat_words
+from service.platforms.base import words as _base_chat_words
+
+
+def chat_words(text: str) -> str:
+    if hostplatform.IS_LINUX:
+        text = (text.replace("Harbor's notch \u203a Settings \u203a Accounts", "Harbor's Settings")
+                    .replace("Open Settings \u203a Accounts", "Open Harbor's Settings")
+                    .replace("Settings \u203a Accounts", "Harbor's Settings"))
+    return _base_chat_words(text)
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
 
@@ -1306,11 +1314,11 @@ def _prepare_chat(args: dict) -> tuple[dict, str | None]:
     channel_id = target[0]
     if not selection.is_selected(adapter.id, channel_id):
         reason = (f"{to!r} isn't one of the {adapter.label} chats picked for Harbor. "
-                  + chat_words("Pick it in Harbor's notch › Settings › Apps first."))
+                  + chat_words("Pick it in Harbor's notch › Settings › Accounts first."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     if selection.is_missing(adapter.id, channel_id):
         reason = (f"{adapter.label} no longer lists {to!r} "
-                  + chat_words("(shown as not found in Harbor's notch › Settings › Apps), "
+                  + chat_words("(shown as not found in Harbor's notch › Settings › Accounts), "
                                "so Harbor won't send to it."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     from service.tools.registry import host_bound_arg
@@ -2325,7 +2333,7 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
 # when nothing left (the adapter's dispatch_started False), an
 # _OutboundUnknownResult whenever the outcome is not the platform's own
 # acknowledgement, and the "Sent to"/"Handed to" receipts the registry checks.
-# Sends only to a chat the owner picked in Settings › Apps (the adapter's
+# Sends only to a chat the owner picked in Settings › Accounts (the adapter's
 # resolve_target). Not part of act-for-me: that is a separate consent.
 CHAT_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it was sent or "
                     "delivered; say it was handed to the app and delivery isn't confirmed.")
@@ -2372,7 +2380,7 @@ def _chat_preview(args: dict) -> str:
              "post in the team slack channel that the build is fixed",
              "tell the discord server the game starts at eight"],
     unavailable_reason=chat_words(f"No chat app is connected. Connect {chat_app_names()} in "
-                                  "Harbor's notch › Settings › Apps."),
+                                  "Harbor's notch › Settings › Accounts."),
 )
 @_tracked_send("send_chat")
 async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
@@ -2387,7 +2395,7 @@ async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
         return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
     if not platforms.status(adapter.id).connected:
         return _not_sent(chat_words(f"(NOT sent — {adapter.label} isn't connected. Connect it in "
-                                    "Harbor's notch › Settings › Apps.)"))
+                                    "Harbor's notch › Settings › Accounts.)"))
     if not (to or "").strip():
         return _not_sent("(no recipient — ask the user who to send it to)",
                          question="Who should I send it to?", needs_recipient=True)

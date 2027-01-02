@@ -80,8 +80,13 @@ struct NotchSettingsVault: View {
                         Text(recovery).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .foregroundStyle(Theme.textPrimary)
                         NotchSettingsChrome.pill("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(recovery, forType: .string)
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            let item = NSPasteboardItem()
+                            item.setString(recovery, forType: .string)
+                            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+                            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                            pb.writeObjects([item])
                             Self.clearPasteboardLater(holding: recovery)
                         }
                         .accessibilityLabel("Copy the recovery key")

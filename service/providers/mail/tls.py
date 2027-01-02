@@ -11,6 +11,11 @@ import hmac
 import ipaddress
 import ssl
 
+try:
+    import certifi
+except ImportError:  # pragma: no cover — bundled in runtime, fallback to system store if absent
+    certifi = None
+
 from service.providers.mail.base import MailError
 
 # Tests point this at their own authority's certificate. Nothing in the product sets it.
@@ -33,7 +38,10 @@ def _pinned(host: str, fingerprint: str) -> bool:
 def context(host: str, fingerprint: str = "") -> ssl.SSLContext:
     """A context for `host`. A caller must also call `check_peer` once the handshake is done
     and before it sends a password."""
-    made = ssl.create_default_context(cafile=EXTRA_CA_FILE)
+    cafile = EXTRA_CA_FILE or (certifi.where() if certifi is not None else None)
+    made = ssl.create_default_context(cafile=cafile)
+    if not EXTRA_CA_FILE and cafile:
+        made.load_default_certs()
     made.minimum_version = ssl.TLSVersion.TLSv1_2
     if _pinned(host, fingerprint):
         made.check_hostname = False

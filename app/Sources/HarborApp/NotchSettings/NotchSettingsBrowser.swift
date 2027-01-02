@@ -12,8 +12,12 @@ struct NotchSettingsBrowser: View {
     @State private var how = ""
     @State private var devices: [BrowserDevice] = []
     @State private var pairingCode: String?
-    @State private var expiresIn: Int = 0
+    @State private var pairingExpiresAt: Date?
+    @State private var remainingSeconds: Int = 0
+    @State private var pairingBaselineIDs: Set<String> = []
     @State private var busy = false
+    @State private var disconnectingID: String?
+    @State private var noticeText: String?
     @State private var errorText: String?
     @State private var copied = false
 
@@ -50,6 +54,12 @@ struct NotchSettingsBrowser: View {
                 }
             }
 
+            if let noticeText {
+                Text(noticeText)
+                    .font(.harbor(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+
             if let errorText {
                 Text(errorText)
                     .font(.harbor(size: 12))
@@ -69,10 +79,14 @@ struct NotchSettingsBrowser: View {
                                 tone: dev.connected ? .good : .plain
                             )
                         } control: {
-                            NotchSettingsChrome.pill("Disconnect") {
-                                Task { await disconnect(dev.id) }
+                            if disconnectingID == dev.id {
+                                NotchSettingsChrome.spinner
+                            } else {
+                                NotchSettingsChrome.pill("Disconnect") {
+                                    Task { await disconnect(dev.id) }
+                                }
+                                .accessibilityLabel("Disconnect \(dev.name)")
                             }
-                            .accessibilityLabel("Disconnect \(dev.name)")
                         }
                     }
                 }
@@ -82,6 +96,39 @@ struct NotchSettingsBrowser: View {
         .task {
             guard refreshes else { return }
             await refresh()
+        }
+        .task(id: pairingCode) {
+            guard refreshes, let code = pairingCode, let expiresAt = pairingExpiresAt else { return }
+            var ticks = 0
+            while !Task.isCancelled, pairingCode == code {
+                let left = max(0, Int(ceil(expiresAt.timeIntervalSinceNow)))
+                remainingSeconds = left
+                if left <= 0 {
+                    pairingCode = nil
+                    pairingExpiresAt = nil
+                    noticeText = "Pairing code expired. Tap Pair browser for a new code."
+                    await refresh()
+                    return
+                }
+                if ticks > 0 && ticks % 2 == 0 {
+                    await refresh()
+                    guard !Task.isCancelled, pairingCode == code else { return }
+                    if let paired = devices.first(where: { !pairingBaselineIDs.contains($0.id) }) {
+                        pairingCode = nil
+                        pairingExpiresAt = nil
+                        remainingSeconds = 0
+                        noticeText = "\(paired.name) is now paired."
+                        return
+                    }
+                }
+                ticks += 1
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .onDisappear {
+            pairingCode = nil
+            pairingExpiresAt = nil
+            remainingSeconds = 0
         }
     }
 
@@ -113,9 +160,10 @@ struct NotchSettingsBrowser: View {
                     .font(.system(size: 15, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.textPrimary)
                     .textSelection(.enabled)
-                Text(expiresIn > 0 ? "Expires in \(expiresIn)s · Local loopback only" : "Local loopback only")
+                Text(remainingSeconds > 0 ? "Expires in \(remainingSeconds)s · Local loopback only" : "Local loopback only")
                     .font(.harbor(size: 11))
                     .foregroundStyle(Theme.textMuted)
+                    .monospacedDigit()
             }
         } control: {
             NotchSettingsChrome.pill(copied ? "Copied" : "Copy") {
@@ -126,7 +174,7 @@ struct NotchSettingsBrowser: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(preserveError: Bool = false) async {
         let url = HarborClient.baseURL.appendingPathComponent("browser/pairing/status")
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
@@ -136,11 +184,15 @@ struct NotchSettingsBrowser: View {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
             loaded = true
-            errorText = "Couldn't reach Harbor's browser link service."
+            if !preserveError {
+                errorText = "Couldn't reach Harbor's browser link service."
+            }
             return
         }
         loaded = true
-        errorText = nil
+        if !preserveError {
+            errorText = nil
+        }
         available = obj["available"] as? Bool ?? false
         reason = obj["reason"] as? String ?? ""
         how = obj["how"] as? String ?? ""
@@ -159,6 +211,7 @@ struct NotchSettingsBrowser: View {
     private func startPairing() async {
         busy = true
         copied = false
+        noticeText = nil
         errorText = nil
         defer { busy = false }
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("browser/pairing/pair"))
@@ -177,16 +230,37 @@ struct NotchSettingsBrowser: View {
             errorText = obj["detail"] as? String ?? "Could not start browser pairing."
             return
         }
-        pairingCode = code
-        expiresIn = Int((obj["expires_in"] as? Double) ?? Double(obj["expires_in"] as? Int ?? 120))
+        let ttl = max(0, Int((obj["expires_in"] as? Double) ?? Double(obj["expires_in"] as? Int ?? 120)))
         await refresh()
+        pairingBaselineIDs = Set(devices.map(\.id))
+        remainingSeconds = ttl
+        pairingExpiresAt = Date().addingTimeInterval(TimeInterval(ttl))
+        pairingCode = code
     }
 
     private func disconnect(_ deviceId: String) async {
+        disconnectingID = deviceId
+        errorText = nil
+        noticeText = nil
+        defer { disconnectingID = nil }
         var req = URLRequest(url: HarborClient.baseURL.appendingPathComponent("browser/pairing/devices/\(deviceId)"))
         req.httpMethod = "DELETE"
         req.timeoutInterval = 10
-        _ = try? await URLSession.shared.data(for: req)
-        await refresh()
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                errorText = "Couldn't disconnect browser. Check that Harbor's service is running."
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                errorText = obj["detail"] as? String ?? "Couldn't disconnect browser (HTTP \(http.statusCode))."
+                await refresh(preserveError: true)
+                return
+            }
+            await refresh()
+        } catch {
+            errorText = "Couldn't disconnect browser: \(error.localizedDescription)"
+        }
     }
 }

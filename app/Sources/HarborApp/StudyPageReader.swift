@@ -13,12 +13,22 @@ import Foundation
 /// per-element messaging timeouts, an overall time budget and an element
 /// budget, so a huge page or a browser that is not answering cannot hang Harbor.
 enum StudyPageReader {
-    /// True once the person has granted Accessibility. Never prompts.
+    /// True once the person has granted global Accessibility or (on macOS 27.3+)
+    /// per-app System & App Protection Override access for any running browser.
+    /// Never prompts.
     static var hasAccessibility: Bool {
         #if HARBOR_NOTCH_QA
         return true
         #else
-        return AXIsProcessTrusted()
+        if AXIsProcessTrusted() { return true }
+        guard PrivacyNames.protectionOverride != nil else { return false }
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard app.processIdentifier != me, !app.isTerminated,
+                  let bundle = app.bundleIdentifier, isBrowser(bundle)
+            else { return false }
+            return Permissions.hasAccessibilityAccess(for: app.processIdentifier)
+        }
         #endif
     }
 

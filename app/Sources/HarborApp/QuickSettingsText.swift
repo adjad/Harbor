@@ -103,7 +103,7 @@ enum QuickSettingsSection: String, CaseIterable, Identifiable {
     /// What's inside, for the button's tooltip and VoiceOver.
     var contents: String {
         switch self {
-        case .general: return "Open at login, Text size, Ask shortcut, Read answers aloud, Voice, Speaking rate, Extra tabs, Reply & drafting options, and About Harbor"
+        case .general: return "Open at login, Text size, Ask shortcut, Ambient shortcuts, Read answers aloud, Voice, Speaking rate, Extra tabs, Reply & drafting options, and About Harbor"
         case .schedule: return "Daily summary, Brief refresh schedule, your working and quiet hours, calendar sync, and Text me alerts"
         case .models: return "Local only, Smart Hybrid, and Full Cloud modes, General use and Coding models, Save power, Save memory, local apps, cloud routing, Setup guide, and Engine & tuning (model folders, GPU power limits, sampling, idle unloading)"
         case .accounts: return "Google accounts, " + (BuildFeatures.whatsApp ? "WhatsApp, Slack and Discord" : "Slack and Discord")
@@ -211,6 +211,9 @@ enum QuickSettingsSearchIndex {
         .init(id: "ask-shortcut", title: "Ask shortcut", detail: "Global hotkey to open Ask",
               breadcrumb: "General", keywords: "hotkey shortcut keybind keyboard",
               route: .init(section: .general)),
+        .init(id: "ambient-shortcuts", title: "Ambient shortcuts", detail: "Instant Reply (Right ⌘ × 2), Local Summarize, Local Proofread",
+              breadcrumb: "General", keywords: "ambient shortcuts instant reply summarize proofread right command hotkey local",
+              route: .init(section: .general)),
         .init(id: "voice", title: "Read answers aloud & Voice", detail: "Speech mode, macOS voice picker, speaking rate",
               breadcrumb: "General", keywords: "voice speech tts audio speak rate novelty",
               route: .init(section: .general)),
@@ -285,9 +288,12 @@ enum QuickSettingsSearchIndex {
         .init(id: "delegate", title: "People can ask Harbor", detail: "Slack/Discord free-time assistant bot",
               breadcrumb: "Accounts › Assistant bot", keywords: "delegate bot free time people ask meeting away channel",
               route: .init(section: .accounts, accountsPage: .delegate)),
-        .init(id: "phone", title: "iPhone companion", detail: "Tailscale status, QR pairing & paired devices",
-              breadcrumb: "Accounts › iPhone", keywords: "phone iphone qr tailscale gateway pair revoke mobile",
+        .init(id: "phone", title: "iPhone companion", detail: "Wi-Fi, iCloud & Tailscale status, QR pairing & paired devices",
+              breadcrumb: "Accounts › iPhone", keywords: "phone iphone qr wifi wi-fi icloud tailscale gateway pair revoke mobile",
               route: .init(section: .accounts, accountsPage: .phone)),
+        .init(id: "browser-extension", title: "Browser extension", detail: "Chrome & Safari pairing code and connected browsers",
+              breadcrumb: "Accounts › Browser extension", keywords: "browser extension chrome safari pair code loopback web",
+              route: .init(section: .accounts, accountsPage: .browser)),
 
         // Privacy
         .init(id: "full-access", title: "Full access", detail: "Run routine commands and file changes without asking",

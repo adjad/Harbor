@@ -581,3 +581,28 @@ def test_setup_guide_names_the_linux_engine(as_linux):
             roles={}, externals=[], tool_capable=[])
         engine = next(c for c in status["checks"] if c["id"] == "engine")
         assert engine["state"] == state and "llama.cpp" in engine["title"]
+
+
+def test_macos_privacy_names_version_aware():
+    assert hostplatform.uses_files_and_folders("15.5") is False
+    assert hostplatform.uses_files_and_folders("26.4") is False
+    assert hostplatform.uses_files_and_folders("27.3") is False
+    assert hostplatform.uses_files_and_folders("27.4") is True
+    assert hostplatform.uses_files_and_folders("28.0") is True
+
+    assert hostplatform.files_access_name("27.3") == "Full Disk Access"
+    assert hostplatform.files_access_name("27.4") == "Files & Folders"
+    assert "Full Disk Access" in hostplatform.files_access_path(">", "27.3")
+    assert "Files & Folders > Harbor (\u24d8) > +" in hostplatform.files_access_path(">", "27.4")
+
+    assert hostplatform.accessibility_names("26.4") == ("Accessibility access", "Accessibility")
+    assert hostplatform.accessibility_names("27.2") == (
+        "Device Control and Data Access (called Accessibility before macOS 27)",
+        "Device Control and Data Access",
+    )
+    assert hostplatform.accessibility_names("27.3") == (
+        "System & App Protection Override (formerly Accessibility)",
+        "System & App Protection Override",
+    )
+    assert hostplatform.accessibility_pane_name("27.4") == "System & App Protection Override"
+    assert hostplatform.accessibility_pane_name("26.4") == "Accessibility"

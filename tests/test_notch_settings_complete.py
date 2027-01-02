@@ -414,11 +414,11 @@ def test_full_access_from_the_chat_window_asks_first_in_the_settings_words():
 
 
 def test_the_linked_accounts_line_points_at_privacy_not_a_google_section():
-    # Google accounts are a card in Privacy; the switcher has no Google section.
+    # Google accounts live under Settings ▸ Accounts; the switcher has no standalone Google section.
     sources = _section_sources()["NotchSettingsPrivacySources.swift"]
     line = sources.split("static let linkedAccountsLine =")[1].split("static let writingStyleTitle")[0]
     assert "Google section" not in line
-    assert "Settings ▸ Privacy" in line and "Google accounts" in line
+    assert "Settings ▸ Accounts" in line and "Google accounts" in line
 
 
 def test_a_refused_model_folder_keeps_the_typed_path():

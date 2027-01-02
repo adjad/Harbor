@@ -7,7 +7,7 @@ name: Linux security
 
 on:
   pull_request:
-    branches: ['linux/full']
+    branches: ['main', 'linux/full']
     paths:
       - 'service/**'
       - 'linux/**'
@@ -15,7 +15,7 @@ on:
       - 'build-support/requirements-linux-test.lock'
       - '.github/workflows/linux-security.yml'
   push:
-    branches: ['linux/full']
+    branches: ['main', 'linux/full']
     paths:
       - 'service/**'
       - 'linux/**'

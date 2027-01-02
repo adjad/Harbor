@@ -2077,3 +2077,10 @@ def test_fast_role_cannot_bind_without_agent_or_qualification(persisted_http_pro
     assert failed.status_code == 400
 
 
+def test_unconnected_local_provider_defaults_to_ollama_port(monkeypatch):
+    monkeypatch.setattr(config, "models_config", lambda: {"inference": {}})
+    settings = config.local_provider_settings()
+    assert settings["enabled"] is False
+    assert settings["base_url"] == "http://127.0.0.1:11434"
+
+

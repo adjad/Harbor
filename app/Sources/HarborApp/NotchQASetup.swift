@@ -20,20 +20,20 @@ enum NotchQASetup {
         override func stopLoading() {}
     }
 
-    static let gemma = "Gemma-Harbor-v9"   // 0.2.4: Harbor's default model
+    static let gemma = "Gemma-Wisp"   // 0.2.5: Harbor's default model
 
     static func status(ram: Int = 24, ready: Bool = false, bundled: Bool = true, installed: Bool = false,
                        fits: Bool = true) -> SetupStatus {
-        let label = "Gemma Harbor · 4-bit (MLX) + MTP"
+        let label = "Gemma Harbor · 4-bit (oQ4e) + MTP"
         let tooSmall = "Harbor's models need a Mac with at least 8 GB of memory, and this one has \(ram) GB. "
             + "If you already run a smaller model in another app, such as Ollama or LM Studio, you can connect it in the detailed setup."
         let models: [String: Any] = [
             "source": "engine",
-            "installed": installed ? [["id": gemma, "label": label, "size_gb": 5.3, "fit": "recommended",
+            "installed": installed ? [["id": gemma, "label": label, "size_gb": 5.6, "fit": "recommended",
                                        "tested": true, "note": ""]] : [],
             "recommended": gemma, "recommended_label": label,
             "use": installed ? gemma : NSNull(), "warning": fits ? NSNull() : tooSmall, "fits": fits,
-            "download": fits ? ["model": gemma, "label": label, "size_gb": 5.3, "repo": "Neo-Arid/\(gemma)",
+            "download": fits ? ["model": gemma, "label": label, "size_gb": 5.6, "repo": "Neo-Arid/\(gemma)",
                                 "url": "", "command": "hf download Neo-Arid/\(gemma)", "install_hf": ""] as [String: Any]
                              : NSNull(),
             "embedding_download": NSNull(),
@@ -63,7 +63,7 @@ enum NotchQASetup {
         return try! decoder.decode(SetupStatus.self, from: JSONSerialization.data(withJSONObject: doc))
     }
 
-    static func task(_ state: String, done: Double, total: Double = 5.3e9, speed: Double = 0,
+    static func task(_ state: String, done: Double, total: Double = 5.6e9, speed: Double = 0,
                      message: String? = nil) -> SetupGuideModel.DownloadTask {
         let doc: [String: Any] = ["model": gemma, "state": state, "progress": total > 0 ? done / total * 100 : 0,
                                   "downloaded_bytes": done, "total_bytes": total, "bytes_per_second": speed,
@@ -95,7 +95,7 @@ enum NotchQASetup {
             ("setup-paused", model(status(), downloads: [task("cancelled", done: 2.4e9)])),
             ("setup-failed", model(status(), downloads: [task("failed", done: 2.4e9,
                                                              message: "The connection to Hugging Face dropped.")])),
-            ("setup-finishing", model(status(), downloads: [task("completed", done: 5.3e9)])),
+            ("setup-finishing", model(status(), downloads: [task("completed", done: 5.6e9)])),
             ("setup-ready", model(status(ready: true, installed: true))),
             ("setup-no-fit", model(status(ram: 4, fits: false))),
             ("setup-external", model(status(bundled: false))),

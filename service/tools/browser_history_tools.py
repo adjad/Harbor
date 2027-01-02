@@ -303,8 +303,11 @@ async def search_browser_history_impl(query: str | None = None, count: int | Non
     if state == "disabled":
         return "Browser History is turned off in Harbor Settings."
     if state == "unavailable":
-        # The reader can't tell a missing browser from Full Disk Access being
+        # The reader can't tell a missing browser from Full Disk Access / Files & Folders being
         # off, so this names the place without offering a fix button for it.
+        if hostplatform.uses_files_and_folders():
+            return ("Harbor could not read browser history. If Safari or Chrome is on this Mac, "
+                    f"grant Harbor folder access in {hostplatform.files_access_path('>')}.")
         return ("Harbor could not read browser history. If Safari or Chrome is on this Mac, turn Harbor on in "
                 "System Settings > Privacy & Security > Full Disk Access.")
     rows = _all_rows()

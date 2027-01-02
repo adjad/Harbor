@@ -225,22 +225,26 @@ def _status_payload(refresh: bool = False) -> dict[str, Any]:
     rt_host = rt.get("host") if isinstance(rt, dict) and isinstance(rt.get("host"), str) else None
     rt_port = rt.get("port") if isinstance(rt, dict) and isinstance(rt.get("port"), int) else None
 
-    gw_transport = rt_transport or ("tailscale" if ts_ready else ("lan" if lan_available else None))
-    gw_scheme = rt_scheme or ("https" if gw_transport == "lan" else "http")
-    gw_host = rt_host or (ts.name or ts.ip if ts_ready else lan_ip)
+    gw_transport = rt_transport or ("lan" if lan_available else ("tailscale" if ts_ready else None))
+    gw_scheme = rt_scheme or ("https" if gw_transport in ("lan", "lan+tailscale") else "http")
+    gw_host = rt_host or (lan_ip if lan_available else (ts.name or ts.ip if ts_ready else None))
     gw_port = rt_port or DEFAULT_PORT
+    rt_listeners = rt.get("listeners") if isinstance(rt, dict) and isinstance(rt.get("listeners"), list) else None
 
     active_devices = [d for d in devices if not idle_expired(d, now=now_ts)]
+    gateway_info: dict[str, Any] = {
+        "running": link_active,
+        "transport": gw_transport,
+        "scheme": gw_scheme,
+        "port": gw_port,
+        "host": gw_host,
+        "tls_fp": existing_fp if gw_transport in ("lan", "lan+tailscale") else None,
+        "link_active": link_active,
+    }
+    if rt_listeners is not None:
+        gateway_info["listeners"] = rt_listeners
     return {
-        "gateway": {
-            "running": link_active,
-            "transport": gw_transport,
-            "scheme": gw_scheme,
-            "port": gw_port,
-            "host": gw_host,
-            "tls_fp": existing_fp if gw_transport == "lan" else None,
-            "link_active": link_active,
-        },
+        "gateway": gateway_info,
         "tailscale": {
             "state": ts.state,
             "message": ts.message,

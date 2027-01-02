@@ -270,7 +270,7 @@ def test_gpu_limits_caption_points_to_where_save_power_is():
     assert "Save power" not in _read("NotchSettings/NotchSettingsGeneral.swift")
     caption = _body(_read("NotchSettings/NotchSettingsModelsAdvanced.swift"),
                     "private func gpuCaption(_ state: AdvancedSettingsState) -> String")
-    assert '"Save power is off in Models › Power, so no limit applies now. 0 W means no limit."' in caption
+    assert '"Save power is off in Models (Power & memory), so no limit applies now. 0 W means no limit."' in caption
     assert "in General" not in caption
 
 

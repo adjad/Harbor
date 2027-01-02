@@ -144,7 +144,7 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         from service.setup import catalog
         from service.setup.local_models import catalogue_models_on_disk
         base = catalog.GEMMA_E4B_MTP.id
-        tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_WISP.id,
+        tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_V9.id,
                  catalog.GEMMA_E4B_HARBOR_PRERELEASE.id, catalog.GEMMA_E2B_MTP.id)
         roles = config.get("roles") or {}
         stranded = {r for r, m in roles.items() if m == base and r not in own}
@@ -1084,7 +1084,7 @@ def local_provider_settings() -> dict:
              if isinstance(bindings.get(role), dict)
              and bindings[role].get("endpoint") == "local_provider"]
     enabled = bool(endpoint_cfg) and endpoint_cfg.get("enabled", True) is True
-    base_url = str(endpoint_cfg.get("base_url", "http://127.0.0.1:8767"))
+    base_url = str(endpoint_cfg.get("base_url", "http://127.0.0.1:11434"))
     model_id = str(endpoint_cfg.get("model_id", ""))
     api_prefix = endpoint_cfg.get("api_prefix", "/v1")
     record = local_provider_qualification(endpoint_cfg, model_id, base_url, api_prefix)

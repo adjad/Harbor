@@ -4988,15 +4988,24 @@ async def view_emails(query: str | None = None, day: str | None = None, count: i
 # Sent mail rows shown at most, newest first.
 _SENT_SHOWN = 15
 
-# Why Apple Mail's sent mail couldn't be read, by the bridge's error.
-_NATIVE_SENT_PROBLEM = {
-    "app_not_connected": "the Harbor app isn't connected right now",
-    "sent_timeout": "the Harbor app didn't answer in time",
-    "no_mail_index": "Mail's index wasn't found (Mail has no account set up on this Mac)",
-    "no_mail_access": "Harbor isn't allowed to read Mail yet (it needs Full Disk Access, and a reopen if that was just turned on)",
-    "unreadable": "Mail's index couldn't be opened (Harbor needs Full Disk Access, or Mail was busy)",
-    "unsupported_schema": "this version of Mail keeps its index in a form Harbor can't read",
-}
+def _native_sent_problem_map() -> dict[str, str]:
+    from service import hostplatform
+    access = "Files & Folders access" if hostplatform.uses_files_and_folders() else "Full Disk Access"
+    return {
+        "app_not_connected": "the Harbor app isn't connected right now",
+        "sent_timeout": "the Harbor app didn't answer in time",
+        "no_mail_index": "Mail's index wasn't found (Mail has no account set up on this Mac)",
+        "no_mail_access": f"Harbor isn't allowed to read Mail yet (it needs {access}, and a reopen if that was just turned on)",
+        "unreadable": f"Mail's index couldn't be opened (Harbor needs {access}, or Mail was busy)",
+        "unsupported_schema": "this version of Mail keeps its index in a form Harbor can't read",
+    }
+
+
+# Why Apple Mail's sent mail couldn't be read, by the bridge's error (lazy to avoid mac_ver() at import).
+def __getattr__(name: str):
+    if name == "_NATIVE_SENT_PROBLEM":
+        return _native_sent_problem_map()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 async def _native_sent(days: int) -> tuple[list[dict], str, bool]:
@@ -5007,7 +5016,7 @@ async def _native_sent(days: int) -> tuple[list[dict], str, bool]:
     try:
         rows, capped = await bridge.read_sent(days)
     except bridge.BridgeError as e:
-        return [], _NATIVE_SENT_PROBLEM.get(str(e), "Mail's sent mail couldn't be read just now"), False
+        return [], _native_sent_problem_map().get(str(e), "Mail's sent mail couldn't be read just now"), False
     except Exception:  # noqa: BLE001 — a failed native read must not fail the Gmail half
         return [], "Mail's sent mail couldn't be read just now", False
     names = {row["id"]: row["name"] for row in native_email_accounts()}
@@ -5077,7 +5086,7 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     native, problem, capped = ([], "", False) if linux else await _native_sent(min(days, bridge.SENT_DAYS_MAX))
     if problem and not native and not accounts:
         return (f"I couldn't read your sent mail: {problem}. No Gmail account is linked in "
-                "Settings › Privacy to read it from instead.")
+                "Settings › Accounts to read it from instead.")
     rows = [dict(r) for r in gmail_source.sent_rows()] + native
     if account:
         wanted = account.strip().lower()

@@ -10,7 +10,7 @@ from service.setup import catalog
 
 GEMMA = catalog.GEMMA_E4B_MTP
 TUNED = catalog.GEMMA_E4B_HARBOR
-WISP = catalog.GEMMA_E4B_HARBOR_WISP
+V9 = catalog.GEMMA_E4B_HARBOR_V9
 PRE = catalog.GEMMA_E4B_HARBOR_PRERELEASE
 E2B = catalog.GEMMA_E2B_MTP
 
@@ -21,8 +21,8 @@ def _entries(path):
 
 def test_fresh_engine_gets_gemma_profile(tmp_path):
     settings, record = tmp_path / "model_settings.json", tmp_path / "seeded.json"
-    assert profiles.seed(settings, record) == [TUNED.id, E2B.id, GEMMA.id, WISP.id, PRE.id]
-    assert _entries(settings)[TUNED.id] == _entries(settings)[GEMMA.id] == _entries(settings)[PRE.id]
+    assert profiles.seed(settings, record) == [TUNED.id, E2B.id, V9.id, GEMMA.id, PRE.id]
+    assert _entries(settings)[TUNED.id] == _entries(settings)[GEMMA.id] == _entries(settings)[V9.id] == _entries(settings)[PRE.id]
     # 8 GB Macs: same template, so E4B's profile, except the window stays at the measured 16k.
     e2b, e4b = _entries(settings)[E2B.id], _entries(settings)[GEMMA.id]
     assert e2b["max_context_window"] == 16384
@@ -101,7 +101,7 @@ def test_push_body_sends_the_full_entry_filtered_by_schema():
 
 
 def test_only_models_with_a_profile_are_seeded():
-    assert [m.id for m in profiles.profiled_models()] == [TUNED.id, E2B.id, GEMMA.id, WISP.id, PRE.id]   # kept models keep theirs
+    assert [m.id for m in profiles.profiled_models()] == [TUNED.id, E2B.id, V9.id, GEMMA.id, PRE.id]   # kept models keep theirs
 
 
 # The push after a download finishes belongs to the backend, not to a setup
